@@ -121,7 +121,7 @@ def _attr(n, value, tags=(), attr_type="domain"):
 
 
 def _parse(sync, attribute, event):
-    item, _rows = sync.parse_attribute(attribute, event)
+    item = sync.parse_attribute(attribute, event)
     assert item is not None
     return item
 

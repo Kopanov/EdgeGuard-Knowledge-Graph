@@ -202,8 +202,7 @@ class TestSyncTagFacts:
     """2026-12-23: an actor's technique tag gives a fact, no link row (the link compiler writes the link)."""
 
     def test_a_revoked_tag_id_becomes_its_successor(self):
-        item, rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
-        assert rels == []
+        item = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
         facts = [f for f in item["facts"] if f["t"] == "EMPLOYS_TECHNIQUE"]
         assert [f["k"] for f in facts] == ["T1059.001", "T1566"], "T1086 -> T1059.001, which the tags also name: one"
         assert {f["k"]: f["ci"] for f in facts} == {"T1059.001": ["T1086"], "T1566": []}, (
@@ -211,7 +210,7 @@ class TestSyncTagFacts:
         )
 
     def test_a_missing_map_keeps_the_id(self, no_map):
-        item, _rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
+        item = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
         facts = [f for f in item["facts"] if f["t"] == "EMPLOYS_TECHNIQUE"]
         assert [f["k"] for f in facts] == ["T1086", "T1059.001", "T1566"]
         assert all(f["ci"] == [] for f in facts)
@@ -355,9 +354,9 @@ class TestRevokedTechniqueNodesAreNotRebuilt:
     back: the sync and the MISP reader ``misp_collector`` skip a technique id the map lists."""
 
     def test_the_sync_skips_a_revoked_technique_attribute(self):
-        item, rels = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)
-        assert item is None and rels == []
-        item, _rels = _syncer().parse_attribute(_technique_attribute("T1059.001: PowerShell"), _EVENT)
+        item = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)
+        assert item is None
+        item = _syncer().parse_attribute(_technique_attribute("T1059.001: PowerShell"), _EVENT)
         assert item is not None and item["mitre_id"] == "T1059.001"
 
     @pytest.mark.parametrize("source", ["MITRE", "AlienVault-OTX"])
@@ -370,13 +369,13 @@ class TestRevokedTechniqueNodesAreNotRebuilt:
         attribute["comment"] = (
             'OTX_META:{"pulse_id": "0123456789abcdef01234567", "report_ids": ["76543210fedcba9876543210"]}'
         )
-        item, _rels = _syncer().parse_attribute(attribute, _EVENT)
+        item = _syncer().parse_attribute(attribute, _EVENT)
         assert item is not None and item["type"] == "technique"
         refs = [ref for feed in item["source"] for ref in run_misp_to_neo4j._item_source_refs(item, feed)]
         assert not [ref for ref in refs if link_tlp.is_report_ref(ref)], refs
 
     def test_without_the_map_the_sync_keeps_it(self, no_map):
-        item, _rels = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)
+        item = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)
         assert item is not None and item["mitre_id"] == "T1086"
 
     def test_the_cli_misp_reader_emits_no_revoked_technique(self):

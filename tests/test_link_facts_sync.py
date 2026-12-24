@@ -159,7 +159,7 @@ class TestTagFacts:
                 "exploits:CVE-2026-0001",
             ],
         )
-        item, rows = sync.parse_attribute(attr, _event("90", ["tlp:amber"]))
+        item = sync.parse_attribute(attr, _event("90", ["tlp:amber"]))
         facts = _facts(item)
         assert [(f["t"], f["to"], f["k"]) for f in facts] == [
             ("EXPLOITS", "Vulnerability", "CVE-2026-0001"),
@@ -183,12 +183,11 @@ class TestTagFacts:
             "TARGETS": "zone_classification",
         }
         # facts only: the link compiler writes the links (K6; since 2026-12-23 also K8 and K9, and the sectors')
-        assert rows == []
 
     @pytest.mark.parametrize("tag, conf", [("confidence:high", 0.8), ("confidence:low", 0.7), (None, 0.7)])
     def test_a_cve_tag_s_fact_has_its_attribute_s_confidence_at_least_0_7(self, sync, tag, conf):
         tags = [_tag_of("misp"), "tlp:white", "exploits:CVE-2026-0001", *([tag] if tag else [])]
-        item, _rows = sync.parse_attribute(_attr(U1, "domain", "example.test", tags=tags), _event())
+        item = sync.parse_attribute(_attr(U1, "domain", "example.test", tags=tags), _event())
         (fact,) = [f for f in _facts(item) if f["t"] == "EXPLOITS"]
         assert (fact["m"], fact["c"]) == ("cve_tag", conf)
 
@@ -202,7 +201,7 @@ class TestTagFacts:
             "Example Group 7",
             tags=[_tag_of("misp"), "tlp:white", 'misp-galaxy:mitre-attack-pattern="X - T1999"'],
         )
-        item, _rows = sync.parse_attribute(attr, _event())
+        item = sync.parse_attribute(attr, _event())
         (fact,) = item["facts"]
         assert (fact["t"], fact["to"], fact["k"], fact["ci"], fact["l"]) == (
             "EMPLOYS_TECHNIQUE",
@@ -213,7 +212,7 @@ class TestTagFacts:
         )
 
     def test_a_malware_s_actor_tag_and_a_cve_s_sector_tag_are_facts(self, sync):
-        malware, _ = sync.parse_attribute(
+        malware = sync.parse_attribute(
             _attr(
                 U1, "malware-type", "family-two", tags=[_tag_of("misp"), "tlp:white", "threat-actor:Example Group 7"]
             ),
@@ -222,7 +221,7 @@ class TestTagFacts:
         assert [(f["t"], f["to"], f["k"]) for f in malware["facts"]] == [
             ("ATTRIBUTED_TO", "ThreatActor", "example group 7")
         ]
-        cve, _ = sync.parse_attribute(
+        cve = sync.parse_attribute(
             _attr(U2, "vulnerability", "CVE-2026-0002", tags=[_tag_of("nvd"), "tlp:white", "sector:healthcare"]),
             _event(),
         )
@@ -238,7 +237,7 @@ class TestTagFacts:
             tags=[_tag_of("alienvault_otx"), "tlp:white", 'misp-galaxy:malware="Family One"'],
             comment="OTX_META:" + json.dumps({"pulse_id": pulse}),
         )
-        item, _rows = sync.parse_attribute(attr, _event())
+        item = sync.parse_attribute(attr, _event())
         (fact,) = item["facts"]
         assert (fact["q"], fact["f"], fact["r"]) == ("R", "alienvault_otx", [f"alienvault_otx:{pulse}"])
 
@@ -261,24 +260,24 @@ class TestTagFacts:
         """2026-12-21: the end key ``k`` in the form the node writer gives the end node's key, whatever the case of the
         tag (the link compiler compares it with the node's name as it stands)."""
         value = "CVE-2026-0002" if attr_type == "vulnerability" else "tagged.example"
-        item, _rows = sync.parse_attribute(_attr(U1, attr_type, value, tags=[_tag_of("misp"), tag]), _event())
+        item = sync.parse_attribute(_attr(U1, attr_type, value, tags=[_tag_of("misp"), tag]), _event())
         assert [(f["to"], f["k"]) for f in item["facts"]] == [fact]
         label, key = fact
         assert nc.canonicalize_merge_key(label, {"name": key}) == {"name": key}, "the key of the node"
 
     def test_an_attribute_without_a_tag_row_has_no_fact(self, sync):
-        item, _rows = sync.parse_attribute(_attr(U1, "domain", "plain.example", tags=[_tag_of("misp")]), _event())
+        item = sync.parse_attribute(_attr(U1, "domain", "plain.example", tags=[_tag_of("misp")]), _event())
         assert item["facts"] == []
 
     def test_copies_of_one_feed_keep_their_own_facts(self, sync):
         event = _event()
-        a = sync.parse_attribute(_attr(U1, "domain", "copy.example", tags=[_tag_of("misp"), "sector:energy"]), event)[0]
+        a = sync.parse_attribute(_attr(U1, "domain", "copy.example", tags=[_tag_of("misp"), "sector:energy"]), event)
         b = sync.parse_attribute(
             _attr(
                 U2, "domain", "copy.example", tags=[_tag_of("misp"), "tlp:amber", 'misp-galaxy:malware="Family One"']
             ),
             event,
-        )[0]
+        )
         (kept,) = rm._dedupe_parsed_items([a, b])
         assert sorted((f["a"], f["t"], f["l"]) for f in kept["facts"]) == [
             (U1, "TARGETS", "white"),
@@ -297,17 +296,15 @@ class TestTagFacts:
 class TestToolSectorTag:
     def test_the_row_is_not_built_and_is_counted_when_written(self, sync):
         attr = _attr(U1, "text", "S0002 - Tool Two", tags=[_tag_of("mitre_attck"), "tlp:white", "sector:energy"])
-        item, rows = sync.parse_attribute(attr, _event())
-        assert not any(r.get("from_type") == "Tool" for r in rows) and item.get("facts") == []
+        item = sync.parse_attribute(attr, _event())
+        assert item.get("facts") == []
         assert rm.TOOL_SECTOR_DROPPED_KEY not in item, "kept in the record map, never on the item (raw_data)"
         sync._count_record_inputs([item])
         assert sync.stats["tool_sector_tag_rows_dropped"] == 1
         assert rm.TOOL_SECTOR_DROPPED_KEY not in link_records.record_entry(item["records"][0])
 
     def test_a_tool_without_a_sector_tag_counts_nothing(self, sync):
-        item, _rows = sync.parse_attribute(
-            _attr(U1, "text", "S0002 - Tool Two", tags=[_tag_of("mitre_attck")]), _event()
-        )
+        item = sync.parse_attribute(_attr(U1, "text", "S0002 - Tool Two", tags=[_tag_of("mitre_attck")]), _event())
         sync._count_record_inputs([item])
         assert sync.stats.get("tool_sector_tag_rows_dropped", 0) == 0
 
@@ -321,7 +318,7 @@ class TestUntrackedSectorTag:
     )
     @pytest.mark.parametrize("kind, value", [("domain", "x.example"), ("vulnerability", "CVE-2026-0001")])
     def test_it_counts_when_the_item_is_written(self, sync, kind, value, tag, counted):
-        item, _rows = sync.parse_attribute(_attr(U1, kind, value, tags=[_tag_of("misp"), "tlp:white", tag]), _event())
+        item = sync.parse_attribute(_attr(U1, kind, value, tags=[_tag_of("misp"), "tlp:white", tag]), _event())
         assert [f["k"] for f in item["facts"]] == [tag.split(":")[1].lower()]
         assert sync.stats.get("sector_tags_untracked", 0) == 0, "a parse writes nothing"
         sync._count_record_inputs([item])
@@ -338,11 +335,11 @@ class TestCuratedClaimFacts:
         attr = _attr(
             U1, "threat-actor", "Example Group 7", tags=[_tag_of(CURATED), *attr_tags], comment=_claims_comment(claims)
         )
-        item, rows = sync.parse_attribute(attr, _event("178", [_tag_of(CURATED), *event_tags]))
-        return item, rows
+        item = sync.parse_attribute(attr, _event("178", [_tag_of(CURATED), *event_tags]))
+        return item
 
     def test_each_claim_is_a_c_fact_under_its_curated_source(self, sync):
-        item, rows = self._item(
+        item = self._item(
             sync,
             [
                 {"p": "uses_technique", "o": "T1001", "id": "c1"},
@@ -360,23 +357,21 @@ class TestCuratedClaimFacts:
             ]
         )
         assert "records" not in item and "facts" not in item, "a curated subject writes no node and no record"
-        # 2026-12-23: a claim is a fact only; the link compiler writes its link
-        assert [r for r in rows if r.get("kind") == "C"] == []
 
     def test_a_claim_s_object_is_named_as_its_node_is_keyed(self, sync):
-        item, _rows = self._item(sync, [{"p": "uses_malware", "o": "Family One", "id": "c1"}])
+        item = self._item(sync, [{"p": "uses_malware", "o": "Family One", "id": "c1"}])
         assert [f["k"] for f in item["curated_facts"]["facts"]] == ["family one"]
 
     def test_the_claim_level_is_the_strictest_tag_of_attribute_and_event(self, sync):
         # review finding 22: the first tag found (the attribute's white) used to be the level
         claims = [{"p": "uses_technique", "o": "T1001", "id": "c1"}, {"p": "uses_malware", "o": "m", "id": "c2"}]
-        item, _rows = self._item(sync, claims, ("tlp:white",), ("tlp:amber",))
+        item = self._item(sync, claims, ("tlp:white",), ("tlp:amber",))
         assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber", "amber"]
         assert rm._curated_claims_tlp([{"name": "tlp:amber"}], {"Tag": [{"name": "tlp:green"}]}) == "amber"
         assert rm._curated_claims_tlp([], {"Tag": []}) == rm._extract_tlp_tag([])
 
     def test_a_claim_under_an_unregistered_source_writes_no_fact(self, sync, caplog):
-        item, rows = self._item(
+        item = self._item(
             sync,
             [
                 {"p": "uses_malware", "o": "family-one", "src": "other_intel", "id": "o1"},
@@ -385,7 +380,6 @@ class TestCuratedClaimFacts:
         )
         data = item["curated_facts"]
         assert data["unregistered"] == 1 and [f["k"] for f in data["facts"]] == ["T1001"]
-        assert rows == [], "and no link row"
         sync.neo4j.merge_curated_claim_facts.return_value = {"claims_subject_missing": 0}
         with caplog.at_level(logging.DEBUG, logger="run_misp_to_neo4j"):
             sync._write_curated_claim_facts([item])
@@ -398,7 +392,7 @@ class TestCuratedClaimFacts:
         assert row["a"] == U1 and row["subject"] == ["ThreatActor", "name", "example group 7"]
 
     def test_a_missing_subject_is_counted_at_info(self, sync, caplog):
-        item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        item = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         sync.neo4j.merge_curated_claim_facts.return_value = {
             "claims_subject_missing": 1,
             "attributes_subject_missing": 1,
@@ -410,20 +404,20 @@ class TestCuratedClaimFacts:
         assert line.levelno == logging.INFO
 
     def test_facts_that_were_not_written_are_counted_at_warning(self, sync, caplog):
-        item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        item = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         sync.neo4j.merge_curated_claim_facts.return_value = {"attributes_failed": 1}
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             for _ in range(2):
-                assert sync.sync_to_neo4j([item]) == (0, 0, [])
+                assert sync.sync_to_neo4j([item]) == (0, 0)
         assert sync.stats["curated_facts_failed"] == 2, "the counts of the events of a run add up"
         lines = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
         assert [r.levelno for r in lines] == [logging.WARNING] * 2
         assert "example group 7" not in caplog.text.lower(), "the subject's name is never logged"
 
     def test_sync_to_neo4j_writes_the_curated_facts_and_merges_no_node(self, sync):
-        item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        item = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         sync.neo4j.merge_curated_claim_facts.return_value = {}
-        assert sync.sync_to_neo4j([item]) == (0, 0, [])
+        assert sync.sync_to_neo4j([item]) == (0, 0)
         assert sync.neo4j.merge_curated_claim_facts.call_count == 1
         assert not sync.neo4j.merge_actor.called and not sync.neo4j.merge_node_with_source.called
 
@@ -431,11 +425,9 @@ class TestCuratedClaimFacts:
         # S1-4.6 guard: an attribute tagged with a curated source whose comment holds no claims is not a feed item;
         # its node write would list the curated source in n.source and put a record on a curated edge (0.2.1).
         plain = _attr(U2, "threat-actor", "Example Group 10", tags=[_tag_of(CURATED), "tlp:white"])
-        item, _rows = sync.parse_attribute(plain, _event("178", [_tag_of(CURATED)]))
+        item = sync.parse_attribute(plain, _event("178", [_tag_of(CURATED)]))
         assert item["curated"] is False and item["records"], "the parser still reads it as an item"
-        feed, _rows = sync.parse_attribute(
-            _attr(U1, "threat-actor", "Example Group 11", tags=[_tag_of("misp")]), _event("9")
-        )
+        feed = sync.parse_attribute(_attr(U1, "threat-actor", "Example Group 11", tags=[_tag_of("misp")]), _event("9"))
         sync.neo4j.merge_actor.return_value = True
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             sync.sync_to_neo4j([item, feed])
@@ -447,11 +439,11 @@ class TestCuratedClaimFacts:
         assert "Example Group 10" not in caplog.text and "example group 10" not in caplog.text
         # alone, nothing is written at all
         sync.neo4j.reset_mock()
-        assert sync.sync_to_neo4j([item]) == (0, 0, [])
+        assert sync.sync_to_neo4j([item]) == (0, 0)
         assert not sync.neo4j.merge_actor.called and sync.stats["curated_source_items_skipped"] == 2
 
     def test_two_package_attributes_of_one_subject_in_one_event_both_write_their_claims(self, sync):
-        one, _ = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        one = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         attr = _attr(
             U2,
             "threat-actor",
@@ -459,7 +451,7 @@ class TestCuratedClaimFacts:
             tags=[_tag_of(CURATED), "tlp:white"],
             comment=_claims_comment([{"p": "uses_technique", "o": "T1005"}]),
         )
-        two, _ = sync.parse_attribute(attr, _event("178", [_tag_of(CURATED)]))
+        two = sync.parse_attribute(attr, _event("178", [_tag_of(CURATED)]))
         (kept,) = rm._dedupe_parsed_items([one, two])
         sync.neo4j.merge_curated_claim_facts.return_value = {}
         sync.sync_to_neo4j([kept])
@@ -471,10 +463,10 @@ class TestCuratedClaimFacts:
         assert rm.CURATED_COPIES_KEY not in kept, "the copies never reach a node write"
 
     def test_a_curated_copy_of_a_feed_item_writes_its_claims_and_the_feed_node(self, sync):
-        feed, _ = sync.parse_attribute(
+        feed = sync.parse_attribute(
             _attr(U2, "threat-actor", "Example Group 7", tags=[_tag_of("misp"), "tlp:white"]), _event("178")
         )
-        package, _ = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        package = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         (kept,) = rm._dedupe_parsed_items([feed, package])
         sync.neo4j.merge_curated_claim_facts.return_value = {}
         sync.neo4j.merge_actor.return_value = True
@@ -555,7 +547,7 @@ def _run_sync(monkeypatch, window_events, all_events):
     def process(event_id, info, attribute_count=0):
         processed.append((event_id, sync._attr_since))
         sync.stats["events_processed"] += 1
-        return 0, 0, 0
+        return 0, 0
 
     monkeypatch.setattr(sync, "fetch_edgeguard_events", fetch)
     monkeypatch.setattr(sync, "_process_single_event", process)

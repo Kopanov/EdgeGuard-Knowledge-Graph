@@ -366,7 +366,7 @@ class TestTheSyncReadsBothForms:
         attr = getattr(_writer(), create)({**item, "tag": "mitre_attck", "zone": ["global"]})
         attr["uuid"] = "20000000-0000-4000-8000-000000000002"
         attr["value"] = misp_import(attr["value"])  # what MISP stores and the sync reads
-        parsed, _rels = syncer.parse_attribute(attr, _EVENT)
+        parsed = syncer.parse_attribute(attr, _EVENT)
         assert parsed is not None
         assert (parsed["type"], parsed["mitre_id"], parsed["name"]) == (kind, item["mitre_id"], item["name"])
 
@@ -384,13 +384,13 @@ class TestTheSyncReadsBothForms:
         ],
     )
     def test_both_forms_parse_to_the_same_item(self, syncer, value, kind, mitre_id, name):
-        parsed, _rels = syncer.parse_attribute(_text_attr(value), _EVENT)
+        parsed = syncer.parse_attribute(_text_attr(value), _EVENT)
         assert parsed is not None
         assert (parsed["type"], parsed["mitre_id"], parsed["name"]) == (kind, mitre_id, name)
 
     def test_a_text_value_that_is_no_attack_entry_stays_an_indicator(self, syncer):
         for value in ("T800 controller", "some-mutex-name", "S3 bucket listing"):
-            parsed, _rels = syncer.parse_attribute(_text_attr(value), _EVENT)
+            parsed = syncer.parse_attribute(_text_attr(value), _EVENT)
             assert parsed is not None and parsed.get("indicator_type") == "unknown", value
 
 
@@ -405,8 +405,8 @@ class TestARewrittenValueIsSkipped:
     def test_the_rewritten_values_create_no_item(self, syncer, caplog, value):
         caplog.set_level(logging.WARNING)
         before = _dropped("attack_id_invalid")
-        parsed, rels = syncer.parse_attribute(_text_attr(value), _EVENT)
-        assert (parsed, rels) == (None, [])
+        parsed = syncer.parse_attribute(_text_attr(value), _EVENT)
+        assert parsed is None
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any("[ATTACK-VALUE]" in m and repr(value) in m for m in warnings), warnings
         assert syncer.stats["attack_values_skipped"] == 1
@@ -414,8 +414,8 @@ class TestARewrittenValueIsSkipped:
 
     @pytest.mark.parametrize("value", ["T1059:", "T1059.0031 - Name", "S12345 - Tool", "TA00021 - Tactic", "T1059abc"])
     def test_a_value_with_no_valid_attack_id_creates_no_item(self, syncer, value):
-        parsed, rels = syncer.parse_attribute(_text_attr(value), _EVENT)
-        assert (parsed, rels) == (None, [])
+        parsed = syncer.parse_attribute(_text_attr(value), _EVENT)
+        assert parsed is None
 
     def test_the_run_summary_reports_the_count(self):
         source = (SRC / "run_misp_to_neo4j.py").read_text(encoding="utf-8")

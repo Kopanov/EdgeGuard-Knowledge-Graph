@@ -218,11 +218,9 @@ class TestTimeoutIsLogged:
 
     def test_the_message_names_the_limit_that_applied(self, caplog):
         nc._log_if_timed_out(_TimedOut("a"), float(nc.NEO4J_READ_TIMEOUT), "MATCH (a) RETURN a")
-        nc._log_if_timed_out(_TimedOut("b"), float(nc._REL_QUERY_TIMEOUT), "UNWIND $rows AS row MERGE (x)")
         nc._log_if_timed_out(_TimedOut("c"), 300.0, "MATCH (s) RETURN s")
-        pipeline, batch, api = _timeout_lines(caplog)
+        pipeline, api = _timeout_lines(caplog)
         assert "EDGEGUARD_NEO4J_READ_TIMEOUT" in pipeline
-        assert "_REL_QUERY_TIMEOUT" in batch and "EDGEGUARD_NEO4J_READ_TIMEOUT" not in batch
         assert "REST and STIX" in api and "EDGEGUARD_NEO4J_READ_TIMEOUT" not in api
 
     def test_a_timeout_raised_by_the_next_run_is_logged_against_the_previous_statement(self, caplog):

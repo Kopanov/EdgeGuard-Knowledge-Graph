@@ -31,7 +31,7 @@
 # Optional Neo4j JVM / cgroup (defaults in neo4j service): NEO4J_HEAP_INITIAL, NEO4J_HEAP_MAX, NEO4J_PAGECACHE,
 #   NEO4J_CONTAINER_MEMORY_LIMIT — see docs/DOCKER_SETUP_GUIDE.md
 # Optional MISP→Neo4j tuning (passed via x-common-env to airflow/api/graphql — set in .env):
-#   EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE, EDGEGUARD_REL_BATCH_SIZE, EDGEGUARD_DEBUG_GC, EDGEGUARD_MISP_EVENT_SEARCH
+#   EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE, EDGEGUARD_DEBUG_GC, EDGEGUARD_MISP_EVENT_SEARCH
 # ================================================================================
 
 x-common-env: &common-env
@@ -67,8 +67,6 @@ x-common-env: &common-env
   EDGEGUARD_BASELINE_COLLECTION_LIMIT: ${EDGEGUARD_BASELINE_COLLECTION_LIMIT:-}
   # MISP→Neo4j: items per Python sync chunk (default 500 in code); lower to reduce OOM. "0" or "all" = single pass (risky).
   EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE: ${EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE:-}
-  # Relationship UNWIND batch for create_misp_relationships_batch (default 500 in code if unset/empty).
-  EDGEGUARD_REL_BATCH_SIZE: ${EDGEGUARD_REL_BATCH_SIZE:-}
   # Opt-in gc.collect() after each node merge chunk (diagnostics; leave unset in production).
   EDGEGUARD_DEBUG_GC: ${EDGEGUARD_DEBUG_GC:-}
   # restSearch substring for EdgeGuard event discovery (default EdgeGuard in code if unset).

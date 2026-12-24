@@ -88,7 +88,7 @@ class StandInGraph:
         self.facts: List[Tuple[str, ...]] = []
         self.settled = False  # the links are compiled by the settle, so the count comes after it
 
-    def __call__(self, event_id: str, info: str, attribute_count: int = 0) -> Tuple[int, int, int]:
+    def __call__(self, event_id: str, info: str, attribute_count: int = 0) -> Tuple[int, int]:
         self.order.append(event_id)
         if event_id in self.dead:
             raise ConnectionError("Neo4j connection refused")
@@ -102,9 +102,9 @@ class StandInGraph:
             self.facts.extend(kept)
             self.sync.stats["curated_claims_read"] += len(ends)
             self.sync.stats["curated_claims_subject_missing"] += len(ends) - len(kept)
-            return len(ends), 0, 0
+            return len(ends), 0
         self.created.add(event_id)
-        return attribute_count, 0, 0
+        return attribute_count, 0
 
     def read_curated_claims(self, _client, _sample: int) -> Dict:
         linked = sum(1 for needed in self.facts if set(needed) <= self.created) if self.settled else 0

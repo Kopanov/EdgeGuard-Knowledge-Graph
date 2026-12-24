@@ -17,18 +17,14 @@ the node's zones are a union over its sources, and each source's own zones are k
 Each write adds to the lists and never replaces them, so no feed can erase another's
 claim, and a link can be traced from Neo4j back to the MISP event and the feed record.
 The kind of evidence stays in ``r.match_type``. The MISP→Neo4j sync writes the lists on
-the links it creates directly (``Neo4jClient.create_misp_relationships_batch``) and on
-each node's per-source ``SOURCED_FROM`` edge. The fragments below let the post-sync
-builders (``build_relationships``, ``enrichment_jobs``) copy them onto the links they
-derive: from the subject node's ``SOURCED_FROM`` edges, or from the links a derived link
-is built on.
+each node's per-source ``SOURCED_FROM`` edge; the link compiler (``link_compiler``) reads
+them there and writes them on the feed links. The fragments below let the campaign builder
+(``enrichment_jobs``) and the settler do the same for the campaign links.
 
 2026-11-29 (feed-link levels, ``link_tlp``): the three lists name the open assertions only (white, clear or
 green). A record that is not open goes to ``r.restricted_refs`` (``"<level>|<ref>"``) with its events in
 ``r.restricted_event_ids``; a curated claim's level is kept in ``r.claim_tlps``, the least open level of the other
-feeds in ``r.attribute_tlp``, and ``r.tlp`` is the least level of all assertions. A writer splits its assertions
-with ``split_with`` and writes ``split_prov_set``, ``attribute_tlp_set``, ``open_view_set`` and ``link_tlp_set``
-(section "Feed-link levels" below).
+feeds in ``r.attribute_tlp``, and ``r.tlp`` is the least level of all assertions.
 
 All fragments use double quotes only: they run inside single-quoted
 ``apoc.periodic.iterate('outer', 'inner', ...)`` statements.
@@ -192,11 +188,8 @@ def aggregated_prov_set(
 # ``sources``, ``source_refs`` and ``misp_event_ids`` name the open ones only; ``restricted_refs`` holds a
 # ``"<level>|<key>"`` entry per assertion that is not open and ``restricted_event_ids`` their events; ``claim_tlps``
 # holds the level of each curated claim; ``attribute_tlp`` the least level of the open assertions of other feeds;
-# ``tlp`` the least level of them all (null for white or clear). A writer of such a link goes through ``split_with``
-# (``WITH`` clauses that split the write's assertions and compute the new lists), ``SET``s ``open_view_set``,
-# ``split_prov_set`` and ``attribute_tlp_set``, then ``link_tlp_set`` in a ``SET`` clause of its own, which reads
-# the lists just written. The levels map ``$link_levels`` (``link_tlp.load_link_levels``) gives each report ref its
-# level; a ref not in it is white. Double quotes only.
+# ``tlp`` the least level of them all (null for white or clear). The levels map ``$link_levels``
+# (``link_tlp.load_link_levels``) gives each report ref its level; a ref not in it is white. Double quotes only.
 
 
 def _cy_list(values: Iterable[str]) -> str:
@@ -298,16 +291,6 @@ def _max_rank(levels: str, var: str) -> str:
     return f"reduce({acc} = 0, {var} IN {levels} | CASE WHEN {level_rank(var)} > {acc} THEN {level_rank(var)} ELSE {acc} END)"
 
 
-def _stricter(a: str, b: str) -> str:
-    """Cypher: the more restrictive of the levels ``a`` and ``b`` (``b`` may be null)."""
-    return f"CASE WHEN {b} IS NULL OR {level_rank(a)} >= {level_rank(b)} THEN {a} ELSE {b} END"
-
-
-def was_open(rel_var: str = "r") -> str:
-    """Cypher: whether the link has an open assertion (``size(sources) > 0``), read before a write."""
-    return f"size({as_list(rel_var + '.sources')}) > 0"
-
-
 def _dedupe_entries(entries: str, var: str) -> str:
     """Cypher: the entries of the list ``entries``, one per key at the most restrictive level among the key's,
     sorted."""
@@ -331,250 +314,6 @@ def _bare_report_feeds_kept(attribute_tlp: str, kept: str, dropped: str, var: st
         f"CASE WHEN {attribute_tlp} IS NOT NULL AND NOT any({var} IN {kept} WHERE NOT {var} IN {_CURATED}) "
         f"THEN {dropped} ELSE [] END"
     )
-
-
-def split_with(
-    candidates: str,
-    rel_var: str = "r",
-    carry: str = "",
-    *,
-    replace_feeds: Sequence[str] = (),
-    drop_events: Optional[str] = None,
-    restricted_events_follow_entries: bool = False,
-    max_events: int = MAX_EVENT_IDS_PER_EDGE,
-) -> str:
-    """``WITH`` clauses that split one write's assertions by level and compute the link's new lists.
-
-    ``candidates`` is a Cypher list of maps ``{feed, refs, events, kind, level}``: ``kind`` "R" (a report record:
-    each ref is at the more restrictive of ``level`` and its level in ``$link_levels``), "F" (another feed or a
-    partner's attribute, at ``level``) or "C" (a curated claim, at ``level``; a claim without a ref is keyed by its
-    source, at the most restrictive level among such claims of the link). An assertion without a ref is keyed by its
-    feed. A level that is null or unknown counts as amber. ``carry`` names the variables the statement keeps (the
-    row, the end nodes); ``rel_var`` is carried too. ``replace_feeds`` first drops the stored R part of those feeds:
-    their refs and the restricted entries keyed by one of their refs (``<feed>:...``; the write recomputes that part).
-    An entry keyed by the feed alone (an F assertion of the feed without a ref) stays. ``drop_events`` (a Cypher list
-    of strings) drops the stored events it names. With ``restricted_events_follow_entries`` a write that leaves no
-    restricted entry drops the stored restricted events instead of moving them to the open list: they belonged to the
-    entries the write dropped (a write that replaces a feed's part, whose re-asserted records bring their own events).
-
-    Binds ``_was_open`` (the link had an open assertion), ``_write_open`` (this write has one), the
-    link's old label and confidence, this write's split (``_open_refs``, ``_restricted_entries``, ``_open_feeds``,
-    ``_open_f_level``) and the new lists:
-
-    * ``_n_refs``: the stored open refs, less those this write restricts, plus this write's open refs;
-    * ``_n_entries``: the stored entries whose key this write does not name, plus this write's (one per key, the
-      most restrictive);
-    * ``_n_sources``: the stored sources plus this write's open feeds, less a feed whose ref this write moved out of
-      the open refs (or whose curated claim without a ref it restricted) when no open ref of that feed is left; a
-      report feed stays when an open F assertion of it without a ref is the only one left to state the link
-      (``_bare_report_feeds_kept``);
-    * ``_n_events`` / ``_n_revents``: the stored events plus those of this write's open and restricted assertions,
-      capped (``capped_event_ids``); a link left with no open assertion keeps all of its events in the restricted
-      list, a link left with no restricted entry all of them in the open list (its stored restricted events only
-      without ``restricted_events_follow_entries``); one event may be in both lists;
-    * ``_n_claims``: ``claim_tlps`` with this write's curated claims, each replacing the entry of its key.
-    """
-    r = rel_var
-    keep = ", ".join(x for x in (carry, r) if x)
-    old_refs = as_list(f"{r}.source_refs")
-    old_entries = as_list(f"{r}.restricted_refs")
-    old_claims = as_list(f"{r}.claim_tlps")
-    old_sources = as_list(f"{r}.sources")
-    replaced = _cy_list(replace_feeds)
-    drop = drop_events if drop_events is not None else "[]"
-    open_ = _OPEN_LEVELS
-
-    def kept_key(key: str) -> str:
-        # Only a key that is a ref of a replaced feed goes: the bare key of an F assertion without a ref has no ":".
-        return f"NOT ({key} CONTAINS {_COLON} AND {ref_feed(key)} IN {replaced})" if replace_feeds else "true"
-
-    # One assertion per ref (per feed for an assertion without a ref): feed, key, level, ref or not, events, kind.
-    cand_level = level_of("_sw_c.level")
-    stored_claim = f"head([_sw_o IN {old_claims} WHERE {entry_key('_sw_o')} = _sw_c.feed | {entry_level('_sw_o')}])"
-    bare_level = f'CASE WHEN _sw_c.kind = "C" THEN {_stricter(cand_level, stored_claim)} ELSE {cand_level} END'
-    ref_lvl = f'CASE WHEN _sw_c.kind = "R" THEN {_stricter(cand_level, ref_level("_sw_x"))} ELSE {cand_level} END'
-    events = "coalesce(_sw_c.events, [])"
-    assertions = (
-        f"reduce(_sw_acc = [], _sw_c IN {candidates} | _sw_acc + CASE WHEN size(coalesce(_sw_c.refs, [])) = 0 "
-        f"THEN [{{f: _sw_c.feed, k: _sw_c.feed, l: {bare_level}, ref: false, ev: {events}, c: _sw_c.kind}}] "
-        f"ELSE [_sw_x IN _sw_c.refs | {{f: _sw_c.feed, k: toString(_sw_x), l: {ref_lvl}, ref: true, "
-        f"ev: {events}, c: _sw_c.kind}}] END)"
-    )
-    entry_of = f"_sw_a.l + {_SEP} + _sw_a.k"
-    open_as = f"[_sw_ao IN _sw_as WHERE _sw_ao.l IN {open_} AND NOT _sw_ao.k IN _sw_rk]"
-    restricted_as = f"[_sw_ar IN _sw_as WHERE NOT _sw_ar.l IN {open_}]"
-    clauses = []
-    bound = [keep]
-
-    def with_(*items: str) -> None:
-        clauses.append("WITH " + ", ".join(bound + list(items)) + " ")
-        bound.extend(item.rsplit(" AS ", 1)[-1] for item in items)
-
-    with_(
-        f"{was_open(r)} AS _was_open",
-        f"{r}.confidence_score AS _old_confidence",
-        f"{r}.match_type AS _old_match_type",
-        f"{assertions} AS _sw_as",
-    )
-    with_(f"[_sw_a IN _sw_as WHERE NOT _sw_a.l IN {open_} | _sw_a.k] AS _sw_rk")
-    with_(
-        f"apoc.coll.toSet([_sw_a IN {open_as} WHERE _sw_a.ref | _sw_a.k]) AS _open_refs",
-        f"{_dedupe_entries(f'[_sw_a IN {restricted_as} | {entry_of}]', '_sw_d')} AS _restricted_entries",
-        f"apoc.coll.toSet([_sw_a IN {open_as} | _sw_a.f]) AS _open_feeds",
-        f"reduce(_sw_e = [], _sw_a IN {open_as} | _sw_e + _sw_a.ev) AS _sw_open_ev",
-        f"reduce(_sw_e = [], _sw_a IN {restricted_as} | _sw_e + _sw_a.ev) AS _sw_restricted_ev",
-        f"{_dedupe_entries(f'[_sw_a IN _sw_as WHERE _sw_a.c = {_cy_str("C")} | {entry_of}]', '_sw_q')} AS _sw_claims",
-        f'[_sw_a IN _sw_as WHERE _sw_a.c = "C" AND NOT _sw_a.ref AND NOT _sw_a.l IN {open_} | _sw_a.f] AS _sw_bare',
-        f'[_sw_a IN {open_as} WHERE _sw_a.c = "F" | _sw_a.l] AS _sw_f_levels',
-    )
-    with_(
-        "size(_open_feeds) > 0 AS _write_open",
-        f"CASE WHEN size(_sw_f_levels) = 0 THEN null ELSE {_level_of_rank(_min_rank('_sw_f_levels', '_sw_fl'))} END "
-        "AS _open_f_level",
-        f"[_sw_e IN _restricted_entries | {entry_key('_sw_e')}] AS _sw_rkeys",
-    )
-    stored_claims_kept = (
-        f"[_sw_o IN {old_claims} WHERE NOT {entry_key('_sw_o')} IN [_sw_n IN _sw_claims | {entry_key('_sw_n')}]]"
-    )
-    with_(
-        f"{sorted_set(f'[_sw_x IN {old_refs} WHERE NOT _sw_x IN _sw_rkeys AND {kept_key("_sw_x")}] + _open_refs')} AS _n_refs",
-        f"[_sw_e IN {old_entries} WHERE NOT {entry_key('_sw_e')} IN (_open_refs + _sw_rkeys) "
-        f"AND {kept_key(entry_key('_sw_e'))}] + _restricted_entries AS _sw_entries",
-        f"[_sw_x IN {old_refs} WHERE _sw_x IN _sw_rkeys | {ref_feed('_sw_x')}] + _sw_bare + {replaced} AS _sw_moved",
-        f"[_sw_v IN {as_list(f'{r}.misp_event_ids')} WHERE NOT toString(_sw_v) IN {drop}] AS _sw_ev_old",
-        f"[_sw_v IN {as_list(f'{r}.restricted_event_ids')} WHERE NOT toString(_sw_v) IN {drop}] AS _sw_rev_old",
-        f"CASE WHEN size(_sw_claims) = 0 THEN {r}.claim_tlps ELSE {sorted_set(f'{stored_claims_kept} + _sw_claims')} END "
-        "AS _n_claims",
-    )
-    dropped = f"(_sw_s IN _sw_moved AND NOT any(_sw_y IN _n_refs WHERE _sw_y STARTS WITH _sw_s + {_COLON}))"
-    with_(
-        "apoc.coll.sort(apoc.coll.toSet(_sw_entries)) AS _n_entries",
-        f"[_sw_s IN {old_sources} WHERE NOT {dropped}] + _open_feeds AS _sw_kept",
-        f"[_sw_s IN {old_sources} WHERE {dropped} AND _sw_s IN {_REPORT_FEEDS}] AS _sw_dropped_r",
-    )
-    with_(
-        f"{sorted_set(f'_sw_kept + {_bare_report_feeds_kept(f"coalesce({r}.attribute_tlp, _open_f_level)", "_sw_kept", "_sw_dropped_r", "_sw_q")}')} "
-        "AS _n_sources",
-    )
-    all_events = "_sw_ev_old + _sw_open_ev + _sw_rev_old + _sw_restricted_ev"
-    # A link left with no restricted entry: its stored restricted events move to the open list, or (with
-    # ``restricted_events_follow_entries``) go with the entries the write dropped.
-    open_when_none_restricted = (
-        "_sw_ev_old + _sw_open_ev + _sw_restricted_ev" if restricted_events_follow_entries else all_events
-    )
-    with_(
-        f"CASE WHEN size(_n_sources) = 0 THEN [] "
-        f"WHEN size(_n_entries) = 0 THEN {capped_event_ids(open_when_none_restricted, max_events)} "
-        f"ELSE {capped_event_ids('_sw_ev_old + _sw_open_ev', max_events)} END AS _n_events",
-        f"CASE WHEN size(_n_entries) = 0 THEN null WHEN size(_n_sources) = 0 THEN {capped_event_ids(all_events, max_events)} "
-        f"ELSE {capped_event_ids('_sw_rev_old + _sw_restricted_ev', max_events)} END AS _n_revents",
-    )
-    return "".join(clauses)
-
-
-def per_row(carry: str, body: str, returns: Optional[str] = None) -> str:
-    """A ``CALL`` subquery that runs ``body`` (a ``MERGE`` of the link, ``split_with`` and its ``SET`` clauses) once
-    per incoming row, importing ``carry``. A statement that reads a link's lists in a ``WITH`` and writes them in a
-    ``SET`` gets an ``Eager`` from the planner: over several rows of one link (two records of one link in a batch)
-    every row would read the lists before any row wrote them. Each run of the subquery sees what the runs before it
-    wrote. ``returns`` names what the subquery returns (one row per incoming row); without it the subquery is a unit
-    subquery and the statement may end with it."""
-    tail = f"\n        RETURN {returns}" if returns else ""
-    return f"CALL ({carry}) {{\n        {body}{tail}\n        }}"
-
-
-def split_prov_set(rel_var: str = "r") -> str:
-    """``SET`` items writing the lists ``split_with`` computed: the open lists always as lists, the restricted
-    lists and ``claim_tlps`` null when empty."""
-    r = rel_var
-    return (
-        f"{r}.source_refs = _n_refs, "
-        f"{r}.restricted_refs = CASE WHEN size(_n_entries) = 0 THEN null ELSE _n_entries END, "
-        f"{r}.sources = _n_sources, "
-        f"{r}.misp_event_ids = _n_events, "
-        f"{r}.restricted_event_ids = CASE WHEN _n_revents IS NULL OR size(_n_revents) = 0 THEN null ELSE _n_revents END, "
-        f"{r}.claim_tlps = CASE WHEN _n_claims IS NULL OR size(_n_claims) = 0 THEN null ELSE _n_claims END"
-    )
-
-
-def attribute_tlp_set(rel_var: str = "r") -> str:
-    """``SET`` item: ``attribute_tlp`` becomes the least of its stored level and this write's open F level (it only
-    falls); unchanged when this write has no open F assertion."""
-    r = rel_var
-    return (
-        f"{r}.attribute_tlp = CASE WHEN _open_f_level IS NULL THEN {r}.attribute_tlp "
-        f"WHEN {r}.attribute_tlp IS NULL OR {level_rank('_open_f_level')} < {level_rank(f'{r}.attribute_tlp')} "
-        f"THEN _open_f_level ELSE {r}.attribute_tlp END"
-    )
-
-
-OPEN_VIEW_MODES: Tuple[str, ...] = ("create", "max", "explicit")
-
-
-def open_view_set(
-    rel_var: str,
-    label: str,
-    confidence: str,
-    mode: str,
-    *,
-    label_mode: Optional[str] = None,
-    cited: Optional[str] = None,
-    times: Sequence[str] = (),
-) -> str:
-    """``SET`` items of the open-view rule (build spec 0.5): on a link that has an open assertion, the label, the
-    confidence, ``cited_ids`` and the times come from open assertions only.
-
-    A write may set them when it is open or when the link has no open assertion; the first open assertion on a link
-    that had none sets them as if it had created the link (a reset). ``mode`` (``label_mode`` for the label, default
-    ``mode``): ``create`` sets them on a link without a label, and on a reset; ``max`` keeps the stronger evidence
-    (the label of a confidence at least the stored one, the greater confidence), and a reset replaces them;
-    ``explicit`` sets them on every write that may. ``cited`` (a Cypher list) adds to ``cited_ids``, a reset
-    replaces them; each of ``times`` is set to ``datetime()`` when absent and on a reset. Reads ``_was_open``,
-    ``_write_open``, ``_old_confidence`` and ``_old_match_type`` (``split_with``), never the link's own values, so
-    the order of the ``SET`` items does not matter."""
-    lmode = label_mode or mode
-    for m in (mode, lmode):
-        if m not in OPEN_VIEW_MODES:
-            raise ValueError(f"open_view_set: mode must be one of {OPEN_VIEW_MODES}, not {m!r}")
-    r = rel_var
-    reset = "(_write_open AND NOT _was_open)"
-    view = "(_write_open OR NOT _was_open)"
-    fresh = "(NOT _was_open AND _old_match_type IS NULL)"
-
-    def item(prop: str, value: str, old: str, m: str, stronger: str) -> str:
-        if m == "create":
-            return f"{r}.{prop} = CASE WHEN {reset} OR {fresh} THEN {value} ELSE {old} END"
-        if m == "explicit":
-            return f"{r}.{prop} = CASE WHEN {view} THEN {value} ELSE {old} END"
-        return f"{r}.{prop} = CASE WHEN {reset} THEN {value} WHEN {view} AND ({stronger}) THEN {value} ELSE {old} END"
-
-    items = [
-        item(
-            "match_type",
-            f"coalesce({label}, _old_match_type)",
-            "_old_match_type",
-            lmode,
-            f"_old_confidence IS NULL OR {confidence} >= _old_confidence",
-        ),
-        item(
-            "confidence_score",
-            f"coalesce({confidence}, _old_confidence)",
-            "_old_confidence",
-            mode,
-            f"_old_confidence IS NULL OR {confidence} > _old_confidence",
-        ),
-    ]
-    if cited is not None:
-        cited_list = f"coalesce({cited}, [])"
-        items.append(
-            f"{r}.cited_ids = CASE WHEN {reset} THEN CASE WHEN size({cited_list}) = 0 THEN null "
-            f"ELSE {sorted_set(cited_list)} END "
-            f"WHEN {view} AND size({cited_list}) > 0 THEN {sorted_set(f'{as_list(r + ".cited_ids")} + {cited_list}')} "
-            f"ELSE {r}.cited_ids END"
-        )
-    for t in times:
-        items.append(f"{r}.{t} = CASE WHEN {reset} OR {r}.{t} IS NULL THEN datetime() ELSE {r}.{t} END")
-    return ", ".join(items)
 
 
 def link_tlp_expr(rel_var: str = "r", kind: Optional[Kind] = None, src: str = "", trg: str = "") -> str:
@@ -618,19 +357,13 @@ def link_tlp_expr(rel_var: str = "r", kind: Optional[Kind] = None, src: str = ""
     return f"CASE {least} {by_rank} ELSE null END"
 
 
-def link_tlp_set(rel_var: str = "r", kind: Optional[Kind] = None, src: str = "", trg: str = "") -> str:
-    """``SET`` item: ``tlp`` from the stored lists (``link_tlp_expr``). It goes in a ``SET`` clause after the one
-    that writes the lists, so it reads them as written."""
-    return f"{rel_var}.tlp = {link_tlp_expr(rel_var, kind, src, trg)}"
-
-
 # ---------------------------------------------------------------------------
 # The settler (2026-11-29, build spec L1-6)
 # ---------------------------------------------------------------------------
 # After the sync's report phase, the settler carries each report record's current level to the feed and campaign
 # links that cite it: every R ref of a feed that has report nodes (``$settle_feeds``) is re-levelled with the levels
 # map (``ref_level``) and moved between ``source_refs`` and ``restricted_refs``; ``sources`` and the event lists follow
-# the split rule; ``tlp`` is recomputed (``link_tlp_set``; a campaign link's only tightens, its builder recomputes it).
+# the split rule; ``tlp`` is recomputed (a campaign link's only tightens, its builder recomputes it).
 # F and C entries are never re-levelled. A restricted entry opens only when its report node exists (2026-12-22): a ref
 # in no map entry reads white, and a report deleted in MISP is in none once no input of the map names its ref; such an
 # entry keeps its level (``$kept_refs``). ``settle_visit_query`` reads the links to visit and the counts,
@@ -1010,16 +743,6 @@ def closed_form(rel_var: str) -> str:
         f"restricted_event_ids: {_dw_or_null(events, '_cf_re')}, "
         f"claim_tlps: {_dw_or_null(claims, '_cf_cl')}, "
         f"attribute_tlp: null, tlp: {_DW_LEVELS}[{tlp}]}}"
-    )
-
-
-def row_candidates(row: str = "row") -> str:
-    """Cypher: the one assertion of a sync row (``Neo4jClient.create_misp_relationships_batch``): its feed, refs,
-    MISP event, kind and level."""
-    return (
-        f"[{{feed: {row}.source, refs: coalesce({row}.source_refs, []), "
-        f'events: CASE WHEN {row}.misp_event_id IS NULL OR {row}.misp_event_id = "" THEN [] '
-        f"ELSE [{row}.misp_event_id] END, kind: {row}.kind, level: {row}.tlp}}]"
     )
 
 

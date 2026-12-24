@@ -169,7 +169,7 @@ def _parsed(what: str, source: str) -> Dict[str, Any]:
         "comment": comment,
         "Tag": [{"name": MISPWriter.SOURCE_TAGS[source]}, {"name": "tlp:white"}],
     }
-    item, _links = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         attribute, {"id": "7", "info": "EdgeGuard-fuzz-2026-12-23"}
     )
     assert item is not None, what

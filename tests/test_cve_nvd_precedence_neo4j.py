@@ -163,7 +163,7 @@ def _sync(client, item: Dict[str, Any], event: Dict[str, Any], literal: Optional
         assert '"__LITERAL__"' in attribute["comment"]
         attribute["comment"] = attribute["comment"].replace('"__LITERAL__"', literal)
     attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
-    parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
     assert parsed is not None
     assert client.merge_cve(parsed, source_id=parsed["tag"]) is True
     return parsed
@@ -487,7 +487,7 @@ def write(request, client):
     def run(item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
         attribute = MISPWriter.__new__(MISPWriter).create_vulnerability_attribute(copy.deepcopy(item))
         attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
         assert parsed is not None
         if request.param == "single":
             assert client.merge_cve(parsed, source_id=parsed["tag"]) is True

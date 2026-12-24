@@ -300,12 +300,10 @@ flowchart TD
     CHECK -->|No: Normal event| NORMAL[Process all in memory]
 
     PAGED --> PAGE_LOOP["For each page:<br/>parse + dedup + sync<br/>then gc.collect + query_pause<br/>(EDGEGUARD_QUERY_PAUSE_SECONDS, default 0)"]
-    PAGE_LOOP --> BUILD_REL_P["Build zone rels after all pages<br/>(no report-scoped rels: the link<br/>compiler writes them at the settle)"]
 
     NORMAL --> DEDUP_N[Deduplicate items]
-    DEDUP_N --> BUILD_REL_N["Build zone rels<br/>(no per-pulse caps)"]
 
-    BUILD_REL_P & BUILD_REL_N --> CHUNK["Node sync: 500 items/chunk<br/>UNWIND node merge: 1000/batch<br/>Rel UNWIND: 500/batch (EDGEGUARD_REL_BATCH_SIZE), 600 s timeout<br/>Post-sync: apoc.periodic.iterate 5000/batch"]
+    PAGE_LOOP & DEDUP_N --> CHUNK["Node sync: 500 items/chunk<br/>UNWIND node merge: 1000/batch<br/>Post-sync: apoc.periodic.iterate 5000/batch"]
     CHUNK --> NEO4J[(Neo4j)]
 
     style PAGED fill:#3b82f6,stroke:#2563eb,color:#fff
@@ -360,6 +358,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — The relationship batches of the sync are gone from the diagram: the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-23 — § 8: five enrichment jobs; `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-19 — Link compiler (S2c): the large-event and normal-event paths build zone relationships only (the report-scoped rows and their per-pulse caps are gone; the link compiler writes `ATTRIBUTED_TO` and `INDICATES` at the settle); `INDICATES` Indicator → CVE is written by the link compiler.

@@ -143,7 +143,7 @@ class TestAttributeRecordKey:
 
 class TestItemRecords:
     def test_parse_gives_one_record_with_the_attribute_level(self, sync):
-        item, _rows = sync.parse_attribute(_attr(U1.upper(), tags=["tlp:amber"]), _event("52"))
+        item = sync.parse_attribute(_attr(U1.upper(), tags=["tlp:amber"]), _event("52"))
         assert item["misp_attribute_id"] == U1
         (record,) = item["records"]
         assert (record["a"], record["e"], record["l"], record["r"]) == (U1, "52", "amber", [])
@@ -151,7 +151,7 @@ class TestItemRecords:
         assert set(entry) <= {"a", "e", "l", "r", "z", "sz", "sr", "mf", "pf", "pp", "sa", "fs", "ls"}
 
     def test_a_record_without_a_uuid_is_keyed_by_event_and_id_and_counted(self, sync, caplog):
-        item, _rows = sync.parse_attribute(_attr("bad", attr_id="99"), _event("52"))
+        item = sync.parse_attribute(_attr("bad", attr_id="99"), _event("52"))
         assert item["records"][0]["a"] == "52/99"
         with caplog.at_level(logging.WARNING, logger="run_misp_to_neo4j"):
             sync._count_record_inputs([item])
@@ -160,7 +160,7 @@ class TestItemRecords:
         assert "52/99" in line and "rec.example" not in line
 
     def test_an_item_without_a_key_has_no_record(self, sync):
-        item, _rows = sync.parse_attribute({k: v for k, v in _attr("").items() if k != "id"}, _event("52"))
+        item = sync.parse_attribute({k: v for k, v in _attr("").items() if k != "id"}, _event("52"))
         assert item["records"] == [] and item["misp_attribute_id"] == ""
 
     def test_the_record_holds_the_pulse_lists_family_and_dates(self):
@@ -196,16 +196,16 @@ class TestItemRecords:
         assert record[rm.RECORD_DATES_UNPARSED_KEY] == 1
 
     def test_the_level_is_the_attribute_f_level_not_folded(self, sync):
-        white, _ = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
-        amber, _ = sync.parse_attribute(_attr(U2, tags=["tlp:amber"]), _event("2"))
+        white = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
+        amber = sync.parse_attribute(_attr(U2, tags=["tlp:amber"]), _event("2"))
         (kept,) = rm._dedupe_parsed_items([white, amber])
         assert [(r["a"], r["e"], r["l"]) for r in kept["records"]] == [(U1, "1", "white"), (U2, "2", "amber")]
         # The item's own F level still folds (until S3); the records keep their own.
         assert kept[link_tlp.F_TLP_KEY] == "amber"
 
     def test_a_copy_of_the_same_attribute_is_kept_once(self, sync):
-        one, _ = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
-        two, _ = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
+        one = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
+        two = sync.parse_attribute(_attr(U1, tags=["tlp:white"]), _event("1"))
         (kept,) = rm._dedupe_parsed_items([one, two])
         assert [r["a"] for r in kept["records"]] == [U1]
 
@@ -213,12 +213,12 @@ class TestItemRecords:
         # Pins TODAY's value of an open owner point (0.2.1/0.2.2: should a copy of another source in one event keep
         # its record on its own feed's edge?). Whichever way it is decided, this test changes with it. Until then the
         # dropped copy is counted, never written.
-        misp, _ = sync.parse_attribute(_attr(U1), _event("1"))
+        misp = sync.parse_attribute(_attr(U1), _event("1"))
         other = dict(misp, tag="threatfox", records=[dict(misp["records"][0], a=U2)])
         kept = rm._dedupe_parsed_items([misp, other])
         assert [r["a"] for item in kept if item.get("tag") == "misp" for r in item["records"]] == [U1]
         assert kept[0]["records"][0][rm.OTHER_SOURCE_COPY_DROPPED_KEY] == [U2]
-        fresh, _ = sync.parse_attribute(_attr(U1), _event("1"))
+        fresh = sync.parse_attribute(_attr(U1), _event("1"))
         assert link_records.record_inputs(kept[0]["records"]) == link_records.record_inputs(fresh["records"]), (
             "the note is never written"
         )

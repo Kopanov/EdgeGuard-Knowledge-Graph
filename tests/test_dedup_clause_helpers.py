@@ -108,9 +108,7 @@ class TestDedupConcatOptionalClauseOutput:
         )
 
     def test_batch_rel_with_empty_string_guard(self):
-        # The 11 batch-relationship templates in create_misp_relationships_batch
-        # all use the empty-string guard because some upstream paths emit ""
-        # rather than None.
+        # The empty-string guard is for the upstream paths that emit "" rather than None.
         out = _dedup_concat_optional_clause("r.misp_event_ids", "row.misp_event_id", require_nonempty_string=True)
         assert out == (
             "apoc.coll.toSet(coalesce(r.misp_event_ids, []) + "
@@ -319,17 +317,6 @@ class TestRefactorCoverage:
 
         return inspect.getsource(fn)
 
-    def test_create_misp_relationships_batch_has_no_literal_apoc(self):
-        import neo4j_client
-
-        src = self._source_of(neo4j_client.Neo4jClient.create_misp_relationships_batch)
-        # Only the helper-call site should emit the apoc literal; no
-        # literal ``apoc.coll.toSet(coalesce(`` should appear in the
-        # function body any more.
-        assert "apoc.coll.toSet(coalesce(" not in src, (
-            "create_misp_relationships_batch still has a literal apoc.coll.toSet(coalesce(...) — refactor incomplete."
-        )
-
     def test_merge_indicators_batch_has_no_literal_apoc(self):
         import neo4j_client
 
@@ -408,8 +395,7 @@ class TestScrapeListDedupSizesTargets:
             ("Vulnerability", "misp_event_ids"),
             ("Vulnerability", "misp_attribute_ids"),
             ("Vulnerability", "cisa_cwes"),
-            # Batch relationships — every type produced by
-            # create_misp_relationships_batch's _set_clause helper
+            # Links
             ("INDICATES", "sources"),
             ("INDICATES", "misp_event_ids"),
             ("EMPLOYS_TECHNIQUE", "sources"),

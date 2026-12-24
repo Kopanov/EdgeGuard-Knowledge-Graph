@@ -101,94 +101,11 @@ class TestS26TheSyncWritesNoCompiledKind:
         assert "MERGE (i)-[r:INDICATES]->(m)" not in text and "MERGE (i)-[r:INDICATES]->(c)" not in text
         assert "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)" not in text
 
-    @pytest.mark.parametrize("kind", link_tlp.COMPILED_KINDS, ids=lambda k: f"{k[0]}-{k[2]}")
-    def test_a_row_of_a_compiled_kind_is_dropped_as_unknown(self, kind, caplog):
-        rel, start, end = kind
-        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
-        sent: List[Any] = []
 
-        class _Session:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def run(self, *a, **k):
-                sent.append(a)
-                raise AssertionError("no statement for a compiled kind")
-
-        client.driver = type("D", (), {"session": lambda self, **k: _Session()})()
-        keys = {"Malware": {"name": "emotet"}, "ThreatActor": {"name": "turla"}, "Indicator": {"value": "1.2.3.4"}}
-        keys["CVE"] = keys["Vulnerability"] = {"cve_id": "CVE-2024-0001"}
-        keys["Technique"], keys["Tactic"] = {"mitre_id": "T1059.001"}, {"mitre_id": "TA0002"}
-        keys["Tool"], keys["Sector"] = {"mitre_id": "S0002"}, {"name": "energy"}
-        row = {"rel_type": rel, "from_type": start, "to_type": end, "from_key": keys[start], "to_key": keys[end]}
-        with caplog.at_level("WARNING"):
-            client.create_misp_relationships_batch([row], source_id="misp")
-        assert sent == []
-        assert f"[REL-UNKNOWN-TYPE] {rel}/{end}: 1 rows dropped" in caplog.text
-
-
-TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "Campaign", "Technique")
-
-
-class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
-    """2026-12-22: the sync stops writing a kind the compiler takes at the entry of ``_create_relationships``, before
-    any branch, when its rows carry the kind's own labels (all but the kinds of the last test). 2026-12-23: the parse
-    gives no row any more (an attribute's tags are facts), so the rows are built here: a campaign's technique row, the one
-    the batch writer still takes, and rows of compiled kinds."""
-
+class TestAnAttributeStatesFactsOnly:
     @pytest.fixture
-    def sync(self, monkeypatch):
-        import run_misp_to_neo4j
-
-        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
-        self.sent: List[str] = []
-
-        class _Session:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def run(_self, query, *a, **k):
-                self.sent.append(query)
-                result = MagicMock()
-                result.consume.return_value.counters.relationships_created = 1
-                return result
-
-        client.driver = MagicMock()
-        client.driver.session.return_value = _Session()
-        monkeypatch.setattr(run_misp_to_neo4j, "query_pause", lambda *a, **k: None)
-        return MISPToNeo4jSync(neo4j_client=client)
-
-    TECHNIQUE = {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "Campaign",
-        "from_key": {"name": "operation one"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1566"},
-        "confidence": 0.3,
-        "match_type": "misp_attribute_tag",
-    }
-
-    @staticmethod
-    def _sector_rows(start: str, key: Dict[str, Any], *sectors: str) -> List[Dict[str, Any]]:
-        rel_type = "AFFECTS" if "cve_id" in key else "TARGETS"
-        return [
-            {
-                "rel_type": rel_type,
-                "from_type": start,
-                "from_key": key,
-                "to_type": "Sector",
-                "to_key": {"name": sector},
-                "confidence": 0.5,
-                "match_type": "zone_classification",
-            }
-            for sector in sectors
-        ]
+    def sync(self):
+        return MISPToNeo4jSync(neo4j_client=MagicMock())
 
     def test_an_attribute_gives_facts_and_no_row(self, sync):
         event = {"id": "71", "info": "EdgeGuard-test", "Tag": [{"name": "tlp:white"}]}
@@ -208,70 +125,41 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
         }
         stated = []
         for attribute in (actor, address):
-            item, rows = sync.parse_attribute(attribute, event)
-            assert rows == []
+            item = sync.parse_attribute(attribute, event)
             stated += [(f["t"], f["to"], f["k"]) for f in item["facts"]]
         assert stated == [("EMPLOYS_TECHNIQUE", "Technique", "T1566"), ("TARGETS", "Sector", "energy")]
 
-    def test_with_todays_kinds_the_campaign_s_row_is_sent_and_nothing_is_said(self, sync, caplog):
-        with caplog.at_level("INFO"):
-            assert sync._create_relationships([dict(self.TECHNIQUE)], "misp") == 1
-        assert len(self.sent) == 1 and "[r:EMPLOYS_TECHNIQUE]" in self.sent[0]
-        assert "[REL-COMPILED-KIND]" not in caplog.text
+    def test_a_stated_link_of_a_kind_the_compiler_does_not_write_is_an_error(self, caplog):
+        import run_misp_to_neo4j as rm
 
-    def test_the_rows_of_a_kind_the_compiler_takes_are_counted_and_not_sent(self, sync, caplog, monkeypatch):
-        address = {"value": "198.51.100.7", "indicator_type": "ipv4"}
-        rows = self._sector_rows("Indicator", address, "energy", "finance") + [dict(self.TECHNIQUE)]
+        rows = [dict(zip(("rel_type", "from_type", "to_type"), kind, strict=True)) for kind in link_tlp.COMPILED_KINDS]
         with caplog.at_level("INFO"):
-            assert int(sync._create_relationships(rows, "misp")) == 1, "the campaign's row alone"
-        assert len(self.sent) == 1
-        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, TECHNIQUE_KIND))
+            rm._report_rows_without_a_kind(rows)
+        assert caplog.text == "", "every kind the compiler writes is taken"
+        campaign = {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "to_type": "Technique"}
         with caplog.at_level("INFO"):
-            none = sync._create_relationships([dict(self.TECHNIQUE)], "misp")
-        assert int(none) == 0 and isinstance(none, neo4j_client.RelationshipBatchResult)
-        assert len(self.sent) == 1, "no statement more"
-        assert [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR", "CRITICAL")] == []
-        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[REL-COMPILED-KIND]")]
-        assert lines == [
-            "[REL-COMPILED-KIND] TARGETS:Indicator->Sector: 2 rows not sent (the link compiler writes this kind)",
-            "[REL-COMPILED-KIND] EMPLOYS_TECHNIQUE:Campaign->Technique: 1 rows not sent (the link compiler writes "
-            "this kind)",
+            rm._report_rows_without_a_kind([*rows, campaign, campaign])
+        assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+            ("ERROR", "[REL-UNKNOWN-TYPE] EMPLOYS_TECHNIQUE/Campaign/Technique: 2 rows no link kind takes")
         ]
 
-    @pytest.mark.parametrize("rel_type", ["EXPLOITS", "AFFECTS"])
-    def test_a_row_that_says_vulnerability_for_both_links_reaches_no_statement(self, sync, caplog, rel_type):
-        """2026-12-23: such a row said ``Vulnerability`` for the finding's link and the CVE's; both kinds are compiled, so
-        it is left out whole."""
-        cve = {"cve_id": "CVE-2024-0001"}
-        if rel_type == "EXPLOITS":
-            kinds = {("EXPLOITS", "Indicator", end) for end in ("Vulnerability", "CVE")}
-            row = {
-                "rel_type": "EXPLOITS",
-                "from_type": "Indicator",
-                "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
-                "to_type": "Vulnerability",
-                "to_key": cve,
-                "confidence": 0.7,
-                "match_type": "cve_tag",
-            }
-            line = "EXPLOITS:Indicator->Vulnerability: 1 rows not sent"
-        else:
-            kinds = {("AFFECTS", start, "Sector") for start in ("Vulnerability", "CVE")}
-            (row,) = self._sector_rows("Vulnerability", cve, "energy")
-            line = "AFFECTS:Vulnerability->Sector: 1 rows not sent"
-        assert kinds <= set(link_tlp.COMPILED_KINDS)
-        with caplog.at_level("INFO"):
-            assert int(sync._create_relationships([row], "misp")) == 0
-        assert self.sent == []
-        assert line in caplog.text
-
-    def test_the_entry_is_the_only_way_to_the_writer(self):
-        """The event rows, the pages of a large event and the single item all go through it."""
-        text = (ROOT / "src" / "run_misp_to_neo4j.py").read_text(encoding="utf-8")
-        assert text.count(".create_misp_relationships_batch(") == 1
-        entry = text[text.index("    def _create_relationships(self") :]
-        assert entry.index("_without_compiled_rows(relationships)") < entry.index("if not relationships:")
-        assert ".create_misp_relationships_batch(" in entry
+    def test_the_parser_reports_a_link_it_states_that_no_kind_takes(self, sync, monkeypatch, caplog):
+        """An address whose tag names a sector, with the sector kind taken out of the compiler's list."""
+        address = {
+            "type": "ip-dst",
+            "value": "198.51.100.7",
+            "uuid": "77777777-7777-4777-8777-000000000002",
+            "id": "2",
+            "Tag": [{"name": "tlp:white"}, {"name": "target-sector:energy"}],
+        }
+        kinds = [kind for kind in link_tlp.COMPILED_KINDS if kind != ("TARGETS", "Indicator", "Sector")]
+        assert len(kinds) == len(link_tlp.COMPILED_KINDS) - 1
+        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", kinds)
+        with caplog.at_level("ERROR", logger="run_misp_to_neo4j"):
+            assert sync.parse_attribute(address, {"id": "71", "info": "EdgeGuard-test", "Tag": []}) is not None
+        assert [r.getMessage() for r in caplog.records] == [
+            "[REL-UNKNOWN-TYPE] TARGETS/Indicator/Sector: 1 rows no link kind takes"
+        ]
 
 
 # --------------------------------------------------------------------------- #

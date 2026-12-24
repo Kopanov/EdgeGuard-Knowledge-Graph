@@ -2089,7 +2089,7 @@ async def graph_explore(
                     zone_ind = "AND $zone IN coalesce(i.zone, [])"
 
                 # 2026-10: every writer creates (Indicator)-[:INDICATES]->(Malware)
-                # (build_relationships, the sync's relationship batches, neo4j_client); the view
+                # (the link compiler, neo4j_client); the view
                 # matched (Malware)-[INDICATES|DROPS]->(Indicator), a direction and a DROPS type
                 # nothing writes, so the default view was always empty. The edge is drawn in
                 # graph direction, indicator → malware. 2026-11-29: open links only (``open_tlp``).

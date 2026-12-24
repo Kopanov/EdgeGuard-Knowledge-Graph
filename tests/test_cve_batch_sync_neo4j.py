@@ -271,7 +271,7 @@ def _messages(caplog) -> "collections.Counter[str]":
     )
 
 
-def _sync_twice(client, driver, events) -> Tuple[List[Tuple[int, int, int]], Dict[str, Any]]:
+def _sync_twice(client, driver, events) -> Tuple[List[Tuple[int, int]], Dict[str, Any]]:
     syncer = MISPToNeo4jSync(neo4j_client=client)
     results = []
     for _pass in (1, 2):
@@ -398,7 +398,7 @@ def _hosted_items() -> List[Tuple[Dict[str, Any], str]]:
     records = []
     for attribute in HOSTED_ATTRIBUTES:
         event = attribute.get("_event") or {}
-        item, _ = syncer.parse_attribute(
+        item = syncer.parse_attribute(
             {k: v for k, v in attribute.items() if k != "_event"},
             {"id": attribute.get("event_id"), "info": event.get("info", ""), "Tag": []},
         )
@@ -434,7 +434,7 @@ def _parsed(item: Dict[str, Any], event: Dict[str, Any]) -> Tuple[Dict[str, Any]
     """A collector item as the sync reads it back from MISP: MISPWriter's attribute, then the sync's item."""
     attribute = MISPWriter.__new__(MISPWriter).create_vulnerability_attribute(item)
     attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
-    parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
     return parsed, parsed["tag"]
 
 
@@ -450,7 +450,7 @@ def test_revisions_withdrawn_cvss_and_stated_sectors(client, raw_driver):
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     nvd = {
         item["cve_id"]: item
-        for item in (syncer.parse_attribute(a, NVD_EVENT)[0] for a in _nvd_attributes())
+        for item in (syncer.parse_attribute(a, NVD_EVENT) for a in _nvd_attributes())
         if item["cve_id"] in ("CVE-2012-3427", "CVE-2023-22793", "CVE-2026-107238")
     }
     scored_by_nvd = (nvd["CVE-2012-3427"], "nvd")  # CVSS 3.1 and 2

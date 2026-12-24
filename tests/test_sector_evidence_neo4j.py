@@ -127,7 +127,7 @@ def _sync(client, item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
     attribute = MISPWriter.__new__(MISPWriter).create_vulnerability_attribute(item)
     attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
     syncer = MISPToNeo4jSync(neo4j_client=client)
-    parsed, _ = syncer.parse_attribute(attribute, event)
+    parsed = syncer.parse_attribute(attribute, event)
     assert parsed is not None
     assert client.merge_cve(parsed, source_id=parsed["tag"])
     return parsed
@@ -464,7 +464,7 @@ def _sync_otx(client, pulse: Dict[str, Any], kinds=("indicator",), *more_pulses:
         kind = _kind(item)
         if kind not in kinds:
             continue
-        parsed, _ = syncer.parse_attribute(_attribute(item), OTX_EVENT)
+        parsed = syncer.parse_attribute(_attribute(item), OTX_EVENT)
         assert parsed is not None
         if kind == "indicator":
             assert client.merge_indicators_batch([parsed], source_id="alienvault_otx") == (1, 0)
@@ -490,7 +490,7 @@ def _sync_threatfox(client) -> None:
     )
     attribute["uuid"] = "6a1f0000-0000-4000-8000-000000001650"
     syncer = MISPToNeo4jSync(neo4j_client=client)
-    parsed, _ = syncer.parse_attribute(attribute, TF_EVENT)
+    parsed = syncer.parse_attribute(attribute, TF_EVENT)
     assert parsed is not None and parsed["tag"] == "threatfox"
     assert client.merge_indicators_batch([parsed], source_id="threatfox") == (1, 0)
 

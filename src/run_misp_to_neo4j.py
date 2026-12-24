@@ -85,7 +85,6 @@ from neo4j_client import (
     CVSS_PAYLOAD_RESERVED_NAMES,
     LinkTlpSettleResult,
     Neo4jClient,
-    RelationshipBatchResult,
     _emit_cve_batch_fallback,
     clamp_cvss_score,
     normalize_cve_id_for_graph,
@@ -471,14 +470,6 @@ def _later_iso(a: Optional[str], b: Optional[str]) -> Optional[str]:
         )
     except ValueError:
         return a
-
-
-def _row_item_levels(*items: Dict[str, Any]) -> List[Any]:
-    """The levels a link row reads from its items (2026-11-29, ``link_tlp``): each item's ``tlp`` and its F level
-    (``link_tlp.F_TLP_KEY``: every ``tlp:`` tag of the attribute and its event, folded over the copies of the value in
-    the event). ``_link_row_level`` takes the most restrictive for an R row and for a row built without the attribute's
-    tags."""
-    return [level for item in items for level in (item.get("tlp"), item.get(link_tlp.F_TLP_KEY))]
 
 
 def _event_tags_of(event: Any) -> List[str]:
@@ -1269,21 +1260,16 @@ def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
     return (str(rel.get("rel_type") or ""), str(rel.get("from_type") or ""), str(rel.get("to_type") or ""))
 
 
-def _without_compiled_rows(relationships: Optional[List[Dict]]) -> Tuple[List[Dict], Dict[str, int]]:
-    """The link rows the sync writes itself (2026-12-22): *relationships* without those of a kind the link compiler
-    writes (``link_tlp.COMPILED_KINDS``, by the row's own type, start and end label), and the number left out per kind
-    (``link_tlp.kind_label``). A CVE's sector tag and an indicator's CVE tag say ``Vulnerability``; both kinds of each are
-    compiled, from the one fact the row gives."""
-    kept: List[Dict] = []
-    left_out: Dict[str, int] = {}
+def _report_rows_without_a_kind(relationships: Optional[List[Dict]]) -> None:
+    """Log the link rows of a kind the link compiler does not write (``link_tlp.COMPILED_KINDS``): nothing writes such a
+    link, so the parser must not state one."""
+    unknown: Dict[str, int] = {}
     for rel in relationships or []:
         kind = _row_kind_key(rel)
-        if kind in link_tlp.COMPILED_KINDS:
-            label = link_tlp.kind_label(kind)
-            left_out[label] = left_out.get(label, 0) + 1
-        else:
-            kept.append(rel)
-    return kept, left_out
+        if kind not in link_tlp.COMPILED_KINDS:
+            unknown["/".join(kind)] = unknown.get("/".join(kind), 0) + 1
+    for name, rows in sorted(unknown.items()):
+        logger.error("[REL-UNKNOWN-TYPE] %s: %d rows no link kind takes", name, rows)
 
 
 def _tag_facts(record: Optional[Mapping[str, Any]], relationships: List[Dict]) -> List[Dict[str, Any]]:
@@ -1317,8 +1303,6 @@ def _curated_claim_facts(item: Mapping[str, Any], relationships: List[Dict]) -> 
     if not link_records.is_record_key(a) or label is None or not isinstance(name, str) or not name:
         return out
     out["subject"] = [label, "name", canonicalize_merge_key(label, {"name": name})["name"]]
-    from config import EDGEGUARD_DEFAULT_TLP
-
     for rel in relationships:
         if rel.get("kind") != "C":
             continue
@@ -1326,7 +1310,7 @@ def _curated_claim_facts(item: Mapping[str, Any], relationships: List[Dict]) -> 
         if not is_curated_source(feed):
             out["unregistered"] += 1
             continue
-        level = link_tlp.level_of(rel.get("tlp") or EDGEGUARD_DEFAULT_TLP)
+        level = link_tlp.level_of(rel.get("tlp"))  # a claim without a level counts as amber
         fact = _row_fact(
             str(a), rel, "C", feed, level, str(rel.get("misp_event_id") or item.get("misp_event_id") or "")
         )
@@ -1492,8 +1476,8 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                     if copy_facts:
                         kept.setdefault("facts", []).extend(copy_facts)
                 # ... and, from a copy of the same source, the most restrictive F level (2026-11-29,
-                # ``link_tlp.F_TLP_KEY``): the source's edge and its F rows then hold the stricter copy's level.
-                # 2026-12-19 (S1b): the fold stays for the link rows of the sync until S3; the records are per copy.
+                # ``link_tlp.F_TLP_KEY``): the source's edge then holds the stricter copy's level. The records are per
+                # copy.
                 if item.get(link_tlp.F_TLP_KEY) and same_source:
                     folded = [lvl for lvl in (kept.get(link_tlp.F_TLP_KEY), item[link_tlp.F_TLP_KEY]) if lvl]
                     kept[link_tlp.F_TLP_KEY] = link_tlp.most_restrictive(folded)
@@ -1545,11 +1529,6 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
         except Exception:
             logger.debug("Metrics recording for dropped attributes failed", exc_info=True)
     return unique_items
-
-
-# Max relationship definitions per Neo4j UNWIND batch (see ``Neo4jClient.create_misp_relationships_batch``).
-# 500 rows per UNWIND batch — smaller batches reduce lock contention on shared nodes.
-_RELATIONSHIP_BATCH_DEFAULT = 500
 
 
 # Default of ``EDGEGUARD_SYNC_MIN_EVENTS``: a sync window must hold at least one EdgeGuard event.
@@ -2439,15 +2418,6 @@ class MISPToNeo4jSync:
             "malware_synced": 0,
             "actors_synced": 0,
             "techniques_synced": 0,
-            # 2026-11-02: relationship rows the sync wrote (one per relationship definition that
-            # reached Neo4j; a curated claim only when it found both ends), and the relationships
-            # Neo4j reports those writes created (a re-sync that refreshes existing edges creates
-            # few). Until then ``relationships_created`` held the rows, AFFECTS rows twice.
-            "relationship_rows_written": 0,
-            "relationships_created": 0,
-            # Relationship rows dropped by permanent Neo4j batch failures
-            # (``RelationshipBatchResult.failed``); non-zero fails the run.
-            "relationships_failed": 0,
             # 2026-10 (curated packages): the claims in the graph after the settle that have their link, and those that
             # do not: the claim's object, or its subject, is not in the graph (``_count_curated_claims``, [CURATED]).
             "curated_claims_attached": 0,
@@ -3721,51 +3691,20 @@ class MISPToNeo4jSync:
                     cves.append(match.group(1).upper())
         return cves
 
-    def _link_row_level(
-        self,
-        rel: Dict[str, Any],
-        item_levels: List[Any],
-        attribute_tags: Optional[List[Any]],
-        event_tags: Optional[List[Any]],
-    ) -> None:
-        """Set a link row's kind and level (2026-11-29, ``link_tlp``; build spec L1-4); a row that states its
-        level keeps it.
-
-        The kind is ``link_tlp.row_kind`` of the row's source and refs ("C" for a curated claim, which carries its
-        level). An R row (a report feed's records) gets a provisional level that only tightens: the most
-        restrictive of the items' ``tlp`` (*item_levels*: an OTX indicator's after ``_gate_otx_pulse_copies``), the
-        event's ``tlp:`` tags (*event_tags*) and the level of each of its records' report rows this run has
-        already read (``_report_levels_seen``); the settler gives each ref its node's level after the report phase.
-        An F row gets the most restrictive of the attribute's (*attribute_tags*; the items' levels when the row
-        was built without them) and the event's ``tlp:`` tags, else ``EDGEGUARD_DEFAULT_TLP``. A report-feed row
-        without a ref of its feed is F and counted (``link_rows_report_feed_without_ref``). Tag names only; a
-        ``tlp:`` tag of no known level counts as amber."""
-        refs = [str(x) for x in (rel.get("source_refs") or []) if x]
-        kind = str(rel.get("kind") or "") or link_tlp.row_kind(rel.get("source"), refs)
-        rel["kind"] = kind
-        if rel.get("tlp"):
-            rel["tlp"] = link_tlp.level_of(rel["tlp"])
-            return
-        from config import EDGEGUARD_DEFAULT_TLP
-
-        event_names = [n for n in (event_tags or []) if isinstance(n, str)]
-        known_items = [lvl for lvl in item_levels if isinstance(lvl, str) and lvl.strip()]
-        if kind == "R":
-            seen = self.__dict__.get("_report_levels_seen") or {}
-            event_level = report_records.most_restrictive_tlp_tag(event_names)
-            levels = known_items + ([event_level] if event_level else []) + [seen[r] for r in refs if r in seen]
-            rel["tlp"] = link_tlp.most_restrictive(levels) or link_tlp.level_of(EDGEGUARD_DEFAULT_TLP)
-            return
-        if rel.get("source") in link_tlp.REPORT_FEEDS:
+    def _count_report_rows_without_ref(self, relationships: List[Dict]) -> None:
+        """Count the stated links of a report feed (OTX, CISA ICS) that name no record of the feed
+        (``link_rows_report_feed_without_ref``, expected 0): such a fact is one of the attribute, not of a record."""
+        rows = sum(
+            1
+            for rel in relationships
+            if rel.get("source") in link_tlp.REPORT_FEEDS
+            and link_tlp.row_kind(rel.get("source"), [str(x) for x in (rel.get("source_refs") or []) if x]) != "R"
+        )
+        if rows:
             stats = self.__dict__.setdefault("stats", {})
-            stats["link_rows_report_feed_without_ref"] = int(stats.get("link_rows_report_feed_without_ref", 0) or 0) + 1
-        if attribute_tags is not None:
-            names = [n for n in attribute_tags if isinstance(n, str)] + event_names
-            rel["tlp"] = report_records.most_restrictive_tlp_tag(names) or link_tlp.level_of(EDGEGUARD_DEFAULT_TLP)
-            return
-        event_level = report_records.most_restrictive_tlp_tag(event_names)
-        levels = known_items + ([event_level] if event_level else [])
-        rel["tlp"] = link_tlp.most_restrictive(levels) or link_tlp.level_of(EDGEGUARD_DEFAULT_TLP)
+            stats["link_rows_report_feed_without_ref"] = (
+                int(stats.get("link_rows_report_feed_without_ref", 0) or 0) + rows
+            )
 
     def _with_provenance(
         self,
@@ -3773,17 +3712,17 @@ class MISPToNeo4jSync:
         relationships: List[Dict],
         tags: Optional[List[Any]] = None,
         event_info: Any = None,
-    ) -> Tuple[Dict, List[Dict]]:
-        """Stamp the feed and its record ids on ``item`` and on every relationship it asserts (2026-10).
+    ) -> Dict:
+        """Stamp the feed and its record ids on ``item`` and on every link it states (2026-10), and give the item its
+        record and facts, which the link compiler reads; returns ``item``.
 
         ``source`` is the attribute's feed (canonical registry id, from its ``source:*`` tag);
         ``source_refs`` are that feed's own record ids (``_item_source_refs``); ``stated_zones``
         (2026-10-16) the zones the feed states itself (``sector_evidence.stated_zones``, from the item's
         zones and, for OTX, its pulse's ``otx_industries`` and the later pulses' ``report_stated_zones``), and
-        ``stated_refs`` which of its records stated which of them (``_item_zone_refs``). The writer
-        accumulates both on the edge as ``r.sources`` / ``r.source_refs`` and on the
-        node's ``SOURCED_FROM`` edge, so every link traces back to the feed record and,
-        through ``misp_event_ids``, to the MISP event that carried it.
+        ``stated_refs`` which of its records stated which of them (``_item_zone_refs``). The node's
+        ``SOURCED_FROM`` edge keeps them and the compiled links cite them, so every link traces back to the feed
+        record and, through ``misp_event_ids``, to the MISP event that carried it.
         """
         source = canonical_source_id(item.get("tag")) or "misp"
         refs = _item_source_refs(item, source)
@@ -3803,8 +3742,6 @@ class MISPToNeo4jSync:
             stated_refs = sector_stated_refs(stated, _item_zone_refs(item, source))
             if stated_refs:
                 item["stated_refs"] = stated_refs
-        # 2026-11-29 (``link_tlp``): each row's kind and level (``_link_row_level``), from the item's level, the
-        # attribute's ``tlp:`` tags and the event's.
         attribute_tags = [t.get("name") for t in (tags or []) if isinstance(t, dict)] if tags is not None else None
         event_tags = _event_tags_of(event_info)
         # The item's F level (build spec 0.1, O-9): the most restrictive ``tlp:`` tag of the attribute and its event,
@@ -3817,7 +3754,7 @@ class MISPToNeo4jSync:
             rel.setdefault("source", source)
             if refs:
                 rel.setdefault("source_refs", list(refs))
-            self._link_row_level(rel, _row_item_levels(item), attribute_tags, event_tags)
+        self._count_report_rows_without_ref(relationships)
         # 2026-12-19 (S1b, build spec 0.2.1-0.2.2): the item's record, which its node writer stores as the one
         # ``record_tlps`` entry of this attribute on the node's edge to its feed. A curated subject writes no node.
         record: Optional[Dict[str, Any]] = None
@@ -3829,16 +3766,15 @@ class MISPToNeo4jSync:
                 record[TOOL_SECTOR_DROPPED_KEY] = dropped
         # 2026-12-19 (S1b, build spec 0.2.3, S1-4.1 and S1-4.3): the attribute's tag rows as facts on the node's edge
         # to its feed (the node writer stores them in the same write), and a curated attribute's claims as facts on
-        # the subject's edges to the curated sources (``Neo4jClient.merge_curated_claim_facts``). The link rows of
-        # the other kinds stay; 2026-12-19 (S2c, build spec S2-6): those of the kinds the link compiler writes
-        # (``link_tlp.COMPILED_KINDS``: a malware's actor tag, an indicator's malware tags, a curated attribution)
-        # are facts only, the compiler writes their links from the facts.
+        # the subject's edges to the curated sources (``Neo4jClient.merge_curated_claim_facts``). The link
+        # compiler writes the links of both (``link_tlp.COMPILED_KINDS``).
         facts = _tag_facts(record, relationships)
         if record is not None:
             item["facts"] = facts
         if item.get("curated"):
             item["curated_facts"] = _curated_claim_facts(item, relationships)
-        return item, _without_compiled_rows(relationships)[0]
+        _report_rows_without_a_kind(relationships)
+        return item
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
         """Keep the list-source values ``feed_facts.parse`` did not lift from one attribute (2026-11-28) until
@@ -4007,14 +3943,12 @@ class MISPToNeo4jSync:
                 notes["unknown"],
             )
 
-    def parse_attribute(self, attr: Dict, event_info: Dict) -> Tuple[Optional[Dict], List[Dict]]:
+    def parse_attribute(self, attr: Dict, event_info: Dict) -> Optional[Dict]:
         """
         Parse a MISP attribute into an EdgeGuard-compatible item.
 
-        Returns:
-            Tuple of (item_dict, relationships_list)
-            item_dict: The node data to create
-            relationships_list: List of relationship definitions to create after node creation
+        Returns the item, or None for an attribute that gives none. What its tags and claims state about links goes
+        with the item as facts (``_with_provenance``); the link compiler writes the links.
         """
         attr_type = attr.get("type", "")
         value = attr.get("value", "")
@@ -4022,10 +3956,10 @@ class MISPToNeo4jSync:
 
         # Reject null/empty/whitespace — do not build nodes or edges on unknown values
         if value is None:
-            return None, []
+            return None
         value = str(value).strip()
         if not value:
-            return None, []
+            return None
 
         # PR (security A9) — Red Team Tier A: cap inbound attribute value
         # size. Without this, a poisoned/buggy upstream feed (compromised
@@ -4053,7 +3987,7 @@ class MISPToNeo4jSync:
                 attr_type,
                 event_info.get("id", "?"),
             )
-            return None, []
+            return None
 
         # MISP attribute UUID — stable cross-instance identifier (unlike attr.id which
         # is a per-instance auto-increment). Captured once and threaded into every
@@ -4079,7 +4013,7 @@ class MISPToNeo4jSync:
             attack_value = parse_attack_value(value)
             if attack_value is None:
                 self._skip_unreadable_attack_value(value, attr_misp_uuid, event_info)
-                return None, []
+                return None
 
         source_id = self.extract_source_from_tags(tags)
 
@@ -4279,7 +4213,6 @@ class MISPToNeo4jSync:
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
-                "relationships": relationships,
                 # ResilMesh-compatible fields — populated when NVD_META is present. 2026-11-28: NVD's
                 # ``reference_urls`` are its references ranked by their tags (``cve_source_facts``); another
                 # record's are its own within the same bound (a CISA ICS record's: the URLs of the advisories
@@ -4382,7 +4315,7 @@ class MISPToNeo4jSync:
                     # balanced parentheses) is no composite.
                     _reason = "not a clean name — cleaned at collection"
                 logger.info("Skipping threat-actor attribute %r: %s", actor_name[:80], _reason)
-                return None, []
+                return None
             # 2026-11-05: nor must a name the canonical threat-actor reference lists as no actor (its
             # ``not_actors``: a technique, malware, a kit, a hosting network, a forum, a company or a campaign
             # that a report gave as its adversary). The OTX collector drops such a name before MISP; an
@@ -4394,7 +4327,7 @@ class MISPToNeo4jSync:
                     "Skipping threat-actor attribute %r: the canonical threat-actor reference lists it as no actor",
                     actor_name[:80],
                 )
-                return None, []
+                return None
 
             # Parse uses_techniques from MITRE_USES_TECHNIQUES: comment prefix (same as malware/tool). 2026-12-23: what
             # ATT&CK says of an object ("t", "m", "s", a technique's phases) is taken from an ATT&CK attribute only: the
@@ -4531,7 +4464,6 @@ class MISPToNeo4jSync:
                 "misp_attribute_id": attr_misp_uuid,
                 # 2026-10: tlp:<level> tag → n.tlp; a curated attribute leaves the node's own TLP
                 "tlp": "" if curated_claims is not None else _extract_tlp_tag(tags, attr_misp_uuid),
-                "relationships": relationships,
             }
             if actor_otx_industries:
                 item["otx_industries"] = actor_otx_industries
@@ -4676,7 +4608,6 @@ class MISPToNeo4jSync:
                 "report_ids": malware_report_ids,
                 "several_actor_pulses": malware_several_actor_pulses,
                 "several_actor_pulses_by_name": malware_several_by_name,
-                "relationships": relationships,
             }
             if malware_otx_industries:
                 item["otx_industries"] = malware_otx_industries
@@ -4703,7 +4634,7 @@ class MISPToNeo4jSync:
             # bring the node back. Links that cite the id land on its successor (build_relationships).
             if load_revoked_ids().technique_successor(mitre_id) is not None:
                 logger.debug("Skipping technique attribute %s: a revoked ATT&CK id", mitre_id)
-                return None, []
+                return None
 
             # 2026-11-07: in ATT&CK's spelling whatever casing MISP holds the tag in (``attack_platforms``).
             # 2026-11-28: ATT&CK's ``None`` is no platform (dropped and counted, B57).
@@ -4760,7 +4691,6 @@ class MISPToNeo4jSync:
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
-                "relationships": relationships,
             }
             item.update(_attack_item_props(source_id, mitre_id))  # 2026-11-28: ATT&CK's page
             return self._with_provenance(item, relationships, tags, event_info)
@@ -4837,9 +4767,9 @@ class MISPToNeo4jSync:
                 if tag_name.startswith("tool-type:"):
                     tool_types.append(tag_name.replace("tool-type:", ""))
 
-            # 2026-12-19 (S1b, build spec S1-4.2, O-D2): the sector tag of a tool is not stored. No writer ever wrote
-            # its row (the batch writer drops a TARGETS row that does not start at an Indicator), so it is no longer
-            # built; the item counts it (``tool_sector_tag_rows_dropped``, when the item is written).
+            # 2026-12-19 (S1b, build spec S1-4.2, O-D2): the sector tag of a tool is not stored: the graph has no
+            # TARGETS link that starts at a tool. The item counts it (``tool_sector_tag_rows_dropped``, when the item is
+            # written).
             tool_sector_rows_dropped = 1 if target_sector else 0
 
             # PR (S5): source-truthful timestamps via allowlist-gated helper.
@@ -4998,7 +4928,6 @@ class MISPToNeo4jSync:
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
-                "relationships": relationships,
                 # 2026-10-16: the report this attribute makes (recorded_at, reported_at, report_ref,
                 # reported_basis), the time the indicator ages from (``indicator_aging``).
                 **misp_report_times(attr, event_info),
@@ -5199,10 +5128,6 @@ class MISPToNeo4jSync:
     def _sync_to_neo4j_chunk(self, items: List[Dict]) -> Tuple[int, int]:
         """
         Merge one chunk of parsed items to Neo4j (partition by type, same order as before).
-
-        Relationship dicts are *not* aggregated here — the caller already collected them
-        during parse; we optionally pop ``relationships`` from items after each chunk in
-        ``sync_to_neo4j`` to reduce peak RAM.
 
         Returns (success, errors). ``errors`` counts only REAL failures (terminal
         Neo4j exceptions, malformed items). PR-N28 (Bravo's 2026-04-23
@@ -5601,7 +5526,7 @@ class MISPToNeo4jSync:
 
         return success, errors
 
-    def sync_to_neo4j(self, items: List[Dict]) -> Tuple[int, int, List[Dict]]:
+    def sync_to_neo4j(self, items: List[Dict]) -> Tuple[int, int]:
         """
         Sync parsed items to Neo4j with chunked processing to limit peak memory (OOM on
         tens of thousands of attributes).
@@ -5611,9 +5536,7 @@ class MISPToNeo4jSync:
         merge logic as before; ``merge_indicators_batch`` / ``merge_cves_batch``
         still UNWIND in sub-batches inside ``Neo4jClient``.
 
-        After each chunk, embedded ``relationships`` lists are removed from item dicts
-        (the caller already copied them during parse). The third return value is always
-        ``[]`` — use the caller's relationship list for ``_create_relationships``.
+        Returns ``(success, errors)``, as ``_sync_to_neo4j_chunk`` counts them.
 
         Env:
             EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE: max items per Python-side chunk (default **500**).
@@ -5627,7 +5550,7 @@ class MISPToNeo4jSync:
             # Previously a silent early return — operators couldn't distinguish
             # "MISP returned 0 events" from "sync_to_neo4j was never called".
             logger.info("[NEO4J SYNC] no items received — skipping (empty MISP window or no parsable attributes)")
-            return 0, 0, []
+            return 0, 0
 
         # 2026-10 (curated packages): a curated attribute only names an existing node — it is
         # never merged (MERGE would create the node if the package named one the graph lacks).
@@ -5661,7 +5584,7 @@ class MISPToNeo4jSync:
                 ", ".join(str(i.get("misp_attribute_id") or "?") for i in stray[:5]),
             )
         if not items:
-            return 0, 0, []
+            return 0, 0
 
         self._count_record_inputs(items)
 
@@ -5692,8 +5615,6 @@ class MISPToNeo4jSync:
             s, e = self._sync_to_neo4j_chunk(chunk)
             total_success += s
             total_errors += e
-            for it in chunk:
-                it.pop("relationships", None)
             # Pause between chunks to let Neo4j flush transactions
             # PR #40: env-gated to 0 by default (was hardcoded 3s × ~880 chunks
             # at baseline scale = ~44min of pure idle time per baseline). Set
@@ -5705,7 +5626,7 @@ class MISPToNeo4jSync:
             if os.environ.get("EDGEGUARD_DEBUG_GC", "").strip().lower() in ("1", "true", "yes"):
                 gc.collect()
 
-        return total_success, total_errors, []
+        return total_success, total_errors
 
     def _write_curated_claim_facts(self, items: List[Dict]) -> None:
         """Write the claims of curated package attributes as facts (2026-12-19, S1b, build spec S1-4.3-4.5): one row per
@@ -5859,8 +5780,6 @@ class MISPToNeo4jSync:
         """Sync a single item to Neo4j and create its relationships."""
         item_type = item.get("type", "")
         source_id = item.get("tag", "misp")
-        relationships = item.get("relationships", [])
-
         try:
             if _item_is_vulnerability_sync_bucket(item):
                 # 2026-11-28: every CVE item is a :CVE, with or without CVSS data (merge_cve writes the CVSS
@@ -5890,114 +5809,12 @@ class MISPToNeo4jSync:
                 self._note_refused_item(item)
                 return False
 
-            # Now create relationships for this item
-            if relationships:
-                self._count_relationship_writes(self._create_relationships(relationships, source_id))
-
             return True
 
         except Exception as e:
             logger.warning(f"Error syncing single item: {type(e).__name__}: {e}")
             self.stats["errors"] += 1
             return False
-
-    def _count_relationship_writes(self, written: int) -> None:
-        """Add one ``_create_relationships`` result to the run's counts (2026-11-02): its ``int`` value to
-        ``relationship_rows_written`` and its ``created`` (0 for a plain ``int``) to
-        ``relationships_created``."""
-        self.stats["relationship_rows_written"] = int(self.stats.get("relationship_rows_written", 0) or 0) + int(
-            written
-        )
-        created = getattr(written, "created", 0)
-        if isinstance(created, int) and not isinstance(created, bool) and created > 0:
-            self.stats["relationships_created"] = int(self.stats.get("relationships_created", 0) or 0) + created
-
-    def _create_relationships(self, relationships: List[Dict], source_id: str) -> RelationshipBatchResult:
-        """
-        Create relationships in Neo4j using batched UNWIND (``Neo4jClient.create_misp_relationships_batch``).
-
-        Chunk size: ``EDGEGUARD_REL_BATCH_SIZE`` (default ``_RELATIONSHIP_BATCH_DEFAULT``).
-
-        Returns a ``RelationshipBatchResult`` over all chunks (2026-11-02): as an ``int`` the
-        relationship rows written, ``created`` the relationships Neo4j reports created and ``failed``
-        the rows of permanently failed batches. Callers add it to the run's counts with
-        ``_count_relationship_writes``.
-
-        2026-12-22: the one place every link row of the sync passes. A row of a kind the link compiler writes (``link_tlp.COMPILED_KINDS``)
-        is left out here, before anything else, and counted in one INFO line ``[REL-COMPILED-KIND]`` per kind
-        (``_without_compiled_rows``, which names the two kinds it cannot see). An
-        attribute's rows of such a kind end at the parse (they are facts there), so none of them is counted here.
-        """
-        relationships, left_out = _without_compiled_rows(relationships)
-        for label, rows in sorted(left_out.items()):
-            logger.info("[REL-COMPILED-KIND] %s: %d rows not sent (the link compiler writes this kind)", label, rows)
-        if not relationships:
-            logger.debug("No relationships to create")
-            return RelationshipBatchResult(0)
-
-        if not self.neo4j or not hasattr(self.neo4j, "create_misp_relationships_batch"):
-            logger.error("Neo4j client missing create_misp_relationships_batch — cannot create relationships")
-            return RelationshipBatchResult(0)
-
-        raw = os.environ.get("EDGEGUARD_REL_BATCH_SIZE", str(_RELATIONSHIP_BATCH_DEFAULT)).strip()
-        try:
-            chunk_sz = int(raw) if raw else _RELATIONSHIP_BATCH_DEFAULT
-        except ValueError:
-            chunk_sz = _RELATIONSHIP_BATCH_DEFAULT
-        if chunk_sz < 1:
-            chunk_sz = _RELATIONSHIP_BATCH_DEFAULT
-
-        logger.info(
-            "Creating %s relationship definitions in Neo4j (batch size %s via UNWIND)...",
-            len(relationships),
-            chunk_sz,
-        )
-
-        # 2026-11-29: the run's levels map (``_read_link_levels``), the same for every chunk.
-        levels = self.__dict__.get("_link_levels")
-        link_levels = levels.as_param() if isinstance(levels, link_tlp.LinkLevels) else {}
-        created_count = 0
-        relationships_created = 0
-        failed_rows = 0
-        total_chunks = (len(relationships) + chunk_sz - 1) // chunk_sz
-        for idx, start in enumerate(range(0, len(relationships), chunk_sz)):
-            chunk = relationships[start : start + chunk_sz]
-            result = self.neo4j.create_misp_relationships_batch(chunk, source_id=source_id, link_levels=link_levels)
-            created_count += result
-            # ``Neo4jClient`` returns a ``RelationshipBatchResult`` whose ``failed`` attribute
-            # counts the rows of permanently failed batches. Plain ``int`` results (older
-            # clients, test doubles) carry no failure information and are read as zero.
-            chunk_failed = getattr(result, "failed", 0)
-            if isinstance(chunk_failed, int) and chunk_failed > 0:
-                failed_rows += chunk_failed
-            # 2026-11-02: the relationships Neo4j reports the chunk's statements created.
-            chunk_created = getattr(result, "created", 0)
-            if isinstance(chunk_created, int) and not isinstance(chunk_created, bool) and chunk_created > 0:
-                relationships_created += chunk_created
-            if total_chunks > 1 and (idx + 1) % 10 == 0:
-                logger.info(
-                    "  Relationship batch progress: %s/%s chunks (%s%%), %s rows written so far",
-                    idx + 1,
-                    total_chunks,
-                    int((idx + 1) / total_chunks * 100),
-                    created_count,
-                )
-            # Pause between chunks to let Neo4j flush transactions (skip after last chunk)
-            # PR #40: env-gated via EDGEGUARD_QUERY_PAUSE_SECONDS (default 0).
-            if idx < total_chunks - 1:
-                query_pause()
-
-        if failed_rows:
-            self.stats["relationships_failed"] = int(self.stats.get("relationships_failed", 0) or 0) + failed_rows
-            logger.warning(
-                "[REL-ROWS-FAILED] %s of %s relationship rows were not written for source %s "
-                "(permanent Neo4j batch failures; see the [BATCH-PERMANENT-FAILURE] lines above). "
-                "The run will be reported as failed.",
-                failed_rows,
-                len(relationships),
-                source_id,
-            )
-        return RelationshipBatchResult(created_count, failed_rows, created=relationships_created)
 
     def _count_curated_claims(self) -> None:
         """Count and log the curated claims that have their link after the settle (2026-10; 2026-12-23: read from the
@@ -6098,33 +5915,9 @@ class MISPToNeo4jSync:
             reads = tuple(report_records.read_content(r.content, parse=r.deleted is False) for r in rows)
             kept = tuple(r._replace(content=None) for r in rows)
             inbox[key] = EventReports(key, info, orgc, event_tags, path, tags_known, True, kept, reads, skipped)
-            self._note_report_levels(kept, reads, event_tags)
         except Exception as exc:  # noqa: BLE001 — the reports never stop the event's attributes
             logger.error("[REPORT-SYNC-FAILED] event=%s stage=%s %s", key, stage, type(exc).__name__)
             inbox[key] = EventReports(key, info, orgc, event_tags, "", False, False, (), (), 0)
-
-    def _read_link_levels(self) -> "link_tlp.LinkLevels":
-        """The levels map of the run (2026-11-29, ``Neo4jClient.read_link_levels``). A failed read is logged
-        ``[LINK-TLP-FAILED] stage=levels <type>`` (the type only), counts ``link_tlp_errors`` and gives the empty
-        map: every report ref then counts as white and each row keeps its own provisional level."""
-        reader = getattr(self.neo4j, "read_link_levels", None)
-        if not callable(reader):
-            return link_tlp.EMPTY_LINK_LEVELS
-        try:
-            levels = reader()
-        except Exception as exc:  # noqa: BLE001 — named by its type only
-            self._link_tlp_failed("levels", type(exc).__name__)
-            return link_tlp.EMPTY_LINK_LEVELS
-        if not isinstance(levels, link_tlp.LinkLevels):
-            return link_tlp.EMPTY_LINK_LEVELS
-        logger.info(
-            "[LINK-TLP] levels map: %d report ref(s) above white; %d ref(s) without a report node; feeds without "
-            "report nodes: %s",
-            len(levels.levels),
-            sum(len(v) for v in levels.missing.values()),
-            ", ".join(levels.feeds_without_nodes) or "none",
-        )
-        return levels
 
     def _read_run_start(self) -> Any:
         """The run start on Neo4j's clock (2026-12-19, S2c; ``link_compiler.read_run_start``). A failed read is read
@@ -6173,8 +5966,8 @@ class MISPToNeo4jSync:
 
     def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
         """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
-        ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp> <error type>`` (and the link type of a visit), never a
-        message."""
+        ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp|node_view|compile> <error type>`` (and the link type of
+        a visit), never a message."""
         stats = self.__dict__.setdefault("stats", {})
         stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
         if rel_type:
@@ -6438,28 +6231,6 @@ class MISPToNeo4jSync:
         stats["link_compile_kinds"] = len(result.results)
         return out
 
-    def _note_report_levels(
-        self,
-        rows: Tuple[report_records.ReportRow, ...],
-        reads: Tuple[report_records.ContentRead, ...],
-        event_tags: Optional[List[str]],
-    ) -> None:
-        """Keep the level of each live report row the run has read (2026-11-29, ``_report_levels_seen``): the
-        gating level (``report_records.sync_gating_tlp``: the record's level, the event's and the report's own
-        ``tlp:`` tags), the most restrictive per record ref. A link row of a record that this run has already read
-        takes it as part of its provisional level (``_link_row_level``); the row is not bound here, so it only ever
-        tightens a level."""
-        seen: Dict[str, str] = self.__dict__.setdefault("_report_levels_seen", {})
-        for row, read in zip(rows, reads, strict=False):
-            record = read.record if isinstance(read.record, dict) else None
-            if row.deleted is not False or record is None:
-                continue
-            ref = record.get("record_ref")
-            if not isinstance(ref, str) or not ref:
-                continue
-            level, _report_tag = report_records.sync_gating_tlp(record.get("tlp"), event_tags, row.tags, None)
-            seen[ref] = link_tlp.most_restrictive([level, seen.get(ref)] if ref in seen else [level]) or level
-
     @staticmethod
     def _event_orgc(index_row: Dict[str, Any], event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The event's creator organisation (``id``, ``uuid``, ``name``): the ``/events/index`` row's ``Orgc``,
@@ -6475,8 +6246,8 @@ class MISPToNeo4jSync:
                 out["id"] = holder.get("orgc_id")
         return out or None
 
-    def _process_single_event(self, event_id: str, event_info: str, attribute_count: int = 0) -> Tuple[int, int, int]:
-        """Process one MISP event: fetch → parse → merge → relationships.
+    def _process_single_event(self, event_id: str, event_info: str, attribute_count: int = 0) -> Tuple[int, int]:
+        """Process one MISP event: fetch → parse → merge.
 
         Events over ``EDGEGUARD_MISP_PAGED_FETCH_ABOVE`` attributes (``attribute_count``, from the
         MISP index) are fetched as ``/events/restSearch`` metadata plus ``/attributes/restSearch``
@@ -6487,7 +6258,7 @@ class MISPToNeo4jSync:
         (``_process_large_event_paged``).
 
         Returns:
-            (parsed_items_count, link_rows_count, error_count); link rows: those read from the attributes' own tags
+            (parsed_items_count, error_count)
 
         Raises on unrecoverable errors so the caller can catch and continue.
         """
@@ -6515,7 +6286,7 @@ class MISPToNeo4jSync:
             )
             self.stats["events_failed"] += 1
             self.stats["events_unfetchable"] = int(self.stats.get("events_unfetchable", 0) or 0) + 1
-            return 0, 0, 1
+            return 0, 1
 
         # 2026-11-28: the event's reports, right after the fetch and before any return below (an incremental run in
         # which no attribute changed, an event without items, the large-event path); the rows go into the report
@@ -6527,8 +6298,8 @@ class MISPToNeo4jSync:
         finally:
             self._flush_otx_gate_notes(str(event_id))
 
-    def _process_fetched_event(self, event_id: str, full_event: Dict[str, Any]) -> Tuple[int, int, int]:
-        """The attributes of a fetched event (``_process_single_event``): parse, merge, relationships; on an
+    def _process_fetched_event(self, event_id: str, full_event: Dict[str, Any]) -> Tuple[int, int]:
+        """The attributes of a fetched event (``_process_single_event``): parse, merge; on an
         incremental run only the attributes changed since the window start."""
         attributes = coerce_misp_attribute_list(full_event.get("Attribute"))
         attr_count = len(attributes)
@@ -6575,14 +6346,15 @@ class MISPToNeo4jSync:
             if not changed:
                 self.stats["events_processed"] += 1
                 self._note_event_tags(event_id, digest, read)
-                return 0, 0, 0
+                return 0, 0
             attributes = changed
             attr_count = len(changed)
 
         # 2026-12-24 (S4): until the writes below have all succeeded, nothing of this event is taken off the graph.
         read.written = False
         result = self._write_event_attributes(event_id, full_event, attributes)
-        read.written = result[2] == 0
+        _items, write_errors = result
+        read.written = write_errors == 0
         self._note_event_tags(event_id, digest, read)
         return result
 
@@ -6615,9 +6387,7 @@ class MISPToNeo4jSync:
         merged.update(self.__dict__.get("event_tag_digests") or {})
         return {event_id: digest for event_id, digest in sorted(merged.items()) if digest}
 
-    def _write_event_attributes(
-        self, event_id: str, full_event: Dict[str, Any], attributes: List
-    ) -> Tuple[int, int, int]:
+    def _write_event_attributes(self, event_id: str, full_event: Dict[str, Any], attributes: List) -> Tuple[int, int]:
         """Parse and write the *attributes* of an event, a large list in pages (``_process_fetched_event``)."""
         attr_count = len(attributes)
         # For large events: stream attributes in pages to avoid OOM
@@ -6841,21 +6611,18 @@ class MISPToNeo4jSync:
             return None
         return since
 
-    def _process_event_attributes(self, event_id: str, full_event: Dict, attributes: List) -> Tuple[int, int, int]:
-        """Process a list of attributes: parse → dedup → sync → relationships."""
+    def _process_event_attributes(self, event_id: str, full_event: Dict, attributes: List) -> Tuple[int, int]:
+        """Process a list of attributes: parse, dedupe, write."""
         event_items: List[Dict] = []
-        event_embedded_rels: List[Dict] = []
         # 2026-11-28: values left pending by an event that failed before it counted them are that event's (its
         # retry counts its own parse), never this event's.
         self._flush_feed_fact_drops(event_id, count=False)
 
         for attr in attributes:
-            item, rels = self.parse_attribute(attr, full_event)
+            item = self.parse_attribute(attr, full_event)
             self._note_parsed_attribute(event_id, attr, item)
             if item:
                 event_items.append(item)
-                if rels:
-                    event_embedded_rels.extend(rels)
         # 2026-11-28: the event's list-source values not lifted, counted (one [FEED-FACT] line) once its writes
         # have returned, so a retry of an event that raised in them counts them once.
         feed_fact_drops = self._take_feed_fact_drops()
@@ -6867,19 +6634,18 @@ class MISPToNeo4jSync:
             # `events_index_total == events_processed + events_failed`
             # holds for the coverage-gap alert.
             self.stats["events_processed"] += 1
-            return 0, 0, 0
+            return 0, 0
 
         unique_event_items = _dedupe_parsed_items(event_items)
 
         logger.info(
-            "Event %s: %s parsed -> %s unique items; %s link rows read from the attributes",
+            "Event %s: %s parsed -> %s unique items",
             event_id,
             len(event_items),
             len(unique_event_items),
-            len(event_embedded_rels),
         )
 
-        _s, ev_errors, _u = self.sync_to_neo4j(unique_event_items)
+        _s, ev_errors = self.sync_to_neo4j(unique_event_items)
         # Increment events_processed only AFTER sync_to_neo4j returns. If
         # sync_to_neo4j raises, the outer run() loop will append the event
         # to failed_events and count it as events_failed — without this
@@ -6888,13 +6654,11 @@ class MISPToNeo4jSync:
         # making `EdgeGuardSyncCoverageGap` fire with a negative value.
         self.stats["events_processed"] += 1
 
-        if event_embedded_rels:
-            self._count_relationship_writes(self._create_relationships(event_embedded_rels, "misp"))
         self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
-        return len(event_items), len(event_embedded_rels), ev_errors
+        return len(event_items), ev_errors
 
-    def _process_large_event_paged(self, event_id: str, full_event: Dict, all_attributes: List) -> Tuple[int, int, int]:
+    def _process_large_event_paged(self, event_id: str, full_event: Dict, all_attributes: List) -> Tuple[int, int]:
         """Process a large event by chunking its attributes into pages.
 
         Each chunk of ``_ATTR_PAGE_SIZE`` attributes is parsed, synced to Neo4j and discarded before
@@ -6904,7 +6668,6 @@ class MISPToNeo4jSync:
         import gc
 
         total_parsed = 0
-        link_rows = 0
         total_errors = 0
         page_size = self._ATTR_PAGE_SIZE
 
@@ -6928,29 +6691,22 @@ class MISPToNeo4jSync:
             )
 
             page_items: List[Dict] = []
-            page_rels: List[Dict] = []
 
             for attr in page_attrs:
-                item, rels = self.parse_attribute(attr, full_event)
+                item = self.parse_attribute(attr, full_event)
                 self._note_parsed_attribute(event_id, attr, item)
                 if item:
                     page_items.append(item)
-                    if rels:
-                        page_rels.extend(rels)
 
             if page_items:
                 unique_items = _dedupe_parsed_items(page_items)
-                _s, page_errors, _u = self.sync_to_neo4j(unique_items)
+                _s, page_errors = self.sync_to_neo4j(unique_items)
                 total_parsed += len(page_items)
                 total_errors += page_errors
 
-                if page_rels:
-                    link_rows += len(page_rels)
-                    self._count_relationship_writes(self._create_relationships(page_rels, "misp"))
-
                 # Release page memory and pause before next page
                 # PR #40: env-gated via EDGEGUARD_QUERY_PAUSE_SECONDS (default 0).
-                del page_items, unique_items, page_rels
+                del page_items, unique_items
                 gc.collect()
                 query_pause()  # Let Neo4j flush transactions between pages
 
@@ -6973,15 +6729,13 @@ class MISPToNeo4jSync:
 
         self.stats["events_processed"] += 1
         logger.info(
-            "Event %s: large-event streaming complete — %s total items, "
-            "%s link rows read from the attributes, %s errors",
+            "Event %s: large-event streaming complete — %s total items, %s errors",
             event_id,
             total_parsed,
-            link_rows,
             total_errors,
         )
 
-        return total_parsed, link_rows, total_errors
+        return total_parsed, total_errors
 
     # ------------------------------------------------------------------ #
     # The report phase (2026-11-28, build spec PR4-4, PR4-5, §3.1-§3.8)
@@ -8422,7 +8176,7 @@ class MISPToNeo4jSync:
                 return True
         return False
 
-    def _process_listed_event(self, event: Dict[str, Any], held_back: bool) -> Tuple[int, int, int]:
+    def _process_listed_event(self, event: Dict[str, Any], held_back: bool) -> Tuple[int, int]:
         """``_process_single_event`` for a row of the run's listing (2026-11-28).
 
         Curated claims of an event that ``run()`` did not hold back to the end of the run (its listing row names
@@ -8515,7 +8269,7 @@ class MISPToNeo4jSync:
         event_fetch_throttle: float,
         pace_first: bool,
         held_back: bool,
-    ) -> Tuple[int, int, int]:
+    ) -> Tuple[int, int]:
         """Sync one group of the run's events, already sorted (2026-11-28; the loops ``run()`` held until then).
 
         The first pass in the given order; the events over ``EDGEGUARD_MAX_EVENT_ATTRIBUTES`` (``max_event_attrs``)
@@ -8527,11 +8281,10 @@ class MISPToNeo4jSync:
         (``events_index_total == events_processed + events_failed``).
 
         Returns:
-            (parsed_items, cross_item_rel_defs, errors) of the group.
+            (parsed_items, errors) of the group.
         """
         total_errors = 0
         total_parsed_items = 0
-        total_link_rows = 0
         skipped_large: List[Dict] = []
         # Events that raised a transient error on the first pass. They get
         # one retry after the initial sweep finishes — gives MISP time to
@@ -8577,9 +8330,8 @@ class MISPToNeo4jSync:
                 time.sleep(event_fetch_throttle)
 
             try:
-                ep, ecr, ee = self._process_listed_event(event, held_back)
+                ep, ee = self._process_listed_event(event, held_back)
                 total_parsed_items += ep
-                total_link_rows += ecr
                 total_errors += ee
                 self._consecutive_conn_failures = 0  # Reset on successful processing
             except Exception as exc:
@@ -8687,9 +8439,8 @@ class MISPToNeo4jSync:
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
                 try:
-                    ep, ecr, ee = self._process_listed_event(event, held_back)
+                    ep, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
-                    total_link_rows += ecr
                     total_errors += ee
                     self._consecutive_conn_failures = 0
                 except Exception as exc:
@@ -8789,9 +8540,8 @@ class MISPToNeo4jSync:
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
                 try:
-                    ep, ecr, ee = self._process_listed_event(event, held_back)
+                    ep, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
-                    total_link_rows += ecr
                     total_errors += ee
                     self._consecutive_conn_failures = 0
                     logger.info("Event %s recovered on retry", event_id)
@@ -8817,7 +8567,7 @@ class MISPToNeo4jSync:
 
                     gc.collect()
 
-        return total_parsed_items, total_link_rows, total_errors
+        return total_parsed_items, total_errors
 
     def run(self, incremental: bool = True, since: datetime = None, sector: str = None) -> bool:
         """
@@ -8857,9 +8607,6 @@ class MISPToNeo4jSync:
         self._writer_org_failure = None
         self._report_unbound = []
         self._report_deleted_rows = []
-        # 2026-11-29 (``link_tlp``): the report rows' levels read this run, and the levels map read at the start.
-        self._report_levels_seen = {}
-        self._link_levels = link_tlp.EMPTY_LINK_LEVELS
         self.stats.update(_report_phase_stats())
         self.stats["start_time"] = datetime.now(timezone.utc).isoformat()
 
@@ -8933,10 +8680,6 @@ class MISPToNeo4jSync:
             self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
             return False
 
-        # 2026-11-29 (``link_tlp``): the levels map, read once before any link write; every link row's report refs
-        # take their level from it (a ref not in it is white). A failed read counts ``link_tlp_errors`` and the rows
-        # keep their own provisional levels.
-        self._link_levels = self._read_link_levels()
         self._run_start = None
         self._report_refs_relinked = set()
 
@@ -9036,7 +8779,6 @@ class MISPToNeo4jSync:
 
             total_errors = 0
             total_parsed_items = 0
-            total_link_rows = 0
 
             # Throttle between event fetches — MISP needs time to free memory
             # after serving large events (e.g. 95K-attribute NVD event).
@@ -9092,7 +8834,7 @@ class MISPToNeo4jSync:
                         total_errors += 1
                         self.stats["events_failed"] += 1
                     continue
-                ep, ecr, ee = self._sync_event_group(
+                ep, ee = self._sync_event_group(
                     group,
                     max_event_attrs=max_event_attrs,
                     event_fetch_throttle=event_fetch_throttle,
@@ -9100,7 +8842,6 @@ class MISPToNeo4jSync:
                     held_back=group_held_back,
                 )
                 total_parsed_items += ep
-                total_link_rows += ecr
                 total_errors += ee
 
             # 2026-11-28: the report phase, after every event loop of both groups (each group's first pass, deferred
@@ -9116,9 +8857,8 @@ class MISPToNeo4jSync:
             self._count_curated_claims()
 
             logger.info(
-                "Sync totals: %s parsed items across events; %s link rows read from the attributes",
+                "Sync totals: %s parsed items across events",
                 total_parsed_items,
-                total_link_rows,
             )
 
             # Apply secondary sector labels (:Finance, :Healthcare, etc.) to all
@@ -9209,17 +8949,6 @@ class MISPToNeo4jSync:
                 logger.warning(extra_line)
             for link_warn, link_line in self._report_link_summary_lines():
                 (logger.warning if link_warn else logger.info)(link_line)
-            # 2026-11-02: rows written and relationships created, two numbers (one line had shown the rows,
-            # AFFECTS rows twice, as "Relationships created").
-            logger.info(
-                "Relationship rows written: %d (relationship definitions that reached Neo4j, each counted once)",
-                int(self.stats.get("relationship_rows_written", 0) or 0),
-            )
-            logger.info(
-                "Relationships created: %d (new edges, from Neo4j's counters; a re-sync that refreshes "
-                "existing edges creates few)",
-                int(self.stats.get("relationships_created", 0) or 0),
-            )
             curated_attached = int(self.stats.get("curated_claims_attached", 0) or 0)
             curated_unattached = int(self.stats.get("curated_claims_unattached", 0) or 0)
             if curated_attached or curated_unattached:
@@ -9237,12 +8966,6 @@ class MISPToNeo4jSync:
                     "'[CURATED-ORDER]')",
                     curated_not_held_back,
                     int(self.stats.get("curated_claims_not_held_back_unattached", 0) or 0),
-                )
-            relationships_failed = int(self.stats.get("relationships_failed", 0) or 0)
-            if relationships_failed:
-                logger.warning(
-                    "Relationships failed (rows not written by permanent batch failures): %d",
-                    relationships_failed,
                 )
             logger.info(f"Errors: {total_errors}")
             items_unroutable = int(self.stats.get("items_unroutable", 0) or 0)
@@ -9316,7 +9039,6 @@ class MISPToNeo4jSync:
             retraction_errors = int(self.stats.get("record_retraction_errors", 0) or 0)
             run_ok = (
                 total_errors == 0
-                and relationships_failed == 0
                 and not index_truncated
                 and report_errors == 0
                 and link_tlp_errors == 0
@@ -9358,11 +9080,6 @@ class MISPToNeo4jSync:
                         f"sync_to_neo4j reported {merge_errors} merge/load error(s); "
                         "grep -F -e '[MERGE-RETURNED-FALSE]' -e '[MERGE-REJECT]' in the logs above for "
                         "per-entity detail (CVE id / Malware name / Actor name / MITRE id)"
-                    )
-                if relationships_failed:
-                    reasons.append(
-                        f"{relationships_failed} relationship row(s) were not written "
-                        "(permanent Neo4j batch failures; grep -F '[BATCH-PERMANENT-FAILURE]')"
                     )
                 if report_errors:
                     reasons.append(

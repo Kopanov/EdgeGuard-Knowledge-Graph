@@ -69,7 +69,7 @@ def _sync(path, tags, listed=1):
     attribute = {"id": "1", "uuid": "0" * 8 + "-0000-4000-8000-" + "0" * 12, "type": "domain", "value": "a.example"}
     event = {"id": "82", "info": "x", "Tag": [{"name": t} for t in tags], "Attribute": [attribute]}
     written = []
-    sync._write_event_attributes = lambda *a: written.append(dict(sync_state.event_tags(str(path)))) or (1, 0, 0)
+    sync._write_event_attributes = lambda *a: written.append(dict(sync_state.event_tags(str(path)))) or (1, 0)
     sync._process_fetched_event("82", event)
     return written
 
@@ -97,7 +97,7 @@ def test_an_event_with_a_failed_write_loses_no_entry_and_leaves_no_digest(errors
     sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
     sync._event_index_rows = {"82": {"id": "82", "attribute_count": 1}}
     attribute = {"id": "1", "uuid": "0" * 8 + "-0000-4000-8000-" + "0" * 12, "type": "domain", "value": "a.example"}
-    sync._write_event_attributes = lambda *a: (1, 0, errors)
+    sync._write_event_attributes = lambda *a: (1, errors)
     sync._process_fetched_event("82", {"id": "82", "info": "x", "Tag": [], "Attribute": [attribute]})
     assert sync._event_reads["82"].complete
     assert sync._event_reads["82"].written is (errors == 0)

@@ -192,7 +192,7 @@ def _attr(
 def _item(attr: dict) -> dict:
     from run_misp_to_neo4j import MISPToNeo4jSync
 
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
     return item
 
 
@@ -337,7 +337,6 @@ def _sync(client, attributes, path: str) -> None:
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     sync = MISPToNeo4jSync(neo4j_client=client)
-    sync._create_relationships = lambda rels, source_id: 0
     getattr(sync, path)("41", EVENT, attributes)
 
 

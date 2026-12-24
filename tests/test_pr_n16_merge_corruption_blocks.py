@@ -70,7 +70,7 @@ Fix: decorate ``merge_node_with_source`` with
 ``TransientError`` / ``ServiceUnavailable`` / ``DatabaseError`` with
 retryable code.
 
-## Fix #4 (HIGH) — ``_run_rows`` in create_misp_relationships_batch has no retry
+## Fix #4 (HIGH) — ``_run_rows`` in create_misp_relationships_batch has no retry (the writer is gone since 2026-12-24)
 
 ``_run_rows`` (the 7-template UNWIND dispatcher for MISP-derived
 relationships) had a bare ``except Exception: logger.warning``. No
@@ -345,40 +345,6 @@ class TestFix3MergeNodeHasRetryDecorator:
 # ===========================================================================
 # Fix #4 — _run_rows retry-on-transient
 # ===========================================================================
-
-
-class TestFix4RunRowsRetry:
-    def _extract_run_rows_body(self) -> str:
-        """Helper: extract the nested ``_run_rows`` function body from
-        ``create_misp_relationships_batch``."""
-        src = (SRC / "neo4j_client.py").read_text()
-        idx = src.find("def _run_rows(")
-        assert idx != -1, "_run_rows not found"
-        # _run_rows is a nested def — scan for its next sibling def at
-        # same indent or any return to outer scope.
-        end = src.find("\n        with self.driver.session() as session:", idx)
-        if end == -1:
-            end = idx + 5000
-        return src[idx:end]
-
-    def test_run_rows_retries_on_transient(self):
-        body = self._extract_run_rows_body()
-        # Must use the classifier.
-        assert "_is_retryable_neo4j_error" in body, "_run_rows must use the PR-N15 retryable classifier"
-        # Must use exponential backoff (max_retries loop + time.sleep).
-        assert "max_retries" in body and "time.sleep" in body
-        # Must emit permanent-failure counter.
-        assert "_emit_batch_permanent_failure" in body, "_run_rows must emit permanent-failure counter on exhaustion"
-
-    def test_run_rows_no_bare_warning_only_pattern(self):
-        """Regression pin: the old bare ``logger.warning(...)`` + return
-        pattern must be gone. The only acceptable warning path is
-        per-attempt BATCH-RETRY (not the old silent swallow)."""
-        body = self._extract_run_rows_body()
-        # Old bug shape: `logger.warning("MISP relationship batch %s failed` + no retry after.
-        assert "MISP relationship batch" not in body or "BATCH-RETRY" in body or "BATCH-PERMANENT-FAILURE" in body, (
-            "regression: old silent-swallow logger.warning shape reappears"
-        )
 
 
 # ===========================================================================

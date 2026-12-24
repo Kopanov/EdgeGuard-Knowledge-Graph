@@ -42,7 +42,7 @@ def test_indicator_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
         "Tag": [],
     }
     full_event = {"id": 42, "info": "report", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == "11111111-aaaa-bbbb-cccc-222222222222"
     assert item["misp_event_id"] == "42"
@@ -56,7 +56,7 @@ def test_vulnerability_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
         "Tag": [],
     }
     full_event = {"id": 7, "info": "kev", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == "33333333-aaaa-bbbb-cccc-444444444444"
 
@@ -69,7 +69,7 @@ def test_threat_actor_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
         "Tag": [],
     }
     full_event = {"id": 9, "info": "actor", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == "55555555-aaaa-bbbb-cccc-666666666666"
 
@@ -82,7 +82,7 @@ def test_malware_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
         "Tag": [],
     }
     full_event = {"id": 11, "info": "malware", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == "77777777-aaaa-bbbb-cccc-888888888888"
 
@@ -95,7 +95,7 @@ def test_technique_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
         "Tag": [],
     }
     full_event = {"id": 13, "info": "ttp", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == "99999999-aaaa-bbbb-cccc-aaaaaaaaaaaa"
 
@@ -103,19 +103,19 @@ def test_technique_item_carries_attribute_uuid(syncer: MISPToNeo4jSync):
 def test_missing_uuid_falls_back_to_empty_string(syncer: MISPToNeo4jSync):
     attr = {"type": "ip-dst", "value": "198.51.100.10", "Tag": []}  # no uuid
     full_event = {"id": 99, "info": "x", "date": "2026-04-01", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["misp_attribute_id"] == ""  # empty, not None — merger skips append
 
 
 # ---------------------------------------------------------------------------
-# parse_attribute → relationships carry misp_event_id
+# parse_attribute → the facts carry the MISP event id
 # ---------------------------------------------------------------------------
 
 
 def test_parse_attribute_indicator_targets_carries_event_id(syncer: MISPToNeo4jSync):
-    """An indicator with a sector tag states a TARGETS fact with the event id (2026-12-23: a fact, which the link compiler
-    reads; no row)."""
+    """An indicator with a sector tag states a TARGETS fact with the event id (the link compiler
+    reads it)."""
     attr = {
         "type": "ip-dst",
         "value": "203.0.113.99",
@@ -123,15 +123,14 @@ def test_parse_attribute_indicator_targets_carries_event_id(syncer: MISPToNeo4jS
         "Tag": [{"name": "target-sector:finance"}, {"name": "zone:finance"}],
     }
     full_event = {"id": 5150, "info": "x", "date": "2026-04-01", "Tag": []}
-    item, rels = syncer.parse_attribute(attr, full_event)
-    assert not [r for r in rels if r.get("rel_type") == "TARGETS"]
+    item = syncer.parse_attribute(attr, full_event)
     (fact,) = [f for f in item["facts"] if f["t"] == "TARGETS"]
     assert (fact["to"], fact["k"], fact["e"]) == ("Sector", "finance", "5150")
 
 
 def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4jSync):
-    """An indicator tagged with a CVE states an EXPLOITS fact with the event id (2026-12-23: a fact on the indicator's edge
-    to its feed, which the link compiler reads; no row)."""
+    """An indicator tagged with a CVE states an EXPLOITS fact with the event id (on the indicator's edge
+    to its feed, which the link compiler reads)."""
     attr = {
         "type": "ip-dst",
         "value": "203.0.113.50",
@@ -139,7 +138,6 @@ def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4j
         "Tag": [{"name": "exploits-cve:CVE-2025-1111"}],
     }
     full_event = {"id": 6260, "info": "x", "date": "2026-04-01", "Tag": []}
-    item, rels = syncer.parse_attribute(attr, full_event)
-    assert not [r for r in rels if r.get("rel_type") == "EXPLOITS"]
+    item = syncer.parse_attribute(attr, full_event)
     (fact,) = [f for f in item["facts"] if f["t"] == "EXPLOITS"]
     assert (fact["k"], fact["e"]) == ("CVE-2025-1111", "6260")

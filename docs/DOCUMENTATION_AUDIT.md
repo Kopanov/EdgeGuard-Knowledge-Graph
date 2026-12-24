@@ -45,7 +45,7 @@
 
 | Document | Topic | Verified against | Status |
 |----------|--------|------------------|--------|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Pipeline diagrams, **per-event MISP→Neo4j**, index discovery + restSearch fallback, cross-item edges, **`EDGEGUARD_REL_BATCH_SIZE`**, zone scoring; pointer to **collector → MISP** dedup | `dags/edgeguard_pipeline.py`, `src/config.py`, `src/collectors/*`, `src/run_misp_to_neo4j.py`, `src/neo4j_client.py`, `src/run_pipeline.py` | Verified (2026-03-24) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Pipeline diagrams, **per-event MISP→Neo4j**, index discovery + restSearch fallback, cross-item edges, zone scoring; pointer to **collector → MISP** dedup | `dags/edgeguard_pipeline.py`, `src/config.py`, `src/collectors/*`, `src/run_misp_to_neo4j.py`, `src/neo4j_client.py`, `src/run_pipeline.py` | Verified (2026-03-24) |
 | [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md) | Baseline vs incremental vs MISP **index** vs **restSearch** fallback vs Neo4j chunk vs rel batch vs `MISPCollector`; **MISP prefetch** + **OTX/MITRE** incremental env rows | `src/config.py`, `src/run_misp_to_neo4j.py`, `src/neo4j_client.py`, `src/collectors/misp_collector.py`, `src/collectors/misp_writer.py`, `dags/edgeguard_pipeline.py`, `src/run_pipeline.py`, `src/baseline_checkpoint.py` | Verified (2026-03-24) |
 | [DATA_SOURCES.md](DATA_SOURCES.md) | 13 source slots, per-source notes (overview counts illustrative) | `src/collectors/*`, DAG callables | Verified (2026-03-21) |
 | [DATA_SOURCES_RATE_LIMITS.md](DATA_SOURCES_RATE_LIMITS.md) | API rate limits | Vendor docs + collector code | Verified |
@@ -65,7 +65,7 @@
 
 | Document | Topic | Verified against | Status |
 |----------|--------|------------------|--------|
-| [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md) | Nodes, relationships, MISP→Neo4j **per-event** + chunking + **`EDGEGUARD_REL_BATCH_SIZE`** | `src/neo4j_client.py`, `src/build_relationships.py`, `src/run_misp_to_neo4j.py` | Verified (2026-03-21) |
+| [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md) | Nodes, relationships, MISP→Neo4j **per-event** + chunking | `src/neo4j_client.py`, `src/build_relationships.py`, `src/run_misp_to_neo4j.py` | Verified (2026-03-21) |
 | [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) | Property specs | `src/neo4j_client.py`, `src/graphql_schema.py` | Verified |
 | [NEO4J_SAMPLE_QUERIES.md](NEO4J_SAMPLE_QUERIES.md) | Example Cypher | Neo4j label/property usage in code | Verified |
 

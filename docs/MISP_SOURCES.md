@@ -28,7 +28,7 @@ Collectors create/update MISP events whose **`Event.info`** looks like **`EdgeGu
 
 **Source labeling (Neo4j):** `source` reflects the **original** feed (e.g. `alienvault_otx`, `nvd`, `mitre_attck`). MISP is the staging hub, not labeled as `misp_*` for that provenance.
 
-**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event** (each copy of a value keeps its own record, "Records: how the sync reads an attribute" below); the sync builds no link between two items of an event: the link compiler writes the links after the events, from the records and facts the items leave on their source edges. Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**; relationship flushes use **`EDGEGUARD_REL_BATCH_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)**.
+**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event** (each copy of a value keeps its own record, "Records: how the sync reads an attribute" below); the sync builds no link between two items of an event: the link compiler writes the links after the events, from the records and facts the items leave on their source edges. Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)**.
 
 ---
 
@@ -344,6 +344,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-12-24 — Attributes at amber, amber+strict and red have MISP distribution 0 (they had the event's, which every organisation on the MISP reads). With an organisation allowlist, the sync does not read an event of any other creator (the list decided only whether its dates were believed).
 - 2026-12-24 — Records: a value reaches the node only from an open record; the node's lists are computed from its open records.
 - 2026-12-24 — The sync removes from the graph what an attribute deleted or edited in MISP stated.

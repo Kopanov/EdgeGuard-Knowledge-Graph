@@ -293,7 +293,7 @@ class TestMispRoundTrip:
         for attr in (malware, actor):
             assert _meta(attr["comment"], "MITRE_USES_TECHNIQUES:")["sap"] == ["p-two"]
         for attr in (indicator, malware, actor):
-            item, _ = syncer.parse_attribute({**attr, "uuid": "20000000-0000-0000-0000-00000000abcd"}, _EVENT)
+            item = syncer.parse_attribute({**attr, "uuid": "20000000-0000-0000-0000-00000000abcd"}, _EVENT)
             assert item["several_actor_pulses"] == ["p-two"], attr["type"]
 
     def test_the_sync_carries_the_mark_into_the_indicator_batch_rows(self):
@@ -312,7 +312,7 @@ class TestMispRoundTrip:
                 "several_actor_pulses": ["p-edited"],
             }
         )
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
             {**attr, "uuid": "20000000-0000-0000-0000-00000000abcd"}, _EVENT
         )
         client = Neo4jClient.__new__(Neo4jClient)
@@ -355,7 +355,7 @@ class TestMispRoundTrip:
             assert _meta(attr["comment"], "MITRE_USES_TECHNIQUES:")["sapn"] == ["p-alias"]
         items = []
         for n, attr in enumerate((indicator, malware, actor)):
-            item, _ = syncer.parse_attribute({**attr, "uuid": f"20000000-0000-0000-0000-00000000ab{n:02d}"}, _EVENT)
+            item = syncer.parse_attribute({**attr, "uuid": f"20000000-0000-0000-0000-00000000ab{n:02d}"}, _EVENT)
             assert item["several_actor_pulses_by_name"] == ["p-alias"], attr["type"]
             assert not item.get("several_actor_pulses"), attr["type"]
             items.append(item)
@@ -505,7 +505,7 @@ class TestHeldIndicatorsAreNotEdited:
         assert not any(k.startswith("attributes_mark") for k in writer.stats)
         assert "[MARK]" not in caplog.text
         # The known limit: the stored copies, read as the sync reads them, carry no mark of the edited pulse.
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(rows[0], _EVENT)
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(rows[0], _EVENT)
         assert "several_actor_pulses" not in item
         assert item["pulse_malware_actor_pairs"] == [f"Crutch::Turla::{self.P}"]
 
@@ -517,7 +517,7 @@ class TestHeldIndicatorsAreNotEdited:
         assert [a["value"] for a in new] == ["203.0.113.25"]
         assert _meta(new[0]["comment"], "OTX_META:")["sap"] == [self.P], "the pushed attribute holds the mark"
         assert misp.edits == []
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
             {**new[0], "uuid": "6f3c1d5e-0000-4000-8000-000000009999"}, _EVENT
         )
         assert item["several_actor_pulses"] == [self.P], "the sync stores it on that Indicator; step 2d reads it"
@@ -561,8 +561,8 @@ class TestTheSync:
         facts = run_misp_to_neo4j._tag_facts(record, [dict(r, source="alienvault_otx") for r in rows])
         assert len(facts) == 1
         item = {"type": "malware", "name": "emotet", "tag": "alienvault_otx", "misp_attribute_id": record["a"]}
-        _item, out = syncer._with_provenance(item, [dict(r) for r in rows])
-        assert out == [], "the link compiler writes the link from the fact"
+        out = syncer._with_provenance(item, [dict(r) for r in rows])
+        assert "relationships" not in out, "the link compiler writes the link from the fact"
 
 
 class _Strict:

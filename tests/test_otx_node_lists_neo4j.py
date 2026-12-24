@@ -533,7 +533,7 @@ def _require(condition: bool, reason: str) -> None:
 def test_2d_removes_a_sync_attribution_resting_only_on_an_amber_pulse_naming_two_actors(
     client, raw_driver, monkeypatch, caplog
 ):
-    """The link in the shape the sync wrote before S2c (``create_misp_relationships_batch``: the amber pulse A went to
+    """The link in the shape the sync wrote before S2c (the amber pulse A went to
     ``restricted_refs``). A named one actor when the sync wrote the link and names two now. ``REPORT_ACTORS_QUERY``
     returns A, so step 2d removes the attribution resting on A alone. 2026-12-19 (S2c): step 2d is K5's compile,
     which removes an own link without an input, so the strict xfail of step 2d's removal (it read ``source_refs``
@@ -635,7 +635,7 @@ def test_a_later_pulse_misp_skipped_reaches_the_lists(client, raw_driver, monkey
     attr["uuid"] = "10000000-0000-4000-8000-00000000a408"
     assert '"rt"' in attr["comment"], "MISP keeps the pulse's techniques"
     event = {"id": first_ev, "info": "EdgeGuard-alienvault_otx-2026-11-30", "date": "2026-11-30", "Tag": []}
-    parsed, _rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
     assert parsed is not None and "reported_techniques" not in parsed
     assert client.merge_malware(parsed, source_id="alienvault_otx") is True
     (node,) = _run(

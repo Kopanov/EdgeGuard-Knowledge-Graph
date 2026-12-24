@@ -31,8 +31,6 @@ if str(_SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-curated-packages")
 os.environ.setdefault("MISP_API_KEY", "test-key-curated-packages")
 
-import link_tlp  # noqa: E402
-import relationship_provenance as rp  # noqa: E402
 import run_misp_to_neo4j  # noqa: E402
 import source_registry  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
@@ -132,12 +130,11 @@ class TestParseAttribute:
 
     def test_curated_actor_names_the_node_and_changes_nothing_on_it(self):
         comment = _claims_comment([{"p": "uses_technique", "o": "T1566", "src": "misp_galaxy", "id": "g1"}], "prose")
-        item, rels = _syncer().parse_attribute(_attr("threat-actor", "apt29", comment), self.EVENT)
+        item = _syncer().parse_attribute(_attr("threat-actor", "apt29", comment), self.EVENT)
         assert item["tag"] == "coreideas"
         assert item["description"] == "" and item["zone"] == [] and item["tlp"] == ""
         assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
         # 2026-12-23: a technique claim is a fact only, under the claim's own source; the link compiler writes its link
-        assert rels == []
         (fact,) = item["curated_facts"]["facts"]
         assert (fact["t"], fact["k"], fact["f"], fact["r"]) == (
             "EMPLOYS_TECHNIQUE",
@@ -148,33 +145,33 @@ class TestParseAttribute:
 
     def test_curated_malware_adds_no_types(self):
         comment = _claims_comment([{"p": "implements_technique", "o": "T1486"}])
-        item, rels = _syncer().parse_attribute(_attr("malware-type", "lockbit", comment), self.EVENT)
+        item = _syncer().parse_attribute(_attr("malware-type", "lockbit", comment), self.EVENT)
         assert item["malware_types"] == [] and item["description"] == "" and item["zone"] == [] and item["tlp"] == ""
-        assert rels == [] and [f["t"] for f in item["curated_facts"]["facts"]] == ["IMPLEMENTS_TECHNIQUE"]
+        assert [f["t"] for f in item["curated_facts"]["facts"]] == ["IMPLEMENTS_TECHNIQUE"]
 
     def test_curated_items_are_never_merged_as_nodes(self):
         """MERGE would create a node the graph lacks; a package only names existing nodes."""
         comment = _claims_comment([{"p": "uses_technique", "o": "T1566"}])
         syncer = _syncer()
-        curated, _ = syncer.parse_attribute(_attr("threat-actor", "a-name-the-graph-lacks", comment), self.EVENT)
+        curated = syncer.parse_attribute(_attr("threat-actor", "a-name-the-graph-lacks", comment), self.EVENT)
         # 2026-12-19 (S1b, S1-4.6): the ordinary attribute names a feed; one of the curated source without claims
         # writes no node either (``curated_source_items_skipped``, tests/test_link_facts_sync.py).
         feed_attr = dict(
             _attr("threat-actor", "apt29", "profile"), Tag=[{"name": "source:MISP"}, {"name": "tlp:amber"}]
         )
-        ordinary, _ = syncer.parse_attribute(feed_attr, self.EVENT)
-        stray, _ = syncer.parse_attribute(_attr("threat-actor", "apt28", "profile"), self.EVENT)
+        ordinary = syncer.parse_attribute(feed_attr, self.EVENT)
+        stray = syncer.parse_attribute(_attr("threat-actor", "apt28", "profile"), self.EVENT)
         assert curated["curated"] is True and ordinary["curated"] is False and stray["curated"] is False
         syncer._sync_to_neo4j_chunk = MagicMock(return_value=(1, 0))
         syncer.sync_to_neo4j([curated, ordinary, stray])
         merged = [i for call in syncer._sync_to_neo4j_chunk.call_args_list for i in call.args[0]]
         assert merged == [ordinary]
         syncer._sync_to_neo4j_chunk.reset_mock()
-        assert syncer.sync_to_neo4j([curated]) == (0, 0, [])
+        assert syncer.sync_to_neo4j([curated]) == (0, 0)
         syncer._sync_to_neo4j_chunk.assert_not_called()
 
     def test_ordinary_actor_attribute_is_unchanged(self):
-        item, _ = _syncer().parse_attribute(_attr("threat-actor", "apt29", "An actor profile"), self.EVENT)
+        item = _syncer().parse_attribute(_attr("threat-actor", "apt29", "An actor profile"), self.EVENT)
         assert item["description"] == "An actor profile" and item["tlp"] == "amber"
 
 
@@ -195,92 +192,6 @@ def _capturing_client():
     session.__exit__ = lambda *a: False
     client.driver.session.return_value = session
     return client, captured
-
-
-class TestWriter:
-    def test_a_curated_claim_of_any_kind_has_no_template(self, caplog):
-        """2026-12-23: the link compiler writes every curated claim's link from its fact (the claim's subject is the node
-        that holds the fact, never found by an alias); such a row reaches no statement and is named as dropped."""
-        rows = _one_claim_of_each_kind()
-        assert (
-            {(r["rel_type"], r["from_type"], r["to_type"]) for r in rows}
-            == {
-                (rel, start, end) for ends in rp.CURATED_PREDICATES.values() for start, (rel, end, _key) in ends.items()
-            }
-            <= set(link_tlp.COMPILED_KINDS)
-        )
-        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
-            client, captured = _capturing_client()
-            result = client.create_misp_relationships_batch(rows, source_id="misp")
-        assert captured == [] and (int(result), result.unknown_type) == (0, len(rows))
-        assert len([r for r in caplog.records if "[REL-UNKNOWN-TYPE]" in r.getMessage()]) == 5  # EXPLOITS/CVE once
-
-    def test_an_indicator_s_exploits_row_has_no_template_either(self, caplog):
-        """2026-12-23: the link compiler writes an indicator's EXPLOITS from its CVE tag's fact."""
-        rel = {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-            "to_type": "Vulnerability",
-            "to_key": {"cve_id": "CVE-2021-44228"},
-            "match_type": "cve_tag",
-        }
-        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
-            client, captured = _capturing_client()
-            result = client.create_misp_relationships_batch([rel], source_id="misp")
-        assert captured == [] and (int(result), result.unknown_type) == (0, 1)
-        assert [r for r in caplog.records if "[REL-UNKNOWN-TYPE] EXPLOITS/Vulnerability" in r.getMessage()]
-
-
-def _client_and_run(rows):
-    client, captured = _capturing_client()
-    client.create_misp_relationships_batch(rows, source_id="misp")
-    return client, captured
-
-
-def _one_claim_of_each_kind():
-    """Rows of one claim per kind (actor and malware subjects); the link compiler writes the links of all six."""
-    actor = _curated_claim_rows(
-        [
-            {"p": "uses_technique", "o": "T1566", "id": "a"},
-            {"p": "uses_malware", "o": "emotet", "id": "b"},
-            {"p": "uses_tool", "o": "S0002", "id": "c"},
-            {"p": "exploits", "o": "CVE-2021-44228", "id": "d"},
-        ],
-        "ThreatActor",
-        {"name": "apt29"},
-        "coreideas",
-        "5",
-    )
-    malware = _curated_claim_rows(
-        [{"p": "implements_technique", "o": "T1486", "id": "e"}, {"p": "exploits", "o": "CVE-2017-11882", "id": "f"}],
-        "Malware",
-        {"name": "lockbit"},
-        "coreideas",
-        "5",
-    )
-    return actor + malware
-
-
-class TestFeedTemplates:
-    def test_feed_templates_keep_the_stronger_evidence_rule(self):
-        """A row moves a link's label and confidence to stronger evidence only (open-view mode ``max``)."""
-        rel = {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "operation one"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-            "confidence": 0.8,
-            "match_type": "misp_attribute_tag",
-        }
-        ((query, _rows),) = _client_and_run([rel])[1]
-        assert (
-            rp.open_view_set(
-                "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
-            )
-            in query
-        )
 
 
 # --------------------------------------------------------------------------- import script
@@ -391,9 +302,8 @@ class TestImportScript:
             importer.build_event(_package())["Event"]["Attribute"][0], uuid="11111111-2222-3333-4444-555555555555"
         )
         event = {"id": "7", "info": "2026-10-20_EdgeGuard_CoreIdeas_package", "Tag": [{"name": "EdgeGuard"}]}
-        item, rels = _syncer().parse_attribute(attr, event)
+        item = _syncer().parse_attribute(attr, event)
         assert item["tag"] == "coreideas"
-        assert rels == [], "a technique claim is a fact only; the link compiler writes its link"
         assert [(f["t"], f["k"], f["r"]) for f in item["curated_facts"]["facts"]] == [
             ("EMPLOYS_TECHNIQUE", "T1566", ["coreideas:c1"])
         ]
@@ -406,9 +316,9 @@ class TestImportScript:
             _attr("threat-actor", "apt29", comment), Tag=[{"name": "source:partner_pkg"}, {"name": "tlp:amber"}]
         )
         event = {"id": "8", "info": "2026-10-20_EdgeGuard_partner_package", "Tag": [{"name": "EdgeGuard"}]}
-        item, rels = _syncer().parse_attribute(attr, event)
+        item = _syncer().parse_attribute(attr, event)
         assert item["tag"] == "misp", "unknown source tags still map to misp at the attribute level"
-        assert rels == [] and item["curated_facts"]["facts"] == [] and item["curated_facts"]["unregistered"] == 1
+        assert item["curated_facts"]["facts"] == [] and item["curated_facts"]["unregistered"] == 1
         assert "partner_pkg" not in json.dumps(item["curated_facts"])
 
     @pytest.mark.parametrize(
@@ -506,7 +416,7 @@ class TestCuratedLinkTlp:
             uuid="11111111-2222-3333-4444-555555555555",
         )
         event = {"id": "7", "info": "2026-10-20_EdgeGuard_CoreIdeas_package", "Tag": [{"name": "EdgeGuard"}]}
-        item, rels = _syncer().parse_attribute(attr, event)
+        item = _syncer().parse_attribute(attr, event)
         assert item["tlp"] == "", "the node's own TLP is still not touched"
         assert [f["l"] for f in item["curated_facts"]["facts"]] == ["red"]
 
@@ -516,32 +426,15 @@ class TestCuratedLinkTlp:
         attr = _attr("threat-actor", "apt29", comment)
         attr["Tag"] = [{"name": "source:CoreIdeas"}]
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "EdgeGuard"}, {"name": "tlp:amber"}]}
-        item, _rels = _syncer().parse_attribute(attr, event)
+        item = _syncer().parse_attribute(attr, event)
         assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber"]
 
     def test_the_attribute_level_wins_over_the_event_level(self):
         comment = _claims_comment([{"p": "exploits", "o": "CVE-2017-11882"}])
         attr = _attr("malware-type", "lockbit", comment)  # tagged tlp:amber
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "tlp:green"}]}
-        item, _rels = _syncer().parse_attribute(attr, event)
+        item = _syncer().parse_attribute(attr, event)
         assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber"]
-
-    def test_feed_templates_write_the_least_level_too(self):
-        """2026-11-29: every template writes ``r.tlp`` from the link's assertions; the row carries its level."""
-        rel = {
-            # (a campaign's technique row; the technique links of an actor or a malware are the link compiler's)
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "operation one"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "tlp": "red",
-        }
-        ((query, rows),) = _client_and_run([rel])[1]
-        assert rows[0]["tlp"] == "red"
-        assert "SET r.tlp = CASE " in query and "THEN row.tlp ELSE r.tlp END" not in query
 
 
 # --------------------------------------------------------------------------- who may assert a claim

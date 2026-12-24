@@ -254,7 +254,7 @@ class TestAttackIdsOfGroupsAndMalware:
         assert attribute["value"] == name, "the MISP value stays the name, the node key"
         assert f'"aid":"{attack_id}"' in attribute["comment"].split("\n", 1)[0]
 
-        parsed, _ = _syncer().parse_attribute(_as_stored(attribute, 1), EVENT)
+        parsed = _syncer().parse_attribute(_as_stored(attribute, 1), EVENT)
         assert parsed["mitre_id"] == attack_id
         assert parsed["source_refs"] == [f"mitre_attck:{attack_id}"]
 
@@ -284,7 +284,7 @@ class TestAttackIdsOfGroupsAndMalware:
         self, monkeypatch, item_type, name, create, merge, rank
     ):
         item = next(it for it in _pushed_items(monkeypatch) if it["type"] == item_type and it["name"] == name)
-        parsed, _ = _syncer().parse_attribute(_as_stored(getattr(_writer(), create)(item), 1), EVENT)
+        parsed = _syncer().parse_attribute(_as_stored(getattr(_writer(), create)(item), 1), EVENT)
         assert parsed["mitre_id"]
         syncer = _syncer()
         syncer._sync_to_neo4j_chunk([parsed])
@@ -306,7 +306,7 @@ class TestAttackIdsOfGroupsAndMalware:
         item = next(it for it in _pushed_items(monkeypatch) if it["type"] == item_type and it["name"] == name)
         attribute = _as_stored(getattr(_writer(), create)({**item, "tag": "alienvault_otx"}), 1)
         assert '"aid":' in attribute["comment"]
-        parsed, _ = _syncer().parse_attribute(attribute, EVENT)
+        parsed = _syncer().parse_attribute(attribute, EVENT)
         assert "mitre_id" not in parsed and not parsed.get("source_refs")
 
     def test_a_malformed_id_is_not_written(self):
@@ -422,7 +422,7 @@ class TestDeprecatedFlagPerCaller:
         real = json.loads((FIXTURES / "otx_entity_attributes_2026_10_09.json").read_text(encoding="utf-8"))
         attr = next(a for a in real["attributes"] if a["type"] == "malware-type")
         stored = {**attr, "uuid": "00000000-0000-4000-8000-000000000003", "Tag": [{"name": t} for t in attr["tags"]]}
-        parsed, _ = _syncer().parse_attribute(stored, {"id": "41", "info": "EdgeGuard-alienvault_otx-2026-10-09"})
+        parsed = _syncer().parse_attribute(stored, {"id": "41", "info": "EdgeGuard-alienvault_otx-2026-10-09"})
         assert parsed["tag"] == "alienvault_otx" and parsed["deprecated"] is False
         client = self._client()
         assert client.merge_malware(parsed, source_id=parsed["tag"])

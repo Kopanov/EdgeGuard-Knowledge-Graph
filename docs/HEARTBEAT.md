@@ -29,8 +29,7 @@ Distinguish these in logs: OOM often appears in **Docker / k8s** events; zombies
 ## MISP → Neo4j–specific notes
 
 - **`EDGEGUARD_DEBUG_GC`:** Forced full **`gc.collect()`** after each Neo4j sync chunk is **opt-in** only. In **memory-constrained** workers it can **increase peak RSS** and contribute to OOM.
-- **`EDGEGUARD_REL_BATCH_SIZE`:** Relationship writes use batched **UNWIND** (default **500** definitions per round-trip). Lower this if Neo4j transactions time out.
-- **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`:** Python-side node merge chunking (separate from relationship batching).
+- **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`:** Python-side node merge chunking.
 
 ## Further reading
 
@@ -39,10 +38,11 @@ Distinguish these in logs: OOM often appears in **Docker / k8s** events; zombies
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-11-08 — Airflow container memory: an event fetched whole is read as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event` with a REST fallback).
 - 2026-11-02 — A stopped scheduler detects no heartbeat timeout and a DAG run stays `running`; pointer to the scheduler guide and its alert.
 - 2026-10-25 — Airflow container memory: events over `EDGEGUARD_MISP_PAGED_FETCH_ABOVE` (default 20000) attributes are fetched as metadata plus attribute pages of 5000 joined into one list (the page said the initial fetch loads the full event JSON).

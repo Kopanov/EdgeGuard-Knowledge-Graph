@@ -75,7 +75,7 @@ def batch(monkeypatch: pytest.MonkeyPatch):
 
 
 def _parse(sync: MISPToNeo4jSync, case: str) -> Dict[str, Any]:
-    item, _rels = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
+    item = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
     assert item is not None
     return item
 
@@ -438,7 +438,7 @@ class TestParserOrderAndTypes:
             ("ThreatFox", {**_TF_DEFAULTS, "ioc_id": "7", "ioc_ids": [], "ports": [], "families": []}),
             ("Feodo-Tracker", {**_TF_DEFAULTS, "tags": ["port:443"], "ioc_ids": ["7"]}),
         ):
-            item, _rels = sync.parse_attribute(_attr(tag, meta), _EVENT)
+            item = sync.parse_attribute(_attr(tag, meta), _EVENT)
             assert item is not None
             assert not {"feed_facts", "file_facts", "ioc_ids"} & set(item), tag
 
@@ -522,15 +522,14 @@ class TestThreatFoxRecords:
     def _item(self, sync):
         meta = {**_TF_DEFAULTS, "ioc_id": "42", "ioc_ids": ["41", "42"], "malware_family": "Sliver"}
         attr = _attr("ThreatFox", meta, tags=[{"name": "malware-type:Sliver"}, {"name": "zone:Finance"}])
-        item, rels = sync.parse_attribute(attr, _EVENT)
-        return item, rels
+        item = sync.parse_attribute(attr, _EVENT)
+        return item
 
     def test_every_record_is_cited(self, sync, batch):
-        item, rels = self._item(sync)
+        item = self._item(sync)
         refs = ["threatfox:42", "threatfox:41"]
         assert item["source_refs"] == refs and item["ioc_ids"] == ["41", "42"]
         # 2026-12-19 (S2c): the malware tag of the indicator is a fact only (the link compiler's K6 writes the link)
-        assert rels == []
         assert [f["r"] for f in item["facts"] if f["t"] == "INDICATES"] == [refs], "the item's fact"
         assert [(r["z"], r["r"]) for r in item["records"]] == [(["finance"], refs)], "the record, for the sector link"
         _query, rows, _r = batch([dict(item)], "threatfox")
@@ -539,7 +538,7 @@ class TestThreatFoxRecords:
     def test_the_stix_link_lists_both(self, sync):
         import stix_exporter
 
-        item, _rels = self._item(sync)
+        item = self._item(sync)
         refs = stix_exporter._external_references(item["facts"][0]["r"])
         assert [r["external_id"] for r in refs] == ["41", "42"]
 
@@ -723,7 +722,6 @@ RAW_DATA_KEYS = {
         "misp_event_id",
         "recorded_at",
         "reference",
-        "relationships",
         "report_ref",
         "reported_at",
         "reported_basis",
@@ -786,20 +784,20 @@ class TestDuplicateFold:
             uuid="00000000-0000-4000-8000-000000000002",
         )
         event = {**_EVENT, "info": "EdgeGuard-feodo_tracker-2026-11-08"}
-        items = [sync.parse_attribute(a, event)[0] for a in (first, second)]
+        items = [sync.parse_attribute(a, event) for a in (first, second)]
         (kept,) = _dedupe_parsed_items(items)
         facts = kept["feed_facts"]
         assert facts["ports"] == [443, 8080] and facts["malware_families"] == ["Emotet", "Dridex"]
         assert (facts["c2_status"], facts["values_as_of"]) == ("online", "2026-11-09T15:00:00+00:00")
         # the other order: the newer group still wins
-        (kept,) = _dedupe_parsed_items([sync.parse_attribute(a, event)[0] for a in (second, first)])
+        (kept,) = _dedupe_parsed_items([sync.parse_attribute(a, event) for a in (second, first)])
         assert (kept["feed_facts"]["c2_status"], kept["feed_facts"]["ports"]) == ("online", [8080, 443])
 
     def test_a_different_source_duplicate_is_dropped_as_before(self, sync):
-        tf = sync.parse_attribute(_attr("ThreatFox", {**_TF_DEFAULTS, "ports": [443], "ioc_id": "1"}), _EVENT)[0]
+        tf = sync.parse_attribute(_attr("ThreatFox", {**_TF_DEFAULTS, "ports": [443], "ioc_id": "1"}), _EVENT)
         feodo = sync.parse_attribute(
             _attr("Feodo-Tracker", {**_TF_DEFAULTS, "ports": [8080], "c2_status": "online"}), _EVENT
-        )[0]
+        )
         (kept,) = _dedupe_parsed_items([tf, feodo])
         assert kept["tag"] == "threatfox" and kept["feed_facts"] == {"ports": [443]}
 

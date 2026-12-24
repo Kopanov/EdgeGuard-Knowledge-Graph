@@ -44,7 +44,7 @@ A full 730-day baseline needs larger values than the quick reference above. Set 
 - The Neo4j values are the baseline-capable profile of [DOCKER_SETUP_GUIDE.md](DOCKER_SETUP_GUIDE.md#recommended-neo4j-memory-profiles), which also derives the typical resident size (about 25 GB) and the headroom of the 32g limit. `NEO4J_TX_MEMORY_MAX` caps transaction memory inside that budget; it is not added to heap and page cache.
 - `AIRFLOW_MEMORY_LIMIT` covers the MISP → Neo4j sync, which needs 8-12 GB for events with 100,000 or more attributes.
 - The two Apache settings bound the memory of MISP's worker processes on large events ([DOCKER_SETUP_GUIDE.md § 5](DOCKER_SETUP_GUIDE.md#misp-performance-tuning-large-baselines)).
-- When the sync dies during the Neo4j writes with exit code -9, the Docker memory limit was hit: raise `AIRFLOW_MEMORY_LIMIT` or lower `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` / `EDGEGUARD_REL_BATCH_SIZE` ([HEARTBEAT.md](HEARTBEAT.md), [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync)).
+- When the sync dies during the Neo4j writes with exit code -9, the Docker memory limit was hit: raise `AIRFLOW_MEMORY_LIMIT` or lower `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` ([HEARTBEAT.md](HEARTBEAT.md), [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync)).
 - Check the values in effect with `edgeguard doctor --memory` before the baseline.
 
 ## Why these numbers
@@ -289,6 +289,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-10-23 — New section "730-day baseline profile" with the Neo4j, Airflow, MISP and host values the README listed, without the README's hardware claim, which conflicted with the about 48 GB of host RAM derived here; the 2026-04-20 entry links the planned event partitioning in ROADMAP.md, since MISP_TUNING.md no longer has a planned section.
 - 2026-10-17 — Main text restated as a guide to current behaviour; change history moved to this section.

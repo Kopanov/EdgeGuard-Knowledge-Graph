@@ -37,7 +37,7 @@ def _attribute(n: int, attr_type: str, value: str, pulse: str) -> dict:
 
 @pytest.mark.parametrize("path, page", [("_process_event_attributes", 5000), ("_process_large_event_paged", 2)])
 def test_the_items_of_one_event_give_no_link_row(monkeypatch, path, page):
-    """Two pulses, each with an indicator, a malware and an actor, in one event, by both paths: six items, no row."""
+    """Two pulses, each with an indicator, a malware and an actor, in one event, by both paths: six items."""
     attributes = [
         _attribute(n, attr_type, value + pulse.lower(), pulse)
         for n, (pulse, attr_type, value) in enumerate(
@@ -51,11 +51,8 @@ def test_the_items_of_one_event_give_no_link_row(monkeypatch, path, page):
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", page)
     items: list = []
-    monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
-    rows: list = []
-    monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: rows.extend(rels) or len(rels))
-    assert getattr(syncer, path)("55", EVENT, attributes) == (6, 0, 0)
-    assert rows == []
+    monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0))
+    assert getattr(syncer, path)("55", EVENT, attributes) == (6, 0)
     assert sorted(i["pulse_id"] for i in items) == sorted(3 * list(PULSES.values()))
     assert [i["facts"] for i in items] == [[]] * 6, "no item states a link to another"
 

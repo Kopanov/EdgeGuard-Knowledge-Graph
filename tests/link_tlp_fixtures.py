@@ -75,6 +75,51 @@ def link_report(raw_driver: Any, ref: str, rel_type: str, match: str, **params: 
         ).consume()
 
 
+def store_links(raw_driver: Any, rows: Sequence[Mapping[str, Any]], levels: Mapping[str, str], test_label: str) -> int:
+    """Store the links that *rows* state, one link per pair of ends, as an EdgeGuard link stands in the graph: its
+    lists, level and label from ``link_tlp.derive``, each record at the stricter of its row's level and its level in
+    *levels* (the levels map's parameter). For the tests of what reads or re-levels a stored link; a link that is there
+    already is an error, not a merge. Returns the links stored."""
+    import link_tlp
+
+    stated: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+    for row in rows:
+        (from_prop, from_value), (to_prop, to_value) = (next(iter(row[k].items())) for k in ("from_key", "to_key"))
+        ends = (row["rel_type"], row["from_type"], from_prop, from_value, row["to_type"], to_prop, to_value)
+        source, refs = row["source"], list(row.get("source_refs") or [])
+        for key in refs or [source]:
+            level = link_tlp.most_restrictive([row.get("tlp") or "white"] + ([levels[key]] if key in levels else []))
+            kind = row.get("kind") or link_tlp.row_kind(source, refs)
+            events = [str(row["misp_event_id"])] if row.get("misp_event_id") else []
+            stated.setdefault(ends, []).append(
+                {
+                    "kind": kind,
+                    "feed": source,
+                    "key": key,
+                    "level": level,
+                    "events": events,
+                    "label": row.get("match_type"),
+                    "conf": row.get("confidence"),
+                    "cited": list(row.get("cited_ids") or []),
+                }
+            )
+    for (rel_type, start, from_prop, from_value, end, to_prop, to_value), assertions in stated.items():
+        fields = link_tlp.derive(assertions, (rel_type, start, end))
+        props = {k: v for k, v in fields.items() if k in link_tlp.DERIVED_FIELDS and v is not None}
+        with raw_driver.session() as session:
+            counts = session.run(
+                f"MATCH (a:{start}:{test_label} {{{from_prop}: $from_value}}), (b:{end}:{test_label} {{{to_prop}: $to_value}}) "
+                f"WHERE NOT (a)-[:{rel_type}]->(b) CREATE (a)-[r:{rel_type}]->(b) "
+                "SET r = $props, r.edgeguard_managed = true, r.src_uuid = a.uuid, r.trg_uuid = b.uuid, "
+                "r.imported_at = datetime(), r.updated_at = datetime()",
+                from_value=from_value,
+                to_value=to_value,
+                props=props,
+            ).consume()
+        assert counts.counters.relationships_created == 1, (rel_type, start, end)
+    return len(stated)
+
+
 def rel_props(raw_driver: Any, pattern: str, **params: Any) -> List[Dict[str, Any]]:
     """The properties of every relationship ``r`` the *pattern* matches."""
     with raw_driver.session() as session:

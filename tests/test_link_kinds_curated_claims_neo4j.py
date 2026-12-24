@@ -429,7 +429,7 @@ def _attribute(value: str, claims: List[Dict[str, str]], level: str = "white") -
 
 
 def _read(sync, attribute: Dict[str, Any]) -> None:
-    item, _rows = sync.parse_attribute(attribute, {"id": "178", "info": "EdgeGuard-package", "Tag": []})
+    item = sync.parse_attribute(attribute, {"id": "178", "info": "EdgeGuard-package", "Tag": []})
     assert item is not None
     sync.sync_to_neo4j([item])
 

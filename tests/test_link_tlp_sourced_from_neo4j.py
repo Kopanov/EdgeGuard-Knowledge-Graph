@@ -124,42 +124,6 @@ def test_a_legacy_edge_on_the_batched_cve_write_keeps_the_most_restrictive_item_
     assert _edge(raw_driver, "CVE", "cve_id", "CVE-2024-0001", "nvd") == ("amber", "amber")
 
 
-def test_two_rows_of_one_link_in_one_batch_both_reach_it(client, raw_driver):
-    # O-D: a statement that reads a link's lists in a WITH and writes them in a SET gets an Eager; each row runs in
-    # its own CALL subquery, so the second row reads what the first wrote. Ten records of one link in one batch, of a
-    # kind the sync writes itself (the link compiler writes the technique links of actors, malware and tools).
-    with raw_driver.session() as session:
-        session.run(
-            f"CREATE (:Technique:{LABEL} {{mitre_id: 'T1566', uuid: 'u-t'}}) "
-            f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-camp'}})"
-        ).consume()
-    rows = [
-        {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "itcampaign"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "source": "alienvault_otx",
-            "source_refs": [f"alienvault_otx:p{n}"],
-            "misp_event_id": str(n),
-            "tlp": "amber" if n % 2 else "white",
-        }
-        for n in range(10)
-    ]
-    written = client.create_misp_relationships_batch(rows)
-    assert (int(written), written.failed) == (10, 0)
-    with raw_driver.session() as session:
-        r = dict(session.run("MATCH ()-[r:EMPLOYS_TECHNIQUE]->() RETURN properties(r) AS p").single()["p"])
-    assert r["source_refs"] == sorted(f"alienvault_otx:p{n}" for n in range(0, 10, 2))
-    assert r["restricted_refs"] == sorted(f"amber|alienvault_otx:p{n}" for n in range(1, 10, 2))
-    assert r["misp_event_ids"] == [str(n) for n in (8, 6, 4, 2, 0)]
-    assert r["restricted_event_ids"] == [str(n) for n in (9, 7, 5, 3, 1)]
-    assert r.get("tlp") is None
-
-
 def _raw_data(raw_driver, label, key, value, source):
     import json
 
@@ -191,7 +155,7 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
         "category": "Network activity",
         "Tag": [],
     }
-    item, _rows = sync.parse_attribute(attribute, event)
+    item = sync.parse_attribute(attribute, event)
     assert (item["tag"], item["tlp"], item[link_tlp.F_TLP_KEY]) == ("misp", "white", "amber")
     assert client.merge_indicators_batch([item], source_id="misp") == (1, 0)
     _label_all(raw_driver)

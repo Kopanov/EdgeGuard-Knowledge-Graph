@@ -75,9 +75,7 @@ def _syncer(misp: ReportMisp, graph: Any = None) -> rm.MISPToNeo4jSync:
     sync.misp_url = MISP_URL
     sync.session = misp
     sync.written = []
-    sync.sync_to_neo4j = lambda items: (sync.written.extend(items), (len(items), 0, []))[1]
-    sync._create_relationships = lambda rels, source: 0
-    sync._count_relationship_writes = lambda written: None
+    sync.sync_to_neo4j = lambda items: (sync.written.extend(items), (len(items), 0))[1]
     return sync
 
 
@@ -114,7 +112,7 @@ class TestCollection:
         sync.fetch_event_details = lambda event_id: seen.append(fetch(event_id)) or seen[-1]
         sync.sync_to_neo4j = MagicMock()
 
-        assert sync._process_single_event(OTX_EVENT, "EdgeGuard-alienvault_otx-2026-11-24", 34) == (0, 0, 0)
+        assert sync._process_single_event(OTX_EVENT, "EdgeGuard-alienvault_otx-2026-11-24", 34) == (0, 0)
 
         sync.sync_to_neo4j.assert_not_called()
         entry = sync._report_inbox[OTX_EVENT]
@@ -134,7 +132,7 @@ class TestCollection:
         sync = _syncer(ReportMisp(events))
         if incremental:
             sync._attr_since = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        assert sync._process_single_event(ICS_EVENT, "EdgeGuard-cisa_ics-2026-11-13", 0) == (0, 0, 0)
+        assert sync._process_single_event(ICS_EVENT, "EdgeGuard-cisa_ics-2026-11-13", 0) == (0, 0)
         assert sync.stats["events_processed"] == 1 and sync.stats["events_failed"] == 0
         entry = sync._report_inbox[ICS_EVENT]
         assert len(entry.rows) == 5 and entry.listing_complete and entry.path == "view"
@@ -373,7 +371,7 @@ class TestRunVerdict:
             if len(calls) == 1:
                 raise RuntimeError("transient write error")
             sync.written.extend(items)
-            return len(items), 0, []
+            return len(items), 0
 
         sync.sync_to_neo4j = flaky
 

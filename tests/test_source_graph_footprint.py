@@ -45,7 +45,7 @@ def path(monkeypatch: pytest.MonkeyPatch):
         attr = writer.create_attribute(dict(item))
         assert attr is not None
         event = {"id": 77, "info": f"EdgeGuard-{source or item['tag']}-2026-10-13", "date": "2026-10-13", "Tag": []}
-        sync_item, _rels = sync.parse_attribute({**attr, "uuid": "u-1"}, event)
+        sync_item = sync.parse_attribute({**attr, "uuid": "u-1"}, event)
         assert sync_item is not None
         captured.clear()
         ok, errors = client.merge_indicators_batch([dict(sync_item)], source_id=sync_item["tag"])
@@ -337,10 +337,10 @@ def test_otx_rows_keep_their_pulse_name(path) -> None:
         "comment": "Seen in an analyst's report",
         "Tag": [{"name": "source:AlienVault-OTX"}],
     }
-    parsed, _rels = sync.parse_attribute(plain, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28", "Tag": []})
+    parsed = sync.parse_attribute(plain, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28", "Tag": []})
     assert parsed["pulse_name"] == "Seen in an analyst's report"
     # A white pulse on a tlp:white attribute, so the sync's OTX copy gate keeps the pulse copies read here.
-    block, _rels = sync.parse_attribute(
+    block = sync.parse_attribute(
         {
             **plain,
             "comment": 'OTX_META:{"pulse_id": "p1", "pulse_tlp": "white"}',
@@ -350,11 +350,11 @@ def test_otx_rows_keep_their_pulse_name(path) -> None:
     )
     assert block["pulse_name"] == "", "a block is never the fallback"
     # A block without a known pulse TLP loses the pulse copies at the gate: no name, and still not the comment.
-    gated, _rels = sync.parse_attribute(
+    gated = sync.parse_attribute(
         {**plain, "comment": 'OTX_META:{"pulse_id": "p1"}'}, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28"}
     )
     assert "pulse_name" not in gated
-    other, _rels = sync.parse_attribute({**plain, "Tag": [{"name": "source:MISP"}]}, {"id": 5, "info": "x"})
+    other = sync.parse_attribute({**plain, "Tag": [{"name": "source:MISP"}]}, {"id": 5, "info": "x"})
     assert "pulse_name" not in other, "a plain comment of another source stays in MISP"
 
 
@@ -604,7 +604,7 @@ def test_sync_ignores_malformed_optional_metadata() -> None:
         "comment": "TF_META:" + json.dumps(meta),
         "Tag": [{"name": "source:VirusTotal"}, {"name": "confidence:high"}],
     }
-    item, _rels = sync.parse_attribute(attr, {"id": 1, "info": "EdgeGuard-virustotal-2026-10-13", "Tag": []})
+    item = sync.parse_attribute(attr, {"id": 1, "info": "EdgeGuard-virustotal-2026-10-13", "Tag": []})
     assert item is not None
     assert "threat_label" not in item and "yara_rules" not in item and "url_status" not in item
     assert item["sigma_rules"] == ["ok"]

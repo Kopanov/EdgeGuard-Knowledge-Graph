@@ -603,10 +603,10 @@ def test_a_kev_edit_reaches_the_cve_node(env):
     assert _attribute_changed_since(attr, window_start), "the edit moved the attribute's timestamp"
 
     event = {"id": attr["event_id"], "info": misp.events[attr["event_id"]], "date": "2026-10-16", "Tag": []}
-    item, _relationships = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attr), event)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attr), event)
     assert (item["tag"], item["cisa_action_due"]) == ("cisa_kev", "2026-08-29")
     flipped = misp.by_value(FLIP)
-    flipped_item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(flipped), event)
+    flipped_item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(flipped), event)
     assert flipped_item["known_ransomware_use"] == "Known"
 
     with patch.dict(os.environ, {"NEO4J_PASSWORD": "test", "MISP_API_KEY": "test"}):

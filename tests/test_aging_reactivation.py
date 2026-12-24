@@ -27,7 +27,6 @@ import indicator_aging as ia  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 import node_view  # noqa: E402
-import relationship_provenance as rp  # noqa: E402
 from enrichment_jobs import _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY as _STRATEGY  # noqa: E402
 
 _CLIENT_SRC = (_SRC / "neo4j_client.py").read_text()
@@ -269,49 +268,3 @@ class TestOtherLabelsGetNoLifecycleOnMatch:
     def test_no_label_but_indicator_carries_the_rule(self):
         assert "MATCH (n:Indicator)" in _ENRICH_SRC.split("def _aging_job_statements", 1)[1].split("\ndef ", 1)[0]
         assert '("Vulnerability",' not in _ENRICH_SRC.split("def decay_ioc_confidence", 1)[1].split("\ndef ", 1)[0]
-
-
-class TestSyncEdgesNeverDowngrade:
-    # 2026-11-29: the sync's write clause sets the label and the confidence under the open-view rule
-    # (``relationship_provenance.open_view_set``, mode ``max``): among the writes that may set them, a weaker later
-    # row never lowers an edge. Both items read the stored values bound before the SET (``_old_confidence``,
-    # ``_old_match_type``), so their order does not matter.
-    MAX = rp.open_view_set(
-        "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
-    )
-
-    def test_confidence_keeps_the_maximum(self):
-        assert (
-            "r.confidence_score = CASE WHEN (_write_open AND NOT _was_open) THEN coalesce(row.confidence, _old_confidence) "
-            "WHEN (_write_open OR NOT _was_open) AND (_old_confidence IS NULL OR row.confidence > _old_confidence) "
-            "THEN coalesce(row.confidence, _old_confidence) ELSE _old_confidence END"
-        ) in self.MAX
-        assert "r.confidence_score = row.confidence" not in self.MAX, "the unconditional overwrite is gone"
-
-    def test_label_follows_the_stronger_evidence_and_reads_the_previous_confidence(self):
-        assert (
-            "r.match_type = CASE WHEN (_write_open AND NOT _was_open) THEN coalesce(row.match_type, _old_match_type) "
-            "WHEN (_write_open OR NOT _was_open) AND (_old_confidence IS NULL OR row.confidence >= _old_confidence) "
-            "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END"
-        ) in self.MAX
-        assert "r.confidence_score IS NULL" not in self.MAX, "the label reads the confidence bound before the SET"
-
-    def test_rendered_query_carries_both_ladders(self):
-        client, session = _client()
-        client.create_misp_relationships_batch(
-            [
-                {
-                    "rel_type": "EMPLOYS_TECHNIQUE",
-                    "from_type": "Campaign",
-                    "from_key": {"name": "operation one"},
-                    "to_type": "Technique",
-                    "to_key": {"mitre_id": "T1566"},
-                    "confidence": 0.6,
-                    "match_type": "otx_pulse",
-                    "misp_event_id": "7",
-                }
-            ],
-            source_id="misp",
-        )
-        cy = _cyphers(session)
-        assert self.MAX in cy

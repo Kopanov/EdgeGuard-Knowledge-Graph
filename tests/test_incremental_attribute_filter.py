@@ -52,16 +52,13 @@ def _syncer(attributes, since=SINCE):
     syncer.stats = {
         "events_processed": 0,
         "events_failed": 0,
-        "relationships_created": 0,
         "errors": 0,
     }
     syncer._attr_since = since
     syncer.written = []
-    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer.parse_attribute = lambda attr, event: (dict(_PARSED[attr["uuid"]], misp_event_id="7"), [])
+    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0))[1]
+    syncer.parse_attribute = lambda attr, event: dict(_PARSED[attr["uuid"]], misp_event_id="7")
     syncer.fetch_event_details = lambda event_id: {"Attribute": attributes, "Event": {"id": event_id}}
-    syncer.rels = []
-    syncer._create_relationships = lambda rels, source_id: (syncer.rels.extend(rels), len(rels))[1]
     return syncer
 
 
@@ -91,7 +88,7 @@ class TestAttributeChangedSince:
 class TestIncrementalWritesOnlyChangedAttributes:
     def test_only_changed_attributes_are_written(self):
         syncer = _syncer([_attr("ioc-new", NEW), _attr("mal-other-pulse", OLD)])
-        parsed, _cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
+        parsed, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (1, 0)
         assert _written_keys(syncer) == ["1.1.1.1"]
         assert syncer.stats["events_processed"] == 1
@@ -99,7 +96,7 @@ class TestIncrementalWritesOnlyChangedAttributes:
     def test_event_without_changed_attributes_makes_no_neo4j_call(self):
         syncer = _syncer([_attr("mal-old", OLD), _attr("ioc-old", OLD)])
         syncer.sync_to_neo4j = MagicMock()
-        assert syncer._process_single_event("7", "EdgeGuard-test") == (0, 0, 0)
+        assert syncer._process_single_event("7", "EdgeGuard-test") == (0, 0)
         syncer.sync_to_neo4j.assert_not_called()
         assert syncer.stats["events_processed"] == 1
 
@@ -117,13 +114,12 @@ class TestIncrementalWritesOnlyChangedAttributes:
         syncer._process_single_event("7", "EdgeGuard-test")
         assert _written_keys(syncer) == ["1.1.1.1"]
         assert parsed_uuids == ["ioc-new"], "no report context is parsed any more"
-        assert syncer.rels == []
 
     def test_paging_decision_uses_the_changed_count(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
         attrs = [_attr("ioc-new", NEW), _attr("mal-old", OLD), _attr("mal-other-pulse", OLD), _attr("ioc-old", OLD)]
         syncer = _syncer(attrs)
-        syncer._process_large_event_paged = MagicMock(return_value=(0, 0, 0))
+        syncer._process_large_event_paged = MagicMock(return_value=(0, 0))
         syncer._process_single_event("7", "EdgeGuard-test")
         syncer._process_large_event_paged.assert_not_called()
         assert _written_keys(syncer) == ["1.1.1.1"]
@@ -132,19 +128,17 @@ class TestIncrementalWritesOnlyChangedAttributes:
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 1)
         attrs = [_attr("ioc-new", NEW), _attr("mal-old", NEW), _attr("mal-other-pulse", OLD), _attr("ioc-old", OLD)]
         syncer = _syncer(attrs)
-        parsed, cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
+        parsed, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (2, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "MalA"]
-        assert cross == 0, "no link row"
 
     def test_paged_path_writes_only_the_changed_items_and_no_report_row(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 1)
         attrs = [_attr("ioc-new", NEW), _attr("ioc-old", NEW), _attr("mal-old", OLD), _attr("mal-other-pulse", NEW)]
         syncer = _syncer(attrs)
-        parsed, cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
+        parsed, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (3, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "9.9.9.9", "MalB"], "unchanged MalA is not rewritten"
-        assert syncer.rels == []
 
 
 class TestWholeEventBehaviourKept:

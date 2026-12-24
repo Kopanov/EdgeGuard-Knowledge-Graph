@@ -482,7 +482,7 @@ class TestSyncParse:
 
         from run_misp_to_neo4j import MISPToNeo4jSync
 
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(dict(attribute), event)
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(dict(attribute), event)
         assert item is not None
         return item
 
@@ -565,7 +565,7 @@ class TestSyncParse:
         assert len(nvd_meta_of_comment(attribute["comment"])["reference_urls"]) == 11, "MISP holds every URL"
         attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, "CVE-2026-32645ics")), event_id="140", timestamp="1")
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-        parsed, _ = sync.parse_attribute(attribute, {"id": "140", "info": "EdgeGuard-cisa_ics-2026-11-28", "Tag": []})
+        parsed = sync.parse_attribute(attribute, {"id": "140", "info": "EdgeGuard-cisa_ics-2026-11-28", "Tag": []})
         assert parsed is not None and parsed["nvd_record"] is False
         assert parsed["reference_urls"] == sorted(merged["reference_urls"])[:10]
         assert "reference_urls_truncated" not in parsed, "an NVD-only fact"
@@ -643,7 +643,7 @@ class TestTheSyncCountsWhatABoundLeavesOut:
         row = next(r for r in LIVE["attributes"] if r["source"] == source and r["attribute"]["value"] == value)
         attribute = dict(row["attribute"])
         event = attribute.pop("Event")
-        item, _ = sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})
+        item = sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})
         assert item is not None
         return item
 
@@ -654,7 +654,7 @@ class TestTheSyncCountsWhatABoundLeavesOut:
         attribute = WRITER.create_vulnerability_attribute(dict(collector._kev_item(entry)))
         assert nvd_meta_of_comment(attribute["comment"])["vendor"] == self.LONG_VENDOR, "MISP holds the name whole"
         attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, "CVE-2025-39682v")), event_id="602", timestamp="1")
-        item, _ = sync.parse_attribute(attribute, {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "Tag": []})
+        item = sync.parse_attribute(attribute, {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "Tag": []})
         assert item is not None
         return item
 

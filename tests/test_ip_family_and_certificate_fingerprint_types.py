@@ -136,7 +136,7 @@ def _stored(attribute: Dict[str, Any]) -> Dict[str, Any]:
 
 def _sync(attribute: Dict[str, Any]) -> Dict[str, Any]:
     event = {"id": "42", "info": "EdgeGuard-test-2026-10-15", "date": "2026-10-15", "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), event)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), event)
     assert item is not None
     return item
 
@@ -235,13 +235,11 @@ _MISP_IP_VALUES = [_IPV4, _IPV6, "203.0.113.0/24", "2001:db8::/48", "not-an-addr
 @pytest.mark.parametrize("value", _MISP_IP_VALUES)
 def test_sync_and_read_side_resolve_ip_src_and_ip_dst_alike(misp_type, value):
     """The sync's type is the type of the node's merge key; the read side (REST search, STIX export,
-    alert enrichment and the alert-path MERGE) must resolve the same MISP type and value to it.
-    The sync also keys the Indicator end of the edges it builds with that type."""
-    attribute = {"type": misp_type, "value": value, "Tag": [{"name": 'misp-galaxy:malware="Emotet"'}]}
+    alert enrichment and the alert-path MERGE) must resolve the same MISP type and value to it."""
+    attribute = {"type": misp_type, "value": value}
     synced = _sync(attribute)
     expected = {_IPV4: "ipv4", _IPV6: "ipv6", "203.0.113.0/24": "ipv4", "2001:db8::/48": "ipv6"}.get(value, "ipv4")
     assert synced["indicator_type"] == expected
-    assert [r["from_key"]["indicator_type"] for r in synced["relationships"]] == [expected]
     assert canonicalize_lookup(misp_type, value)[0] == expected
 
 

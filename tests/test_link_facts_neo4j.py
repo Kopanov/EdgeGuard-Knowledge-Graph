@@ -103,7 +103,7 @@ def _attr(n, attr_type, value, tags=(), comment=""):
 
 def _write(sync, raw_driver, pairs):
     """Parse ``(attribute, event)`` pairs and write them as one sync pass (``sync_to_neo4j``)."""
-    items = [sync.parse_attribute(a, e)[0] for a, e in pairs]
+    items = [sync.parse_attribute(a, e) for a, e in pairs]
     sync.sync_to_neo4j(rm._dedupe_parsed_items([i for i in items if i]))
     _label_all(raw_driver)
 

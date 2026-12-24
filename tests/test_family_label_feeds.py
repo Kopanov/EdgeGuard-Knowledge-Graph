@@ -73,7 +73,7 @@ def test_an_otx_indicator_reaches_the_sync_without_a_malware_family():
     assert attr["comment"].startswith("OTX_META:")
     assert json.loads(attr["comment"][len("OTX_META:") :])["malware_family"] == ""
 
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {**attr, "uuid": "20000000-0000-0000-0000-00000000f001"}, _EVENT
     )
     assert not item.get("malware_family"), "an OTX record never sets Indicator.malware_family (what Q9 matches)"

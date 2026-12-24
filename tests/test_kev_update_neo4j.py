@@ -116,7 +116,7 @@ def _attribute(item: Dict[str, Any]) -> Dict[str, Any]:
 def _sync(client, item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
     """One item through MISP and the sync, as production writes it: MISPWriter's attribute, the sync's
     item, the CVE node with its SOURCED_FROM edge."""
-    parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_attribute(item), event)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_attribute(item), event)
     assert parsed is not None
     assert client.merge_cve(parsed, source_id=parsed["tag"])
     return parsed
@@ -208,7 +208,7 @@ def _write(client, parsed: Dict[str, Any], path: str) -> None:
 
 
 def _parsed(item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
-    parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_attribute(item), event)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_attribute(item), event)
     assert parsed is not None
     return parsed
 

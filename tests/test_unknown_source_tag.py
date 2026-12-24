@@ -120,7 +120,7 @@ def test_parse_attribute_with_unknown_source_tag_ingests_under_misp(syncer: MISP
     }
     event = {"id": 7, "info": "report", "date": "2026-10-01", "Tag": []}
 
-    item, _rels = syncer.parse_attribute(attr, event)
+    item = syncer.parse_attribute(attr, event)
 
     assert item is not None
     assert item["value"] == "203.0.113.77"

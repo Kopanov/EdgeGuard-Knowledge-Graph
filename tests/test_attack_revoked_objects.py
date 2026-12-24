@@ -420,7 +420,7 @@ class TestDeprecatedFlagReachesTheNode:
         for flag in (True, False):
             attr = getattr(writer, _CREATE[kind])({**_items()[kind], "deprecated": flag})
             attr["uuid"] = "00000000-0000-4000-8000-000000000001"
-            item, _ = syncer.parse_attribute(attr, event)
+            item = syncer.parse_attribute(attr, event)
             assert item is not None and item["deprecated"] is flag, (kind, flag)
         assert sync_mod._ATTACK_DEPRECATED_TAG == ATTACK_DEPRECATED_TAG
 

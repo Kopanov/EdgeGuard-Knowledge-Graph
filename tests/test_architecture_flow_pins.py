@@ -137,6 +137,9 @@ _ENV_VAR_DOC_ONLY_ALLOWLIST: dict[str, str] = {
     "EDGEGUARD_ENABLE_PROMETHEUS": (
         "History section of PRODUCTION_READINESS.md — standardised to EDGEGUARD_ENABLE_METRICS"
     ),
+    # A setting that is gone: the History sections name it, so an operator who still sets it learns that it has no
+    # effect.
+    "EDGEGUARD_REL_BATCH_SIZE": "History sections — gone with the sync's own link writer (2026-12-24)",
     # Pedagogical code example in RESILIENCE_CONFIG.md showing how to add
     # env-var-driven circuit breaker tuning IN YOUR FORK. Not a current
     # EdgeGuard env var.

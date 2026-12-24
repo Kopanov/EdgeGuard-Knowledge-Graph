@@ -10,8 +10,8 @@ silent-failure mode:
   ``:Source`` node creation) AND the defensive batch pre-validation
   added in PR #41 (refuses to write a SOURCED_FROM edge whose
   ``source_id`` is not in this dict).  **Forget to add a new source
-  here → PR #41's defensive guard refuses every write from that source,
-  silently dropping the relationship batch.**
+  here → PR #41's defensive guard refuses every write from that source:
+  none of its items reaches the graph (one ERROR line per batch).**
 * ``src/edgeguard.py:DEFAULT_SOURCES`` — drives the ``edgeguard
   sources`` CLI listing.  **Forget to add a new source here → it
   doesn't appear in the CLI; operators don't know it exists.**

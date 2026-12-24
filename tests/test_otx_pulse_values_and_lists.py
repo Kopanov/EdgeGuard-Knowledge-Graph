@@ -141,7 +141,7 @@ def _synced(attribute: Dict[str, Any], n: int) -> Dict[str, Any]:
     """The item the MISP → Neo4j sync makes of *attribute* (``MISPToNeo4jSync.parse_attribute``)."""
     from run_misp_to_neo4j import MISPToNeo4jSync
 
-    item, _relationships = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {**attribute, "uuid": f"00000000-0000-4000-8000-{n:012d}"}, EVENT
     )
     assert item is not None
@@ -575,17 +575,16 @@ def test_the_records_and_facts_of_a_pulse_twin_take_its_level_on_the_real_parse_
     sync.stats = {}
     items = []
     for n, attribute in enumerate(misp.attributes):
-        item, _rows = sync.parse_attribute({**attribute, "uuid": f"00000000-0000-4000-8000-{n:012d}"}, EVENT)
+        item = sync.parse_attribute({**attribute, "uuid": f"00000000-0000-4000-8000-{n:012d}"}, EVENT)
         if item is not None:
             items.append(item)
     records = [r for item in items for r in item["records"]]
     assert records and {(r["l"], tuple(r["r"])) for r in records} == {(level, (f"{SOURCE}:{SHAPE_PULSE}",))}
     attribute = dict(_indicators_in(misp)[0])
     attribute["Tag"] = list(attribute["Tag"]) + [{"name": relation_tag}]
-    item, rows = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
+    item = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
     ends = {"misp-galaxy:malware": "Malware", "exploits": "Vulnerability", "sector": "Sector"}
     named = ends[relation_tag.split("=")[0].split(":CVE")[0].split(":finance")[0]]
     # An indicator's malware, CVE and sector tags are facts only (2026-12-23): the link compiler writes the links
-    assert rows == []
     stated = {(f["q"], f["l"], tuple(f["r"])) for f in item["facts"] if f["to"] == named}
     assert stated == {("R", level, (f"{SOURCE}:{SHAPE_PULSE}",))}

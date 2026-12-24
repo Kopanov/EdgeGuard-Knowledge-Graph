@@ -115,8 +115,7 @@ class TestLegacyUsesEdgeTypeFullyRemoved:
     PR-N1 removes ALL remaining traces:
       * the alternation ``[:EMPLOYS_TECHNIQUE|USES]`` in alert_processor
       * the ``rt == "USES" and to_type == "Technique"`` backward-compat
-        shim in neo4j_client.create_misp_relationships_batch (verified
-        no caller emits this)
+        shim in the sync's former batch link writer
       * misleading historical comments referencing ``USES``
     """
 

@@ -128,7 +128,9 @@ def test_an_amber_pulse_leaves_no_trace_on_a_node_open_feeds_give(sync):
     assert node["zone"] == ["energy"] and labels == ["Energy"]
     assert node["attack_ids"] == ["T1566"]
     assert node["pulse_malware_families"] == ["openfam"] and node["several_actor_pulses"] == [OPEN_PULSE]
-    assert not [w for w in (*AMBER_WORDS, "84", _uuid(4)) if w in json.dumps(node, default=str)]
+    # Without the clock: a fraction of a second can hold the digits of the event's id.
+    stated = json.dumps({k: v for k, v in node.items() if not hasattr(v, "iso_format")}, default=str)
+    assert "misp_event_ids" in stated and not [w for w in (*AMBER_WORDS, "84", _uuid(4)) if w in stated]
 
 
 def test_a_node_only_an_amber_pulse_gives_is_created_closed_and_stays_closed(sync, run, raw_driver):  # noqa: F811

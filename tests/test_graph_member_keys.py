@@ -86,7 +86,7 @@ def _synced_keys(attributes: Sequence[Dict[str, Any]], monkeypatch) -> List[Key]
     positions: List[int] = []
     for n, attribute in enumerate(attributes):
         attr = {"uuid": f"00000000-0000-4000-8000-{n:012d}", **copy.deepcopy(attribute)}
-        item, _relationships = sync.parse_attribute(attr, EVENT)
+        item = sync.parse_attribute(attr, EVENT)
         if item is None or rm._item_is_vulnerability_sync_bucket(item):
             continue
         if item.get("type") in ("tactic", "tool", "malware", "actor", "technique") or item.get("mitre_id"):
@@ -406,7 +406,7 @@ def test_parse_attribute_types_an_indicator_with_indicator_graph_type(monkeypatc
         return "probe-type"
 
     monkeypatch.setattr(rm, "indicator_graph_type", typed)
-    item, _relationships = rm.MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = rm.MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {"type": "ip-dst", "value": "2001:db8::7", "uuid": "00000000-0000-4000-8000-000000000001"}, EVENT
     )
     assert item is not None and item["indicator_type"] == "probe-type"

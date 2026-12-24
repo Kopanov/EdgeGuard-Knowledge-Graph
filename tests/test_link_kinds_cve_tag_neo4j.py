@@ -242,7 +242,7 @@ def _read(client, tags: List[str], level: str = "white") -> rm.MISPToNeo4jSync:
         "comment": "",
         "Tag": [{"name": t} for t in (f"tlp:{level}", *tags)],
     }
-    item, _rows = sync.parse_attribute(attribute, {"id": "178", "info": "EdgeGuard-event", "Tag": []})
+    item = sync.parse_attribute(attribute, {"id": "178", "info": "EdgeGuard-event", "Tag": []})
     assert item is not None
     sync.sync_to_neo4j([item])
     return sync

@@ -31,7 +31,7 @@ import logging
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -140,10 +140,10 @@ def _comment_text(attribute: Dict[str, Any]) -> str:
     return comment
 
 
-def _synced(attribute: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    item, relationships = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attribute), EVENT)
+def _synced(attribute: Dict[str, Any]) -> Dict[str, Any]:
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attribute), EVENT)
     assert item is not None
-    return item, relationships
+    return item
 
 
 @pytest.fixture
@@ -251,7 +251,7 @@ class TestPlatforms:
         assert [t for t in _tags(attribute) if t.startswith("platform:")] == [f"platform:{p}" for p in platforms]
 
     def test_the_sync_reads_every_platform(self):
-        item, _ = _synced(_attribute("technique", _item("technique", "T1136")))
+        item = _synced(_attribute("technique", _item("technique", "T1136")))
         assert item["platforms"] == T1136_PLATFORMS
 
     def test_the_sync_reads_attacks_casing_from_the_lower_case_tags_misp_holds(self):
@@ -264,7 +264,7 @@ class TestPlatforms:
             if tag["name"].startswith("platform:"):
                 tag["name"] = tag["name"].lower()
         attribute["Tag"] += [{"name": "platform:WINDOWS"}, {"name": "platform:Quantum  Device"}]
-        item, _ = _synced(attribute)
+        item = _synced(attribute)
         assert item["platforms"] == T1136_PLATFORMS + ["Quantum Device"]
 
     @pytest.mark.parametrize(
@@ -489,7 +489,7 @@ class TestMispHoldsTheWholeText:
         attribute = _attribute("technique", _item("technique", "T1553.003"))
         assert attribute["comment"].startswith('MITRE_TACTIC_PHASES:{"p":["defense-impairment"]}\n')
         assert _comment_text(attribute) == full
-        item, _ = _synced(attribute)
+        item = _synced(attribute)
         assert item["description"] == full and item["tactic_phases"] == ["defense-impairment"]
 
     @pytest.mark.parametrize(
@@ -505,10 +505,10 @@ class TestMispHoldsTheWholeText:
         attribute = _attribute(kind, _item(kind, attack_id))
         assert attribute["comment"].startswith(block + ":")
         assert _comment_text(attribute) == _text(attack_id).strip()
-        assert _synced(attribute)[0]["description"] == _text(attack_id).strip()
+        assert _synced(attribute)["description"] == _text(attack_id).strip()
 
     def test_the_tools_block_still_carries_its_techniques(self):
-        item, _ = _synced(_attribute("tool", _item("tool", "S0039")))
+        item = _synced(_attribute("tool", _item("tool", "S0039")))
         assert item["uses_techniques"] == ["T1136.001"]
 
     @pytest.mark.parametrize(("kind", "attack_id"), [("tactic", "TA0004"), ("tool", "S0363")])
@@ -517,7 +517,7 @@ class TestMispHoldsTheWholeText:
         assert not _METADATA_COMMENT_RE.match(attribute["comment"])
         # The writer strips the whitespace around a text (TA0004's ends in two spaces).
         assert attribute["comment"] == _text(attack_id).strip() and len(attribute["comment"]) > 500
-        assert _synced(attribute)[0]["description"] == _text(attack_id).strip()
+        assert _synced(attribute)["description"] == _text(attack_id).strip()
 
     def test_a_text_over_the_bound_is_cut_at_a_word_end(self, caplog):
         """Constructed: no ATT&CK text comes near ``ENTITY_DESCRIPTION_MAX_CHARS``."""
@@ -580,14 +580,13 @@ class TestTheSyncReadsTheNewTagsSafely:
     )
     def test_the_new_tags_change_only_the_attack_properties(self, kind, attack_id):
         """2026-11-28: the sync lifts the tags (``platforms``, ``attack_domains``, a tool's ``aliases``); nothing else
-        of the item changes, and no relationship."""
+        of the item changes."""
         source_item = _item(kind, attack_id, _merged())
         attribute = _attribute(kind, source_item)
         before = _without_new_tags(kind, attribute)
         assert len(before["Tag"]) < len(attribute["Tag"])
-        item, relationships = _synced(attribute)
-        old_item, old_relationships = _synced(before)
-        assert relationships == old_relationships
+        item = _synced(attribute)
+        old_item = _synced(before)
         lifted = {
             "technique": {"platforms"},
             "actor": {"attack_domains"},
@@ -609,9 +608,9 @@ class TestTheSyncReadsTheNewTagsSafely:
     @pytest.mark.parametrize(("kind", "attack_id"), [("actor", "G0034"), ("malware", "S1072"), ("tool", "S0039")])
     def test_no_tag_becomes_a_sector_zone_or_link(self, kind, attack_id):
         attribute = _attribute(kind, _item(kind, attack_id, _merged()))
-        item, relationships = _synced(attribute)
+        item = _synced(attribute)
         assert item["zone"] == ["global"]
-        assert relationships == [] and item.get("relationships", []) == []
+        assert not [f for r in item["records"] for f in r.get("facts") or []] and not item.get("facts")
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
         assert syncer._extract_sector_from_tags(attribute["Tag"]) is None
         assert syncer._extract_threat_actor_from_tags(attribute["Tag"]) == (
@@ -634,7 +633,7 @@ class TestTheSyncReadsTheNewTagsSafely:
         expected, truncated, length = cap_text(full, ENTITY_DESCRIPTION_CAP)
         assert len(full) > 500 and truncated is cut and len(expected) <= 500 and (length > 500) is cut
         server, client = bolt()
-        item, _ = _synced(_attribute(kind, _item(kind, attack_id, _merged())))
+        item = _synced(_attribute(kind, _item(kind, attack_id, _merged())))
         assert getattr(client, _MERGES[kind])(item, source_id="mitre_attck") is True
         (node,) = _statements(server, f"MERGE (n:{_LABELS[kind]} {{")
         assert node["ranked_description"] == expected
@@ -649,7 +648,7 @@ class TestTheSyncReadsTheNewTagsSafely:
         """Through ``_sync_to_neo4j_chunk``: one node per item, no Sector, no other label from a tag."""
         merged = _merged()
         items = [
-            _synced(_attribute(kind, _item(kind, attack_id, merged)))[0]
+            _synced(_attribute(kind, _item(kind, attack_id, merged)))
             for kind, attack_id in (("actor", "G0034"), ("malware", "S1072"), ("tool", "S0039"), ("tool", "S0363"))
         ]
         server, client = bolt()

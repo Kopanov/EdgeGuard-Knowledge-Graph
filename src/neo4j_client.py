@@ -590,9 +590,6 @@ NEO4J_CONNECTION_TIMEOUT = 60  # seconds
 # well inside the Airflow task limits (5–6 h). A statement aborted at its timeout is logged as
 # ``[NEO4J-TIMEOUT]`` (``_TimeoutSession``).
 NEO4J_READ_TIMEOUT = int(os.getenv("EDGEGUARD_NEO4J_READ_TIMEOUT", "3600"))
-# Relationship UNWIND batches (2026-10: 600 s, was 60): a batch takes seconds; the limit only stops one that
-# hangs. Deadlocks are reported by Neo4j at once and retried by the batch writer.
-_REL_QUERY_TIMEOUT = 600  # seconds
 
 # Every column ``apoc.periodic.iterate`` yields that a caller needs to judge a batched step.
 # ``errorMessages`` alone is not enough: a Neo4j heap OOM inside a batch came back with an
@@ -634,41 +631,6 @@ class LinkTlpSettleResult(NamedTuple):
     refs_restricted: int
     refs_opened: int
     failed: List[Tuple[str, str]]
-
-
-class RelationshipBatchResult(int):
-    """Return value of ``Neo4jClient.create_misp_relationships_batch``.
-
-    An ``int`` equal to the number of relationship rows written, so callers that add or
-    compare the return value keep working unchanged. ``failed`` additionally carries the
-    number of rows dropped by batches that failed permanently (non-retryable Neo4j error
-    or retries exhausted), so callers can account for the loss instead of treating the
-    attempted row count as the written count.
-
-    ``created`` is what Neo4j reports the
-    groups' statements created (``relationships_created`` of each result's counters), every
-    group included: a row whose edge already existed, or whose end is missing, creates none.
-
-    2026-11-28: ``unknown_type`` counts the rows of a relationship type (or of a type and end) that no group
-    writes; they are dropped and logged ``[REL-UNKNOWN-TYPE]`` (ERROR), never sent.
-    """
-
-    failed: int
-    created: int
-    unknown_type: int
-
-    def __new__(
-        cls,
-        written: int,
-        failed: int = 0,
-        created: int = 0,
-        unknown_type: int = 0,
-    ) -> "RelationshipBatchResult":
-        obj = super().__new__(cls, int(written))
-        obj.failed = int(failed)
-        obj.created = int(created)
-        obj.unknown_type = int(unknown_type)
-        return obj
 
 
 def _relationships_created(summary: Any) -> int:
@@ -1625,11 +1587,7 @@ def _dedup_concat_optional_clause(
             ``"item.misp_attribute_id"``). Spliced verbatim into the
             predicate and the array-of-one literal — no validation.
         require_nonempty_string: if True, the predicate also requires
-            ``value_expr <> ''``. The original batch-relationship templates
-            in ``create_misp_relationships_batch`` used this guard for
-            ``row.misp_event_id`` because some upstream paths produced
-            empty strings rather than nulls; the node-side templates do
-            not (those paths pre-filter to non-empty). Defaults to False.
+            ``value_expr <> ''``. Defaults to False.
 
     Returns:
         The set-union Cypher fragment as a single line (no embedded
@@ -2600,15 +2558,6 @@ def _alert_default_tlp() -> str:
         return "white"
 
 
-def _row_link_tlp(value: Any) -> str:
-    """The level of a link row (2026-11-29, ``link_tlp``): a row without one is at the deployment default
-    (``EDGEGUARD_DEFAULT_TLP``, the level an attribute without a ``tlp:`` tag gets); a value of no known level
-    counts as amber."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return link_tlp.level_of(_alert_default_tlp())
-    return link_tlp.level_of(value)
-
-
 def _sourced_tlp_param(value: Any) -> Optional[str]:
     """The item level a ``SOURCED_FROM`` edge takes (2026-11-29): None leaves ``r.tlp`` as it is; a value of no
     known level counts as amber."""
@@ -3030,8 +2979,6 @@ def _log_if_timed_out(exc: BaseException, timeout: Optional[float], statement: s
         pass
     if timeout is not None and timeout == float(NEO4J_READ_TIMEOUT):
         setting = "EDGEGUARD_NEO4J_READ_TIMEOUT; raise it if the statement is expected to run longer"
-    elif timeout is not None and timeout == float(_REL_QUERY_TIMEOUT):
-        setting = "the relationship-batch limit (_REL_QUERY_TIMEOUT in src/neo4j_client.py)"
     else:
         setting = "the limit its caller sets (REST and STIX queries: 300 s)"
     logger.error(
@@ -4878,8 +4825,7 @@ class Neo4jClient:
         cluster failover) — not just the batched paths that PR-N15
         hardened. At 730-day baseline scale, single-item merges of
         Malware/Actor/MITRE nodes are foundational — a transient that
-        drops one Malware node silently breaks every downstream
-        `create_misp_relationships_batch` INDICATES edge referencing it.
+        drops one Malware node silently breaks every INDICATES link to it.
 
         Args:
             label: Node label (e.g., 'Indicator', 'CVE')
@@ -5525,7 +5471,7 @@ class Neo4jClient:
         MISP events that carried this entity (``r.misp_event_ids``) and the source's own
         record ids for it (``r.source_refs``, ``"<feed>:<id>"``). ``build_relationships``
         copies both onto the links it derives from this node, so a built link traces
-        back to the feed record and the MISP event like a link the sync writes directly.
+        back to the feed record and the MISP event.
 
         PR (S5) (architecture redesign — user-driven): source-
         reported timestamps live HERE, on the per-source edge, NOT on the
@@ -7587,331 +7533,6 @@ class Neo4jClient:
                 "[REPORT-SYNC-DELETED] %s %d: %s", label, len(deleted), ", ".join(deleted[start : start + 50])
             )
         return ReportDeleteResult(tuple(deleted), ok)
-
-    def create_misp_relationships_batch(
-        self,
-        relationships: List[Dict],
-        source_id: str = "misp",
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> "RelationshipBatchResult":
-        """
-        Create MISP-derived relationships in bulk via UNWIND.
-
-        Null or blank endpoints are skipped. 2026-12-19 (S1b): this is the one link writer of the sync; the
-        single-item link writers are gone. 2026-12-19 (S2c, build spec S2-6): it writes no link of a kind the link
-        compiler writes (``link_tlp.COMPILED_KINDS``); such a row is dropped and counted as a type no group writes.
-
-        Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
-        and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR
-        ``[REL-UNKNOWN-TYPE] <rel_type>/<to_type>: N rows dropped`` (2026-11-28).
-        2026-11-29 (feed-link levels, ``link_tlp``): every row carries its level (``tlp``; a row without one is at
-        ``EDGEGUARD_DEFAULT_TLP``, an unknown value counts as amber) and its kind (``kind``: ``"C"`` for a curated
-        claim, ``"R"`` for a report record, ``"F"`` otherwise; ``link_tlp.row_kind`` when the row has none). Every
-        template splits the row's assertion by level (``relationship_provenance.split_with``): an open one goes to
-        ``sources`` / ``source_refs`` / ``misp_event_ids``, any other to ``restricted_refs`` /
-        ``restricted_event_ids``; a report ref is at the more restrictive of the row's level and its level in
-        ``link_levels`` (the run's levels map, ``link_tlp.load_link_levels``; a ref not in it is white). The label,
-        confidence, ``cited_ids`` and ``imported_at`` follow the open-view rule (``open_view_set``), and ``tlp`` is
-        the least level among the link's assertions (``link_tlp_set``, with the report join for the kinds of
-        ``link_tlp.STATING_JOIN``).
-
-        Each UNWIND query runs in its own try/except so earlier groups still commit if a
-        later group fails. Returns a ``RelationshipBatchResult``: as an ``int`` it is the
-        sum of row counts for the groups that were written; its ``failed`` attribute is the
-        number of rows belonging to groups that failed permanently (non-retryable error or
-        retries exhausted) and were therefore not written.
-        """
-        if not self.driver or not relationships:
-            return RelationshipBatchResult(0)
-        levels_param: Dict[str, str] = {str(k): str(v) for k, v in (link_levels or {}).items()}
-
-        # Specialized technique edge types (the legacy generic ``USES`` bucket
-        # was retired in 2026-04 PR #41; the backward-compat ``rt == "USES"``
-        # routing shim was removed in PR-N1 once verified that no caller
-        # emits the legacy value):
-        # EMPLOYS_TECHNIQUE = attribution  (ThreatActor/Campaign → Technique)
-        # IMPLEMENTS_TECHNIQUE = capability (Malware/Tool → Technique)
-        # USES_TECHNIQUE = report (Indicator → Technique)
-        #
-        # 2026-12-23 (S3): only the Campaign's EMPLOYS_TECHNIQUE is written here; the technique links of actors, malware,
-        # tools and indicators are the link compiler's (``link_tlp.COMPILED_KINDS``), from the node's facts and the report links.
-        campaign_employs_rows: List[Dict[str, Any]] = []
-
-        _dropped_rels = 0
-        # 2026-11-28 (build spec B37): rows of a type, or of a type and end, no group below writes, by
-        # ``<rel_type>/<to_type>``; dropped, counted (``RelationshipBatchResult.unknown_type``) and logged ERROR.
-        unknown_types: Dict[str, int] = {}
-        for rel in relationships:
-            rt = rel.get("rel_type")
-            fk = rel.get("from_key") or {}
-            tk = rel.get("to_key") or {}
-            # PR-M3a §5-MD-C1: canonicalize Indicator / Malware / ThreatActor /
-            # Campaign natural keys via ``canonicalize_merge_key`` BEFORE
-            # appending rows. Without this, ``merge_indicators_batch`` stores
-            # e.g. SHA256 as lowercase (canonicalize_merge_key) but the
-            # relationship MATCH below uses the raw value from ``fk.get("value")``
-            # → mixed-case MISP data (uppercase hash/hostname/domain from some
-            # collectors) produces a row whose MATCH finds no node → edge
-            # SILENTLY DROPPED and _dropped_rels doesn't catch it (it only
-            # counts missing-endpoint rows BEFORE the query runs). Same issue
-            # affects Malware/ThreatActor/Campaign name matches — canonicalize
-            # uniformly so both sides of the MERGE↔MATCH pairing agree.
-            from_type = rel.get("from_type")
-            to_type = rel.get("to_type")
-            if from_type == "Indicator":
-                fk = {**fk, **canonicalize_merge_key("Indicator", fk)}
-            elif from_type in ("Malware", "ThreatActor", "Campaign"):
-                fk = {**fk, **canonicalize_merge_key(from_type, fk)}
-            if to_type == "Indicator":
-                tk = {**tk, **canonicalize_merge_key("Indicator", tk)}
-            elif to_type in ("Malware", "ThreatActor", "Campaign"):
-                tk = {**tk, **canonicalize_merge_key(to_type, tk)}
-            conf = rel.get("confidence", 0.5)
-            # Originating MISP event id, stamped by parse_attribute. Threaded into each row dict so the
-            # Cypher MERGE can accumulate it on r.misp_event_ids[]. Empty/None →
-            # the SET clause skips the array append (CASE expression).
-            mev = str(rel.get("misp_event_id", "") or "")
-            # 2026-10 (relationship provenance): the feed that asserts this row (canonical
-            # registry id; a row without one falls back to the batch's ``source_id``) and
-            # that feed's own record ids (``"<feed>:<id>"``), accumulated on the edge as
-            # ``r.sources`` / ``r.source_refs``.
-            row_source = source_registry.canonical_source_id(rel.get("source") or source_id) or "misp"
-            row_refs = [str(x) for x in (rel.get("source_refs") or []) if x is not None and str(x).strip()]
-            # 2026-11-29 (feed-link levels): the row's level and kind (``link_tlp``).
-            row_tlp = _row_link_tlp(rel.get("tlp"))
-            row_kind = str(rel.get("kind") or "") or link_tlp.row_kind(row_source, row_refs)
-            # 2026-10 (explainability): the technique ids the source cited that ATT&CK revoked into
-            # the row's technique (``attack_revoked``); written to ``r.cited_ids`` by ``_set_clause``.
-            row_cited = sorted({c.strip() for c in (rel.get("cited_ids") or []) if isinstance(c, str) and c.strip()})
-            # NOTE: edge src_uuid / trg_uuid are NO LONGER pre-computed in the
-            # dispatch loop. Each Cypher template SETs them directly from the
-            # MATCHed node's bound-variable .uuid (Mechanism B), e.g. for
-            # INDICATES: `r.src_uuid = coalesce(r.src_uuid, i.uuid)`. This
-            # eliminates an entire class of bugs where the precomputed uuid
-            # disagreed with the actual node uuid because the from_key dict
-            # was incomplete (e.g. Indicator from_key missing indicator_type
-            # → uuid computed from "" → wrong fallback uuid that doesn't
-            # match the node's n.uuid). Bugbot caught this on PR #33 round 4.
-            #
-            # PR-N1 §9-A2: removed the backward-compat ``rt == "USES"
-            # and to_type == "Technique"`` branch. Verified no caller
-            # anywhere in the codebase emits ``rel_type="USES"``
-            # (grep ``rel_type=.USES.`` returns zero hits in src/, dags/,
-            # and tests/), so the shim was dead defensive code that
-            # masked schema-drift regressions. The legacy ``USES`` edge
-            # type was retired in 2026-04 (PR #41) and fresh-start
-            # writes only the specialized rel_types below.
-            if (rt, from_type, to_type) in link_tlp.COMPILED_KINDS:
-                # 2026-12-19 (S2c, build spec S2-6): the link compiler writes these kinds (``link_kinds``); the sync
-                # sends no row of them, so a row that arrives is counted and dropped as a type no group writes.
-                unknown_key = f"{rt}/{to_type}"
-                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
-            elif rt in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
-                # Require an explicit from_type: a row without one is dropped loudly, so a caller that omits it
-                # sees it in the dropped-rel warning and fixes the call.
-                from_type = rel.get("from_type")
-                if from_type is None:
-                    logger.warning(
-                        "Dropping %s row with no from_type — this writer takes EMPLOYS_TECHNIQUE rows with "
-                        "from_type Campaign only; the link compiler writes the technique links of a ThreatActor, "
-                        "a Malware and a Tool",
-                        rt,
-                    )
-                    _dropped_rels += 1
-                    continue
-                mid = nonempty_graph_string(tk.get("mitre_id"))
-                cn = nonempty_graph_string(fk.get("name"))
-                if rt == "EMPLOYS_TECHNIQUE" and from_type == "Campaign" and cn and mid:
-                    campaign_employs_rows.append(
-                        {
-                            "campaign": cn,
-                            "mitre_id": mid,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            "match_type": rel.get("match_type"),
-                            "cited_ids": row_cited,
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
-            else:
-                # 2026-11-28 (build spec B37): no group writes this type (or this type to this end): before, the
-                # row fell through the chain without a trace.
-                unknown_key = f"{rt}/{to_type}"
-                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
-
-        for unknown_key, unknown_rows in sorted(unknown_types.items()):
-            logger.error("[REL-UNKNOWN-TYPE] %s: %d rows dropped", unknown_key, unknown_rows)
-
-        # PR #33 round 13: log the drop count UNCONDITIONALLY so the operator
-        # can distinguish "0 drops" (healthy) from "we forgot to log" (silent).
-        # WARNING when there are drops, INFO when there are none.
-        if _dropped_rels:
-            logger.warning(
-                "Relationship batch: %s/%s definitions dropped (blank/missing endpoints)",
-                _dropped_rels,
-                len(relationships),
-            )
-        else:
-            logger.info(
-                "Relationship batch: 0/%s dropped (all definitions had non-blank endpoints)",
-                len(relationships),
-            )
-
-        total = 0
-        # Rows belonging to groups that failed permanently; surfaced to the caller through
-        # ``RelationshipBatchResult.failed`` so the loss is accounted for, not only logged.
-        failed = 0
-        # 2026-11-02: relationships the statements created, from Neo4j's counters
-        # (``RelationshipBatchResult.created``).
-        created = 0
-
-        # Canonical write clause shared by every batch-relationship template below (2026-11-29, ``link_tlp``):
-        # ``split_with`` splits the row's assertion by level and computes the link's new lists; the first SET writes
-        # them with the label, confidence, ``cited_ids`` and ``imported_at`` under the open-view rule and the
-        # ownership marker; the second SET computes ``tlp`` from the lists just written. Every list is a sorted set
-        # and the events are capped by the fixed rule (``relationship_provenance.capped_event_ids``).
-        #
-        # The templates keep the stronger evidence (mode ``max``: a weaker later row never lowers an edge); ``tlp`` is the
-        # least level among all assertions.
-        def _set_clause(
-            src_var: str,
-            trg_var: str,
-            merge: str,
-            *,
-            kind: Optional[Tuple[str, str, str]] = None,
-        ) -> str:
-            view = _rel_prov.open_view_set(
-                "r",
-                "row.match_type",
-                "row.confidence",
-                "max",
-                cited="row.cited_ids",
-                times=("imported_at",),
-            )
-            return _rel_prov.per_row(
-                f"row, {src_var}, {trg_var}",
-                merge
-                + "\n        "
-                + _rel_prov.split_with(_rel_prov.row_candidates("row"), "r", f"row, {src_var}, {trg_var}")
-                + "\n        SET "
-                + view
-                + ",\n            "
-                + _rel_prov.split_prov_set("r")
-                + ",\n            "
-                + _rel_prov.attribute_tlp_set("r")
-                + ",\n            r.edgeguard_managed = true,\n"
-                f"            r.updated_at = datetime(),\n"
-                f"            r.src_uuid = coalesce(r.src_uuid, {src_var}.uuid),\n"
-                f"            r.trg_uuid = coalesce(r.trg_uuid, {trg_var}.uuid)\n"
-                "        SET " + _rel_prov.link_tlp_set("r", kind, src_var, trg_var),
-            )
-
-        # Attribution edge: Campaign → Technique
-        q_campaign_employs = f"""
-        UNWIND $rows AS row
-        MATCH (c:Campaign)
-        WHERE c.name = row.campaign OR row.campaign IN coalesce(c.aliases, [])
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)")}
-        """
-
-        def _run_rows(session: Any, label: str, query: str, rows: List[Dict[str, Any]]) -> bool:
-            """Run one group; True when it was written."""
-            nonlocal total, failed, created
-            if not rows:
-                return True
-            # PR-N16 Fix #4 (HIGH, 2026-04-22 pre-baseline merge-audit):
-            # retry on transient errors instead of silently logging a
-            # WARN + dropping the batch. Sibling bug-class to PR-N15
-            # (which hardened merge_indicators_batch and the other
-            # node batch writers but missed this relationship
-            # batch path). At 700K-relationship baseline scale, a single
-            # Neo4j GC pause mid-batch dropped up to 1000 relationships
-            # with no counter, no retry, just a WARN log — the exact
-            # class of silent data loss PR-N15 closed elsewhere.
-            #
-            # Exponential backoff: 2s → 4s → 8s, 3 retries. On
-            # permanent failure, emit
-            # ``edgeguard_neo4j_batch_permanent_failure_total{label=<rel>,
-            # source, reason}`` via the shared helper so operators can
-            # alert on silent relationship-loss.
-            max_retries = 3
-            base_delay = 2.0
-            last_exc: Optional[BaseException] = None
-            for attempt in range(max_retries + 1):
-                try:
-                    result = session.run(query, rows=rows, link_levels=levels_param, timeout=_REL_QUERY_TIMEOUT)
-                    # 2026-10-16: read this group's result here. The groups share one session:
-                    # unread, its execution error was raised by the next group's run() (and
-                    # retried or counted as that group's) or, for the last group, logged by the
-                    # session's close and the rows counted as written.
-                    created += _relationships_created(result.consume())
-                    total += len(rows)
-                    return True
-                except Exception as e:
-                    last_exc = e
-                    if not _is_retryable_neo4j_error(e):
-                        logger.error(
-                            "[BATCH-PERMANENT-FAILURE] MISP relationship batch %s (%d rows) — non-retryable %s: %s",
-                            label,
-                            len(rows),
-                            type(e).__name__,
-                            e,
-                        )
-                        _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
-                        failed += len(rows)
-                        return False
-                    if attempt >= max_retries:
-                        break
-                    delay = base_delay * (2**attempt)
-                    code = getattr(e, "code", "")
-                    logger.warning(
-                        "[BATCH-RETRY] MISP relationship batch %s (%d rows) attempt=%d/%d: %s%s — retrying in %.1fs",
-                        label,
-                        len(rows),
-                        attempt + 1,
-                        max_retries + 1,
-                        type(e).__name__,
-                        f" [{code}]" if code else "",
-                        delay,
-                    )
-                    time.sleep(delay)
-            # Retries exhausted.
-            logger.error(
-                "[BATCH-PERMANENT-FAILURE] MISP relationship batch %s (%d rows) — "
-                "transient persisted after %d retries: %s: %s",
-                label,
-                len(rows),
-                max_retries,
-                type(last_exc).__name__ if last_exc else "UNKNOWN",
-                last_exc,
-            )
-            _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
-            failed += len(rows)
-            return False
-
-        with self.driver.session() as session:
-            _run_rows(session, "EMPLOYS_TECHNIQUE_campaign", q_campaign_employs, campaign_employs_rows)
-
-        if failed:
-            logger.warning(
-                "Relationship batch: %s of %s rows not written for source %s (permanent batch failures; "
-                "see the [BATCH-PERMANENT-FAILURE] lines above)",
-                failed,
-                total + failed,
-                source_id,
-            )
-        return RelationshipBatchResult(
-            total,
-            failed,
-            created=created,
-            unknown_type=sum(unknown_types.values()),
-        )
 
     # ------------------------------------------------------------------ #
     # Report links (2026-11-28, build spec PR5-5, PR5-6)
@@ -10095,10 +9716,7 @@ def scrape_list_dedup_sizes(client: "Neo4jClient", *, sample_size: int = 200) ->
             "MATCH (n:Vulnerability) WHERE n.misp_event_ids IS NOT NULL "
             "RETURN size(n.misp_event_ids) AS sz ORDER BY sz DESC LIMIT $k",
         ),
-        # Edge accumulators on the BATCH-RELATIONSHIP edges only — these are
-        # the ones produced by create_misp_relationships_batch and they all
-        # carry r.sources[] + r.misp_event_ids[] via the canonical
-        # _set_clause helper.
+        # The lists of a feed link: the link compiler writes ``r.sources`` and ``r.misp_event_ids`` on each.
         #
         # NOT included: SOURCED_FROM. That edge has only the SCALAR
         # ``r.source = item.source_id`` (singular, not a list) — see

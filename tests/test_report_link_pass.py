@@ -83,9 +83,7 @@ def _syncer(misp: ReportMisp, graph: ReportGraph) -> rm.MISPToNeo4jSync:
     sync.misp_url = MISP_URL
     sync.session = misp
     sync.written = []
-    sync.sync_to_neo4j = lambda items: (sync.written.extend(items), (len(items), 0, []))[1]
-    sync._create_relationships = lambda rels, source: 0
-    sync._count_relationship_writes = lambda written: None
+    sync.sync_to_neo4j = lambda items: (sync.written.extend(items), (len(items), 0))[1]
     return sync
 
 

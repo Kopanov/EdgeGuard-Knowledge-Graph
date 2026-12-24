@@ -1857,29 +1857,6 @@ class TestRelationshipProvenanceContract:
             assert {f"with_{p}" for p in props} <= set(columns)
 
 
-# One relationship row for every group ``Neo4jClient.create_misp_relationships_batch`` writes.
-_ACTOR, _MALWARE, _IND = (
-    ("ThreatActor", {"name": "apt29"}),
-    ("Malware", {"name": "emotet"}),
-    ("Indicator", {"value": "1.2.3.4"}),
-)
-_TECH, _CVE, _TOOL = (
-    ("Technique", {"mitre_id": "T1059"}),
-    ("CVE", {"cve_id": "CVE-2024-1"}),
-    ("Tool", {"mitre_id": "S0002"}),
-)
-_SYNC_ROWS = [
-    {
-        "rel_type": rel_type,
-        "from_type": src[0],
-        "from_key": src[1],
-        "to_type": dst[0],
-        "to_key": dst[1],
-        "match_type": "m",
-        "source": "threatfox",
-    }
-    for rel_type, src, dst in (("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),)
-]
 _REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)(?: \{edgeguard_managed: true\})?\]->\(\w+\)")
 
 
@@ -2056,7 +2033,7 @@ def _report_link_plans():
 class TestContractIsWhatTheWritersWrite:
     """The script's contract must equal what the writers of the baseline DAG put on each type:
     stricter fails a correct graph, looser misses a defect. Derived from the writers' own Cypher —
-    every ``build_relationships`` step (rendered without a database), the sync's batch writer, the
+    every ``build_relationships`` step (rendered without a database), the
     campaign job, the CVSS sub-node writer and the ``SOURCED_FROM``
     writers of the items (2026-11-28: no Vulnerability batch writer), and (2026-11-28) the report node writes of both labels, which give a report
     node its ``SOURCED_FROM``. A property counts for a type when every writer of that type assigns it
@@ -2101,10 +2078,6 @@ class TestContractIsWhatTheWritersWrite:
         client.driver = MagicMock()
         client.driver.session.side_effect = lambda **kw: _RecordingSession(by_writer[writer])
         client._connection_healthy = True
-        writer = "sync"
-        written = client.create_misp_relationships_batch([dict(r) for r in _SYNC_ROWS], source_id="misp")
-        # every row reached its query
-        assert (written, written.failed) == (len(_SYNC_ROWS), 0)
         writer = "enrichment"
         enrichment_jobs.build_campaign_nodes(client)
         writer = "cvss"
@@ -2169,7 +2142,7 @@ class TestContractIsWhatTheWritersWrite:
         # no statement of its own: step 2 runs none (no writer produces Malware.attributed_to); the other steps are the link
         # compiler's (``test_the_compiled_kinds_write_the_contract``)
         assert "build_relationships" not in by_writer
-        assert merged["sync"] == {"EMPLOYS_TECHNIQUE"}, "a Campaign's"
+        assert "sync" not in by_writer, "the sync writes facts; the link compiler writes their links"
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
@@ -2187,12 +2160,11 @@ class TestContractIsWhatTheWritersWrite:
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
         guaranteed = {t: frozenset.intersection(*sets) for t, sets in per_type.items()}
         # 2026-12-19 (S2c): the types the link compiler alone writes are checked apart
-        # (``test_the_compiled_kinds_write_the_contract``); a type another writer has too stays here
-        # (EMPLOYS_TECHNIQUE from a Campaign).
+        # (``test_the_compiled_kinds_write_the_contract``); a type another writer has too stays here.
         import link_tlp
 
         compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS} - set(guaranteed)
-        assert "EMPLOYS_TECHNIQUE" not in compiled and {"IMPLEMENTS_TECHNIQUE", "IN_TACTIC"} <= compiled
+        assert {"EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "IN_TACTIC"} <= compiled
         contract = {t: frozenset(p) for t, p in vfb.REL_PROVENANCE_CONTRACT.items() if t not in compiled}
         assert set(contract) <= set(guaranteed), f"no writer found for {set(contract) - set(guaranteed)}"
         assert {t: guaranteed[t] for t in contract} == contract
@@ -2214,8 +2186,8 @@ class TestContractIsWhatTheWritersWrite:
             assert f"[_lc_r:{rel_type}" in statement and "SET _lc_r += _lc_w" in statement
 
     def test_every_relationship_row_of_the_sync_states_its_evidence(self):
-        # ``match_type`` is assigned by the batch writer as ``coalesce(row.match_type, r.match_type)``:
-        # it holds only because every row the sync builds names its evidence.
+        # A fact carries its row's ``match_type`` and the link compiler derives the link's from it: it holds only
+        # because every row the sync builds names its evidence.
         import ast
 
         tree = ast.parse((_SRC / "run_misp_to_neo4j.py").read_text())
@@ -2225,7 +2197,7 @@ class TestContractIsWhatTheWritersWrite:
             if isinstance(node, ast.Dict)
             and any(isinstance(k, ast.Constant) and k.value == "rel_type" for k in node.keys)
         ]
-        # 7 since 2026-12-23: the rows of the tag facts and a Campaign's technique row (no event-level row is built)
+        # 7 since 2026-12-23: the rows of the tag facts and of the curated claims (no event-level row is built)
         assert len(rows) >= 7
         assert all("match_type" in keys for keys in rows)
 

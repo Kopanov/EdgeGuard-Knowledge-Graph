@@ -32,7 +32,7 @@ def test_attribute_zone_tags_override_event_zones(syncer: MISPToNeo4jSync):
         "date": "2024-01-01",
         "Tag": [{"name": "zone:finance"}, {"name": "zone:energy"}],
     }
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["zone"] == ["healthcare"]
 
@@ -49,7 +49,7 @@ def test_event_level_multizone_when_attr_has_no_zone(syncer: MISPToNeo4jSync):
         "date": "2024-01-02",
         "Tag": [{"name": "zone:finance"}, {"name": "zone:healthcare"}],
     }
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["zone"] == ["finance", "healthcare"]
 
@@ -57,7 +57,7 @@ def test_event_level_multizone_when_attr_has_no_zone(syncer: MISPToNeo4jSync):
 def test_global_fallback_when_only_global_tags(syncer: MISPToNeo4jSync):
     attr = {"type": "domain", "value": "x.test", "Tag": [{"name": "zone:global"}]}
     full_event = {"id": 3, "info": "No sector", "date": "2024-01-03", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["zone"] == ["global"]
 
@@ -69,6 +69,6 @@ def test_global_plus_specific_on_attribute_drops_global(syncer: MISPToNeo4jSync)
         "Tag": [{"name": "zone:global"}, {"name": "zone:energy"}],
     }
     full_event = {"id": 4, "info": "EdgeGuard-GLOBAL-nvd-2024-01-04", "date": "2024-01-04", "Tag": []}
-    item, _rels = syncer.parse_attribute(attr, full_event)
+    item = syncer.parse_attribute(attr, full_event)
     assert item is not None
     assert item["zone"] == ["energy"]

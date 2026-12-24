@@ -640,10 +640,6 @@ class AlertProcessor:
                 # regressions: if a future write path accidentally
                 # re-introduced ``USES``, this query would silently
                 # re-include it and the operator wouldn't catch it.
-                # The backward-compat read path was also removed from
-                # ``neo4j_client.create_misp_relationships_batch`` in
-                # this PR (no callers emit ``rel_type="USES"`` anywhere
-                # in the codebase).
                 # 2026-11-29: open links only (``open_tlp``): a restricted ATTRIBUTED_TO or curated
                 # EMPLOYS_TECHNIQUE adds no actor and no technique.
                 actors_result = session.run(

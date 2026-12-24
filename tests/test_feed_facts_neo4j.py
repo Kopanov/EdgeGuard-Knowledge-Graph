@@ -117,7 +117,7 @@ def test_real_attributes_land_as_parsed(client, raw_driver):
 
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
     for case in sorted(CASES):
-        item, _rels = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
+        item = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
         assert client.merge_indicators_batch([item], source_id=item["tag"]) == (1, 0), case
         got = _edge(raw_driver, item["tag"], item["value"])
         edge, node = EXPECTED[case]
@@ -392,7 +392,7 @@ def _written_graph(client) -> None:
 
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
     for case in sorted(CASES):
-        item, _rels = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
+        item = sync.parse_attribute(dict(CASES[case]["attribute"]), dict(CASES[case]["event"]))
         assert client.merge_indicators_batch([item], source_id=item["tag"]) == (1, 0)
 
 

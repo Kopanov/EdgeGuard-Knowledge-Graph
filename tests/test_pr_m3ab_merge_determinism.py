@@ -7,6 +7,9 @@ Tier-A fix landed.
 
 ## §5-MD-C1 (PR-M3a) — Indicator value canonicalization
 
+(The writer named here is gone since 2026-12-24: the link compiler writes the links of the facts, whose end keys
+``run_misp_to_neo4j._end_key`` canonicalizes.)
+
 ``merge_indicators_batch`` canonicalizes ``value`` via
 ``canonicalize_merge_key`` before MERGE (e.g. lowercases SHA256
 hashes + IPv4 + hostnames + domains). But ``create_misp_relationships_batch``
@@ -45,8 +48,7 @@ unit tests (that's the integration test's job). We use:
 - **Source-pin tests** — regex over the source to verify the fix
   pattern is present AND the old broken pattern is gone.
 - **Behavioral tests** — mock the Neo4j driver / session, feed
-  specific inputs through ``create_misp_relationships_batch`` /
-  ``decay_ioc_confidence``, assert the Cypher / params sent to the
+  specific inputs through ``decay_ioc_confidence``, assert the Cypher / params sent to the
   driver reflect the canonicalization / idempotency contract.
 
 Source-pins catch regressions on the code path; behavioral tests
@@ -57,95 +59,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-
-
-# ===========================================================================
-# §5-MD-C1 — Indicator value canonicalization
-# ===========================================================================
-
-
-class TestCampaignCanonicalizationInBatchDispatch:
-    """``create_misp_relationships_batch`` canonicalises the natural key of a row's ends with ``canonicalize_merge_key``,
-    so the MATCH finds the node the node writers stored. 2026-12-23: no row of the batch writer starts at an Indicator any
-    more (the link compiler reads the indicator's own records); the Campaign row stays."""
-
-    def test_a_campaign_row_has_the_canonical_name(self):
-        from neo4j_client import Neo4jClient
-        from node_identity import canonicalize_merge_key
-
-        captured: list = []
-
-        def capture(query, **kwargs):
-            captured.append((query, list(kwargs.get("rows") or [])))
-            result = MagicMock()
-            result.consume.return_value.counters.relationships_created = 0
-            return result
-
-        session = MagicMock()
-        session.run = capture
-        session.__enter__ = lambda s: s
-        session.__exit__ = lambda *a: False
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        client.driver.session.return_value = session
-        row = {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "  Operation One "},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.6,
-            "misp_event_id": "17",
-        }
-        client.create_misp_relationships_batch([row], source_id="otx")
-        rows = [r for query, batch in captured if "EMPLOYS_TECHNIQUE" in query for r in batch]
-        assert [r["campaign"] for r in rows] == [
-            canonicalize_merge_key("Campaign", {"name": "  Operation One "})["name"]
-        ]
-        assert rows[0]["campaign"] != row["from_key"]["name"]
-
-
-# 2026-12-19 (S1b): the single-item link writers are gone; the batch dispatch below is the one path.
-
-
-class TestSourcePinBatchDispatchCanonicalizes:
-    """The dispatch loop in ``create_misp_relationships_batch`` MUST
-    canonicalize ``fk`` and ``tk`` before row append. Source-pin so
-    a future refactor can't silently revert."""
-
-    def test_dispatch_loop_canonicalizes_fk_tk(self) -> None:
-        src = (SRC / "neo4j_client.py").read_text()
-        dispatch_start = src.find("def create_misp_relationships_batch")
-        assert dispatch_start > 0
-        # End at the next top-level `def ` after a reasonable window.
-        dispatch_end = src.find("\n    def ", dispatch_start + 1)
-        body = src[dispatch_start:dispatch_end]
-
-        # The canonicalization block must appear inside the dispatch body.
-        assert 'canonicalize_merge_key("Indicator", fk)' in body, (
-            "PR-M3a §5-MD-C1: dispatch must canonicalize Indicator from_key"
-        )
-        assert 'canonicalize_merge_key("Indicator", tk)' in body, (
-            "PR-M3a §5-MD-C1: dispatch must canonicalize Indicator to_key"
-        )
-        # The canonicalize_merge_key function name is the exact marker
-        # of the fix — if someone deletes that but leaves a comment, this
-        # still fails.
-        pre_fix_marker = 'fk = rel.get("from_key") or {}'
-        # After the fix, the very next lines should include a canonicalize call.
-        idx = body.find(pre_fix_marker)
-        assert idx > 0
-        # Slice the next ~500 chars — should contain the canonicalize call.
-        near = body[idx : idx + 1500]
-        assert "canonicalize_merge_key" in near, (
-            "canonicalize_merge_key must appear IMMEDIATELY after fk/tk assignment in the dispatch loop"
-        )
 
 
 # ===========================================================================
