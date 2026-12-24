@@ -1,6 +1,5 @@
 """The event tag digests of the sync's state file, and when a run takes one out (2026-12-24)."""
 
-import ast
 import json
 import sys
 from pathlib import Path
@@ -104,13 +103,28 @@ def test_an_event_with_a_failed_write_loses_no_entry_and_leaves_no_digest(errors
     assert ("82" in sync.event_tags_after()) is (errors == 0)
 
 
-def test_a_sync_started_by_hand_knows_the_state_file_too():
-    tree = ast.parse(Path(rm.__file__).read_text(encoding="utf-8"))
-    (main,) = [n for n in tree.body if isinstance(n, ast.If) and ast.unparse(n.test) == "__name__ == '__main__'"]
-    lines = [ast.unparse(n) for n in main.body]
-    assert lines.index("sync.sync_state_file = sync_state.state_file_path()") < next(
-        i for i, line in enumerate(lines) if "sync.run(" in line
-    )
+@pytest.mark.parametrize(
+    "argv, saved, known",
+    [([], True, STATE["event_tags"]), (["--sector", "energy"], True, STATE["event_tags"]), ([], False, None)]
+    + [(["--full"], True, None)],
+)
+@pytest.mark.parametrize("ok", [True, False])
+def test_a_sync_started_by_hand_knows_the_saved_state(path, monkeypatch, argv, saved, known, ok):
+    """An event whose own tags changed is read in full by a run started by hand too. Without saved digests it writes the
+    changed attributes only (None: ``_process_fetched_event`` compares no digests)."""
+    monkeypatch.setenv("EDGEGUARD_STATE_DIR", str(path.parent))
+    if not saved:
+        path.unlink()
+    seen = {}
+
+    def run(sync, **kw):
+        seen.update(kw, known=getattr(sync, "known_event_tags", None), file=sync.sync_state_file)
+        return ok
+
+    monkeypatch.setattr(rm, "MISPToNeo4jSync", type("Sync", (), {"run": run}))
+    assert rm.main(argv) == (0 if ok else 1)
+    sector = "energy" if "--sector" in argv else None
+    assert seen == {"incremental": "--full" not in argv, "sector": sector, "known": known, "file": str(path)}
 
 
 @pytest.mark.parametrize(

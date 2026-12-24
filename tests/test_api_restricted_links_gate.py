@@ -167,9 +167,12 @@ def test_the_indicator_search_gates_its_links_but_a_reports_own_and_its_campaign
     statement = query_api._SEARCH_RELATED_CYPHER
     assert _assert_every_link_is_gated(statement) == ["r"]
     # 2026-12-24 (S5): and the nodes themselves, the indicator and each neighbour but a report's own.
-    assert f"AND (type(r) IN $report_links OR ({open_tlp('r')} AND {node_open('related')}))" in " ".join(
-        statement.split()
-    )
+    # A source is one only when an open record of it gives the indicator: the edge keeps the records of every level.
+    assert (
+        "AND (type(r) IN $report_links "
+        "OR (type(r) = 'SOURCED_FROM' AND related.source_id IN coalesce([] + n.source, [])) "
+        f"OR (type(r) <> 'SOURCED_FROM' AND {open_tlp('r')} AND {node_open('related')}))"
+    ) in " ".join(statement.split())
     assert f"AND {node_served('n')} " in " ".join(statement.split())
     assert f"AND (NOT related:Campaign OR {open_tlp('related')})" in statement
 

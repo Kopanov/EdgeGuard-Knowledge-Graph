@@ -78,6 +78,7 @@ def raw_driver():
 FIXTURE = f"""
 CREATE (src:Source:{LABEL} {{source_id: 'threatfox', edgeguard_managed: true}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'ipv4', value: '203.0.113.5', uuid: 'u-i', edgeguard_managed: true,
+        source: ['threatfox'],
         zone: ['energy'], tlp: 'green', active: true, confidence_score: 0.8, aging_basis: 'first_imported',
         first_imported_at: datetime('2026-10-15T08:00:00.123456789Z'), last_updated: datetime()}})
 CREATE (m:Malware:{LABEL} {{name: 'emotet', uuid: 'u-m', edgeguard_managed: true, malware_types: ['trojan'],

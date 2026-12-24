@@ -82,6 +82,12 @@ VT_BASE_URL = "https://www.virustotal.com/api/v3"
 # MISP candidate paging (hashes awaiting enrichment)
 MISP_CANDIDATE_PAGE_SIZE = 1000
 MISP_CANDIDATE_MAX_PAGES = 25
+# 2026-12-24: the OTX pulses whose current level a run reads from MISP, one request each and one more for each event they
+# are in (``_level_with_pulses``).
+MAX_PULSE_READS = 300
+# No pulse read starts later than this after the run's first one: a MISP that hangs costs up to two read timeouts (10
+# minutes) a request, 20 minutes a pulse, and the task ends after an hour.
+PULSE_READ_SECONDS = 600
 
 # Consecutive transport/server errors after which a run stops early (transient outage).
 MAX_CONSECUTIVE_LOOKUP_ERRORS = 3
@@ -142,6 +148,31 @@ def _tag_names(tags: object) -> List[str]:
     return names
 
 
+def _otx_meta(comment: object) -> Dict[str, Any]:
+    """The ``OTX_META`` block of an attribute's comment; empty when the comment holds no readable one."""
+    if not isinstance(comment, str) or not comment.startswith("OTX_META:"):
+        return {}
+    try:
+        meta = json.loads(comment[len("OTX_META:") :])
+    except ValueError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _otx_pulses(comment: object) -> List[str]:
+    """The report refs (``alienvault_otx:<pulse id>``) of the pulses an OTX attribute's comment names, each once."""
+    meta = _otx_meta(comment)
+    listed = meta.get("report_ids")
+    ids = [meta.get("pulse_id"), *(listed if isinstance(listed, list) else [])]
+    return list(
+        dict.fromkeys(
+            report_records.format_record_ref("alienvault_otx", str(pid).strip())
+            for pid in ids
+            if str(pid or "").strip()
+        )
+    )
+
+
 def _otx_pulse_tlp(comment: object) -> Optional[str]:
     """The level of the ``pulse_tlp`` an OTX attribute's ``OTX_META`` comment states, or None when the comment is no
     readable ``OTX_META`` block or states none.
@@ -149,13 +180,7 @@ def _otx_pulse_tlp(comment: object) -> Optional[str]:
     The value is read as the sync reads it (``report_records.tlp_level``: case and a ``tlp:`` prefix ignored), so
     ``TLP:GREEN`` gives ``green``. A non-empty value of no known level gives ``unknown``, which the caller's
     ``tlp:unknown`` tag counts as amber (fail closed)."""
-    if not isinstance(comment, str) or not comment.startswith("OTX_META:"):
-        return None
-    try:
-        meta = json.loads(comment[len("OTX_META:") :])
-    except ValueError:
-        return None
-    value = meta.get("pulse_tlp") if isinstance(meta, dict) else None
+    value = _otx_meta(comment).get("pulse_tlp")
     if value is None or str(value).strip() == "":
         return None
     return report_records.tlp_level(str(value)) or "unknown"
@@ -527,6 +552,35 @@ class VTCollector:
         response.raise_for_status()
         return response.json()
 
+    def _level_with_pulses(
+        self,
+        row: Dict[str, Any],
+        level: str,
+        pulses: Dict[str, Optional[str]],
+        event_tags: Dict[str, Optional[List[str]]],
+    ) -> Optional[str]:
+        """*level*, the open level of the attribute *row*, or the stricter one of the OTX pulses it cites; None when one
+        of them is restricted now, or when MISP does not give its report record (2026-12-24, the sync's rule: a record is
+        open only when every report it cites is). *pulses* holds the levels read in this run, and
+        *event_tags* the tags of the events those pulses are in: each is read once, at
+        most ``MAX_PULSE_READS`` of them within ``PULSE_READ_SECONDS``. An attribute that cites more pulses than the run
+        may still read costs none of those reads; one that cites more than a run may read is never looked up by itself."""
+        refs = _otx_pulses(row.get("comment"))
+        if len({*pulses, *refs}) > MAX_PULSE_READS:
+            return None
+        for ref in refs:
+            if ref not in pulses:
+                if not pulses:
+                    self._pulse_reads_until = time.monotonic() + PULSE_READ_SECONDS
+                if time.monotonic() >= self._pulse_reads_until:
+                    return None
+                pulses[ref] = self.misp_writer.report_level(ref, event_tags)
+            now = pulses[ref]
+            if now not in report_records.PUBLIC_TLP:
+                return None
+            level = _stricter_level(level, str(now))
+        return level
+
     def _candidate_hashes(self, wanted: int, budget: VirusTotalBudget) -> List[str]:
         """Return up to *wanted* SHA-256 values MISP holds at an open level that have not been looked up yet.
 
@@ -542,11 +596,14 @@ class VTCollector:
 
         TLP: a hash is a candidate only when at least one attribute read holds it at an open
         level (``_attribute_open_level``, the sync's rule, with the event's tags through
-        ``includeEventTags``). A hash only restricted or untagged attributes hold is never sent
-        to VirusTotal and is counted in ``_skipped_restricted``. ``_candidate_levels`` keeps
-        each candidate's level: the most restrictive of its open attributes read. Once *wanted*
-        candidates are chosen, the rest of the page is still read for their levels (a green
-        row later on the page makes the result green), without adding candidates or requests.
+        ``includeEventTags``) and every OTX pulse that attribute cites is open in MISP now
+        (``_level_with_pulses``: a pulse can turn amber after its hashes were collected). A hash
+        only restricted or untagged attributes hold is never sent to VirusTotal and is counted
+        in ``_skipped_restricted``. ``_candidate_levels`` keeps each candidate's level: the most
+        restrictive of its open attributes read. Once *wanted* candidates are chosen, the rest
+        of the page is still read for their levels (a green row later on the page makes the
+        result green), without adding candidates; it costs a request only for a pulse such a
+        row cites that this run has not read yet.
 
         The query also excludes the restricted ``tlp:`` tags server-side: restricted hashes
         are never written to the ledger, so without it they would be listed again every run
@@ -559,6 +616,8 @@ class VTCollector:
         out: List[str] = []
         levels: Dict[str, str] = {}
         restricted: set = set()
+        pulses: Dict[str, Optional[str]] = {}  # the pulses read in this run
+        event_tags: Dict[str, Optional[List[str]]] = {}  # and their events
         excluded_tags = [f"!{self.misp_tag}"] + [
             f"!tlp:{level}" for level in sorted(report_records.RESTRICTED_TLP, key=report_records.TLP_RANK.__getitem__)
         ]
@@ -593,6 +652,8 @@ class VTCollector:
                     continue
                 level = _attribute_open_level(row)
                 full = len(out) >= wanted
+                if level is not None and (value in levels or not full):
+                    level = self._level_with_pulses(row, level, pulses, event_tags)
                 if level is None:
                     if value not in levels and not full:
                         restricted.add(value)

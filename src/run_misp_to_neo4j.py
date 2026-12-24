@@ -15,6 +15,7 @@ Production-ready features:
 - Timeout handling for all API calls
 """
 
+import argparse
 import gc
 import hashlib
 import json
@@ -9162,9 +9163,10 @@ def test_sync():
     return success
 
 
-if __name__ == "__main__":
-    import argparse
-
+def main(argv: Optional[List[str]] = None) -> int:
+    """The sync started by hand. An incremental run knows the event tag digests the scheduled sync saved, so an event
+    whose own tags changed is read in full here too (2026-12-24). Without saved digests it writes the changed attributes
+    only: it saves none itself, so every event would be read in full each time."""
     parser = argparse.ArgumentParser(description="Sync MISP to Neo4j")
     parser.add_argument("--full", "-f", action="store_true", help="Full sync (all events), default is incremental")
     parser.add_argument(
@@ -9174,11 +9176,14 @@ if __name__ == "__main__":
         choices=list(SECTOR_TIME_RANGES.keys()),
         help="Sector to sync (applies sector-specific time ranges)",
     )
-
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     sync = MISPToNeo4jSync()
     sync.sync_state_file = sync_state.state_file_path()
-    success = sync.run(incremental=not args.full, sector=args.sector)
+    if not args.full:
+        sync.known_event_tags = sync_state.event_tags(sync.sync_state_file) or None
+    return 0 if sync.run(incremental=not args.full, sector=args.sector) else 1
 
-    sys.exit(0 if success else 1)
+
+if __name__ == "__main__":
+    sys.exit(main())

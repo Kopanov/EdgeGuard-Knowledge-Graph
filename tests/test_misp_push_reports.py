@@ -18,7 +18,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 import requests
@@ -77,9 +77,9 @@ def _record(n: int = 1, **changes: Any) -> Dict[str, Any]:
     return rr.build_record("alienvault_otx", fields)
 
 
-def _day_event(misp: ReportMisp, attribute_count: int = 3) -> str:
+def _day_event(misp: ReportMisp, attribute_count: int = 3, tags: Tuple[str, ...] = ()) -> str:
     info = TODAY_EVENT.format(date=TODAY)
-    misp.add_event("150", info, attribute_count=attribute_count)
+    misp.add_event("150", info, attribute_count=attribute_count, tags=tags)
     return "150"
 
 
@@ -437,6 +437,60 @@ class TestStoredReport:
 # --------------------------------------------------------------------------- #
 # TLP change on a revised record
 # --------------------------------------------------------------------------- #
+
+
+class TestReportLevel:
+    """``report_level`` (2026-12-24): what the VirusTotal lookup asks before it sends a hash of a pulse."""
+
+    @pytest.mark.parametrize(
+        "stated, level", [("white", "white"), ("green", "green"), ("amber", "amber"), (None, "amber")]
+    )
+    def test_the_level_the_stored_report_states(self, stated, level):
+        misp = ReportMisp()
+        _day_event(misp)
+        record = _record(tlp=stated)
+        _stored(misp, record)
+        assert _writer(misp).report_level(record["record_ref"], {}) == level
+
+    @pytest.mark.parametrize(
+        "tags, level",
+        [
+            (("EdgeGuard",), "white"),
+            (("tlp:green",), "green"),
+            (("EdgeGuard", "tlp:amber"), "amber"),
+            (("tlp:white", "tlp:red"), "red"),
+            (("tlp:unclear",), "amber"),
+        ],
+    )
+    def test_the_event_s_tags_count_and_an_event_is_read_once(self, tags, level):
+        misp = ReportMisp()
+        _day_event(misp, tags=tags)
+        records = [_record(1), _record(2)]
+        for record in records:
+            _stored(misp, record)
+        writer, event_tags = _writer(misp), {}
+        assert [writer.report_level(r["record_ref"], event_tags) for r in records] == [level, level]
+        assert misp.paths("POST") == ["/events/restSearch"]
+
+    @pytest.mark.parametrize("answer", [None, (403, {}), (200, {"response": []}), (200, [])])
+    def test_no_level_when_misp_does_not_give_the_event(self, answer):
+        misp = ReportMisp()
+        record = _record()
+        _stored(misp, record)
+        if answer is not None:
+            _day_event(misp)
+            misp.script("POST", "/events/restSearch", answer)
+        assert _writer(misp).report_level(record["record_ref"], {}) is None
+
+    def test_no_level_for_a_report_misp_does_not_give(self):
+        misp = ReportMisp()
+        _day_event(misp)
+        record, deleted, broken = _record(1), _record(2), _record(3)
+        _stored(misp, deleted, deleted=True)
+        _stored(misp, broken)
+        misp.reports[rr.record_uuid(broken)]["content"] = "no block"
+        writer = _writer(misp)
+        assert [writer.report_level(r["record_ref"], {}) for r in (record, deleted, broken)] == [None, None, None]
 
 
 class TestTlpChange:

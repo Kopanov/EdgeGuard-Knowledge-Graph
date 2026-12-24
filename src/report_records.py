@@ -999,7 +999,7 @@ class ReportRowList(List[ReportRow]):
     skipped: int = 0
 
 
-def _row_tags(value: Any) -> Optional[List[str]]:
+def row_tags(value: Any) -> Optional[List[str]]:
     """The tag names of a row's ``Tag`` value; None when it is not a list (a value the sync cannot read counts as
     not read, never as no tags)."""
     if not isinstance(value, list):
@@ -1062,7 +1062,7 @@ def report_rows(payload: Any) -> Optional[ReportRowList]:
                 timestamp=_row_timestamp(item.get("timestamp")),
                 deleted=report_deleted_state(item),
                 content=content if isinstance(content, str) else None,
-                tags=_row_tags(item["Tag"]) if "Tag" in item else None,
+                tags=row_tags(item["Tag"]) if "Tag" in item else None,
             )
         )
     return rows

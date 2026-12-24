@@ -63,8 +63,15 @@ class ReportMisp:
         self._next_report = 1
 
     # ------------------------------------------------------------------ set-up
-    def add_event(self, event_id: str, info: str, *, orgc_id: str = "1", attribute_count: int = 0) -> None:
-        self.events[str(event_id)] = {"info": info, "orgc_id": orgc_id, "attribute_count": attribute_count}
+    def add_event(
+        self, event_id: str, info: str, *, orgc_id: str = "1", attribute_count: int = 0, tags: Tuple[str, ...] = ()
+    ) -> None:
+        self.events[str(event_id)] = {
+            "info": info,
+            "orgc_id": orgc_id,
+            "attribute_count": attribute_count,
+            "tags": tags,
+        }
 
     def add_tag(self, name: str, tag_id: str) -> None:
         self.tags[name] = tag_id
@@ -133,7 +140,7 @@ class ReportMisp:
         if method == "GET" and path == "/users/view/me":
             return Response(200, copy.deepcopy(self.me))
         if method == "POST" and path == "/events/restSearch":
-            return self._event_lookup((body or {}).get("eventinfo"))
+            return self._event_lookup((body or {}).get("eventinfo"), (body or {}).get("eventid"))
         if method == "POST" and path == "/events":
             return self._event_create(body["Event"]["info"])
         if method == "POST" and path.startswith("/eventReports/add/"):
@@ -150,13 +157,15 @@ class ReportMisp:
         return Response(404, {"name": "Not Found", "message": "Not Found", "url": path})
 
     # ------------------------------------------------------------------ answers
-    def _event_lookup(self, info: str):
+    def _event_lookup(self, info: Optional[str], wanted: Optional[str]):
         _status, template = recorded("events_restsearch_metadata_row")
         rows = []
         for event_id, event in self.events.items():
-            if event["info"] != info:
+            if event["info"] != info if wanted is None else event_id != wanted:
                 continue
             row = copy.deepcopy(template["response"][0])
+            if event["tags"]:
+                row["Event"]["Tag"] = [{"name": name} for name in event["tags"]]
             row["Event"].update(
                 id=event_id, info=event["info"], orgc_id=event["orgc_id"], attribute_count=str(event["attribute_count"])
             )

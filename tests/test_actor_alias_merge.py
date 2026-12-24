@@ -98,6 +98,10 @@ def _fake_client(candidate_rows, *, apply_exc=None, restamped=0, candidate_exc=N
         if _is_citation_query(query):
             result.__iter__ = lambda s: iter([])
             return result
+        if "AS open_node" in query:  # 2026-12-24: which names a log line may write (every node is open here)
+            rows = [{"name": name, "uuid": None, "open_node": True} for name in kwargs["names"]]
+            result.__iter__ = lambda s: iter(rows)
+            return result
         if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
             result.__iter__ = lambda s: iter([])
             return result

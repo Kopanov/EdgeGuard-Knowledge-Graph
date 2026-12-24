@@ -6146,6 +6146,38 @@ class MISPWriter:
         )
         return str(companion), ""
 
+    def report_level(self, record_ref: str, event_tags: Dict[str, Optional[List[str]]]) -> Optional[str]:
+        """The level the report record *record_ref* has in MISP now (``report_records.sync_gating_tlp``: the stricter of
+        its own, amber when it states none, and its event's ``tlp:`` tags), or None when MISP gives no such report or
+        event: it is not there, deleted, unreadable, or did not answer (2026-12-24). The view carries no tags of the
+        report (MISP 2.5.50), so a ``tlp:`` tag an analyst put on it is not seen here. *event_tags* keeps the tags of
+        the events read, by event id."""
+        label = report_records.report_label(record_ref.partition(":")[0])
+        view = self._report_request("GET", f"/eventReports/view/{report_records.report_uuid(record_ref, label)}")
+        stored = view.body.get("EventReport") if view.status == 200 and isinstance(view.body, dict) else None
+        if not isinstance(stored, dict) or stored.get("deleted"):
+            return None
+        record = report_records.record_from_content(stored.get("content"))
+        if record is None or record.get("record_ref") != record_ref:
+            return None
+        event_id = str(stored.get("event_id"))
+        if event_id not in event_tags:
+            event_tags[event_id] = self._tags_of_event(event_id)
+        tags = event_tags[event_id]
+        return report_records.sync_gating_tlp(record.get("tlp"), tags, None, None)[0] if tags is not None else None
+
+    def _tags_of_event(self, event_id: str) -> Optional[List[str]]:
+        """The tag names of the event *event_id*, as the sync reads them; None when MISP does not give the event or its
+        tags."""
+        wanted = {"eventid": event_id, "metadata": True, "returnFormat": "json"}
+        answer = self._report_request("POST", "/events/restSearch", wanted)
+        rows = answer.body.get("response") if answer.status == 200 and isinstance(answer.body, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if _event_id_and_info_from_restsearch_row(row)[0] == event_id:
+                event = row["Event"] if isinstance(row.get("Event"), dict) else row
+                return report_records.row_tags(event.get("Tag") or [])
+        return None
+
     def _report_request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> _ReportAnswer:
         """One report request, outside the writer's retry decorator: HTTP 5xx, a timeout or a connection error is
         tried once more, HTTP 4xx never. The answer's body is returned, never logged. Inside ``push_reports`` no

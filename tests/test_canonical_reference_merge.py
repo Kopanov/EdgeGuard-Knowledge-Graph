@@ -363,7 +363,7 @@ class TestReferenceChecksTheAttackRule:
 # --------------------------------------------------------------------------- the job
 
 
-def _fake_client(attack_rows, graph_rows, *, apply_exc=None):
+def _fake_client(attack_rows, graph_rows, *, apply_exc=None, restricted=()):
     calls: list = []
 
     def run(query, **kwargs):
@@ -377,6 +377,10 @@ def _fake_client(attack_rows, graph_rows, *, apply_exc=None):
             return result
         if "elementId(rep) AS report" in query:  # the report links a batch moves (2026-11-28)
             result.__iter__ = lambda s: iter([])
+            return result
+        if "AS open_node" in query:  # 2026-12-24: which names a log line may write
+            rows = [{"name": n, "uuid": f"u-{n[:2]}", "open_node": n not in restricted} for n in kwargs["names"]]
+            result.__iter__ = lambda s: iter(rows)
             return result
         if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
             result.__iter__ = lambda s: iter([])
@@ -540,6 +544,36 @@ class TestJob:
         assert "4 from the canonical reference" in line
         for pair in ("('cl0p', 'clop')", "('lazarus', 'lazarus group')", "('sandworm', 'sandworm team')"):
             assert pair in line
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_no_log_line_names_an_actor_only_restricted_records_give(
+        self, reference_file, monkeypatch, caplog, dry_run
+    ):
+        """2026-12-24: such a node is logged by its uuid; the open ones keep their names."""
+        if dry_run:
+            monkeypatch.setenv(FLAG, "false")
+        caplog.set_level(logging.INFO, logger="enrichment_jobs")
+        restricted = {"dark halo", "lazarus", "medusa", "cl0p"}
+        attack = ATTACK_ROWS + [
+            {"duplicate_name": "medusa", "canonical_names": ["medusa group"]},  # blocked
+            {"duplicate_name": "lazarus", "canonical_names": ["andariel"]},  # a conflict
+        ]
+        client, _calls = _fake_client(attack, GRAPH, restricted=restricted)
+        res = enrichment_jobs.merge_alias_duplicate_actors(client)
+        assert (res["skipped_ambiguous"], res["skipped_blocked"], res["skipped_conflict"]) == (1, 1, 1)
+        for name in restricted:
+            assert f"'{name}'" not in caplog.text
+        assert "skipping 'restricted node u-me' -> 'medusa group'" in caplog.text
+        assert "skipping 'restricted node u-la' — ATT&CK aliases" in caplog.text and "'andariel'" in caplog.text
+        assert "skipping 'restricted node u-da' — alias of" in caplog.text
+        assert ("('restricted node u-cl', 'clop')" in caplog.text) is dry_run
+
+    def test_a_chain_names_no_restricted_actor_either(self, reference_file, monkeypatch, caplog):
+        plan = cta.MergePlan(pairs=[], reference_canonicals=[], chains=[("cl0p", "clop")])
+        monkeypatch.setattr(enrichment_jobs, "plan_alias_merges", lambda *_a, **_kw: plan)
+        client, _calls = _fake_client([], GRAPH, restricted={"cl0p"})
+        assert enrichment_jobs.merge_alias_duplicate_actors(client)["skipped_chain"] == 1
+        assert "skipping 'restricted node u-cl' -> 'clop' — 'restricted node u-cl' is also" in caplog.text
 
     @pytest.mark.parametrize(
         "content",
