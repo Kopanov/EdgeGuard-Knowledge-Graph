@@ -140,8 +140,8 @@ OPEN_RANK = max(TLP_RANK[level] for level in PUBLIC_TLP)
 
 def rank(value: str) -> str:
     """Cypher: the rank of the level ``value`` (``report_records.TLP_RANK``): white when there is none (a link or node
-    without a level is open), amber for a text that is no level."""
-    return single_quoted(level_rank(f'coalesce({value}, "white")'))
+    without a level is open), amber for a text that is no level. A partner may write it with a ``TLP:`` prefix."""
+    return single_quoted(level_rank(f'replace(toLower(toString(coalesce({value}, "white"))), "tlp:", "")'))
 
 
 def level_of(node_or_link: str) -> str:
@@ -173,6 +173,14 @@ def own_campaign_of(actor: str, campaign: str) -> str:
     created (it has no ``actor_name``), by the name the builder finds it with."""
     named = f"{campaign}.actor_name IS NULL AND {campaign}.name = {actor}.name + ' Campaign'"
     return f"coalesce({campaign}.actor_name = {actor}.name OR ({named}), false)"
+
+
+def actor_name_of(campaign: str) -> str:
+    """Cypher: the name of the actor ``campaign`` is of, as ``own_campaign_of`` finds it, for a look-up by name."""
+    by_name = (
+        f"CASE WHEN {campaign}.name ENDS WITH ' Campaign' THEN left({campaign}.name, size({campaign}.name) - 9) END"
+    )
+    return f"coalesce({campaign}.actor_name, {by_name})"
 
 
 def indicator_within(indicator: str, indicates: str, level: str) -> str:

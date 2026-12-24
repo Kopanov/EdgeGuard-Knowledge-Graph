@@ -390,6 +390,9 @@ def test_an_inactive_campaign_follows_its_actor_s_feeds_and_names(client, raw_dr
         ("TLP:AMBER", "white", "TLP:AMBER"),
         (" amber ", "green", " amber "),
         ("TLP:AMBER", "red", "red"),
+        ("TLP:RED", "amber+strict", "TLP:RED"),
+        ("TLP:GREEN", "green", "TLP:GREEN"),
+        ("TLP:GREEN", "amber", "amber"),
         ("green", "amber", "amber"),
         (None, "white", None),
         (None, "amber", "amber"),
@@ -415,6 +418,55 @@ def test_a_partner_s_campaign_keeps_its_stricter_level(client, raw_driver, monke
     _build(client, raw_driver, monkeypatch)
     (row,) = _rows(raw_driver, "MATCH (c:Campaign) RETURN c.tlp AS tlp, toString(date(c.last_updated)) AS day")
     assert row == {"tlp": after, "day": "2026-12-01"}
+
+
+@pytest.mark.parametrize("runs", [True, False], ids=["their RUNS", "ours"])
+def test_a_partner_s_enriched_campaign_follows_its_evidence(client, raw_driver, monkeypatch, runs):  # noqa: F811
+    """It holds values of the actor and its indicators, so a stricter level reaches it, whoever wrote the ``RUNS``,
+    also after its last indicator expired."""
+    g = Graph()
+    actor, fam = g.node("ThreatActor", "actor"), g.node("Malware", "fam")
+    g.link(fam, "ATTRIBUTED_TO", actor, "white", refs=["alienvault_otx:p"])
+    i = g.indicator("a.example", [(TF, "white", "threatfox:1", "2025-01-01", "2025-02-01")])
+    g.link(i, "INDICATES", fam, refs=["threatfox:1"])
+    g.text += f"CREATE (pc:Campaign:{LABEL} {{name: 'actor Campaign'}})\n"
+    if runs:
+        g.text += f"CREATE ({actor})-[:RUNS]->(pc)\n"
+    _load(raw_driver, g.text)
+    _build(client, raw_driver, monkeypatch)
+    level = "MATCH (c:Campaign) RETURN c.tlp AS tlp, c.edgeguard_enriched AS ours"
+    assert _rows(raw_driver, level) == [{"tlp": None, "ours": True}]
+    _rows(
+        raw_driver,
+        "MATCH (i:Indicator) SET i.active = false WITH count(i) AS _c "
+        "MATCH (:Malware)-[r:ATTRIBUTED_TO]->() SET r.tlp = 'amber', r.source_refs = [], "
+        "r.restricted_refs = ['amber|alienvault_otx:p']",
+    )
+    _build(client, raw_driver, monkeypatch)
+    assert _rows(raw_driver, level) == [{"tlp": "amber", "ours": True}]
+
+
+def test_a_runs_link_is_stamped_when_its_evidence_changes(client, raw_driver, monkeypatch):  # noqa: F811
+    """Also at the same level and without an active indicator: the exports of changes select on the time. A run that
+    changes nothing leaves it."""
+    g = Graph()
+    actor, fam = g.node("ThreatActor", "actor"), g.node("Malware", "fam")
+    g.link(fam, "ATTRIBUTED_TO", actor, "white", refs=["alienvault_otx:p"])
+    i = g.indicator("a.example", [(TF, "white", "threatfox:1", "2025-01-01", "2025-02-01")])
+    g.link(i, "INDICATES", fam, refs=["threatfox:1"])
+    _load(raw_driver, g.text)
+    _build(client, raw_driver, monkeypatch)
+    _rows(raw_driver, "MATCH (i:Indicator) SET i.active = false")
+    _rows(raw_driver, "MATCH ()-[r:RUNS]->() SET r.updated_at = datetime('2026-12-01T00:00:00Z')")
+    read = "MATCH ()-[r:RUNS]->() RETURN r.source_refs AS refs, toString(date(r.updated_at)) = '2026-12-01' AS kept"
+    _build(client, raw_driver, monkeypatch)
+    assert _rows(raw_driver, read) == [{"refs": ["alienvault_otx:p"], "kept": True}]
+    _rows(
+        raw_driver,
+        "MATCH (:Malware)-[r:ATTRIBUTED_TO]->() SET r.source_refs = ['alienvault_otx:p', 'alienvault_otx:q']",
+    )
+    _build(client, raw_driver, monkeypatch)
+    assert _rows(raw_driver, read) == [{"refs": ["alienvault_otx:p", "alienvault_otx:q"], "kept": False}]
 
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "all expired"])

@@ -478,10 +478,11 @@ class TestEnrichment:
         # (the call's two statements are its only double-quoted strings).
         assert re.search(r"__[A-Z_]+__", indicators) is None
         assert indicators.count('"') == 4
-        # Step 2c stamps a level it changes before the items that change it: the items of a SET apply in
-        # order, so the stamps compare the levels from before the run.
+        # Step 2c stamps the campaign before the item that changes its level: the items of a SET apply in order, so the
+        # stamp compares the level from before the run. RUNS is stamped after its items, by its values from before.
         assert settle.index("c.last_updated = CASE WHEN") < settle.index("c.tlp = ")
-        assert settle.index("r_runs.updated_at = CASE WHEN") < settle.index("r_runs.tlp = ")
+        assert settle.index("properties(r_runs) AS _before") < settle.index("r_runs.tlp = ")
+        assert settle.index("r_runs.tlp = ") < settle.index("SET r_runs.updated_at = datetime()")
 
     def test_alias_merge_keeps_lists_as_lists(self):
         node_props = enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS

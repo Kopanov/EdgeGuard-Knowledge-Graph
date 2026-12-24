@@ -134,7 +134,8 @@ def test_the_levels():
     no level counts as amber."""
     assert ce.OPEN_RANK == 2
     assert ce.level_of("c") == f"apoc.coll.max([2, {ce.rank('c.tlp')}])"
-    assert ce.rank("c.tlp").startswith("CASE toLower(trim(toString(coalesce(c.tlp, 'white')))) ")
+    bare = "replace(toLower(toString(coalesce(c.tlp, 'white'))), 'tlp:', '')"
+    assert ce.rank("c.tlp").startswith(f"CASE toLower(trim(toString({bare}))) ")
     assert ce.rank("c.tlp").endswith(" ELSE 3 END")
     assert ce.restricted_level_name("_l") == "CASE WHEN _l > 2 THEN ['amber', 'amber+strict', 'red'][_l - 3] END"
     level = ce.links_level("links")

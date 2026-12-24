@@ -298,8 +298,8 @@ def _links_tlp(links: str) -> str:
 
 def _campaign_level(campaign: str, links: str) -> str:
     """Cypher: the ``tlp`` the campaign gets: the level of the links ``links`` it rests on (``_links_tlp``; null when
-    none has one), so it follows a claim that is withdrawn. A campaign a partner created keeps its own level unless the
-    links' is stricter; a spelling that is no level counts as amber (``campaign_evidence.rank``)."""
+    none has one), so it follows a claim that is withdrawn. A campaign a partner created keeps its own level, as it is
+    written, unless the links' is stricter; a text that is no level counts as amber (``campaign_evidence.rank``)."""
     incoming = _links_tlp(links)
     stricter = f"{campaign_evidence.rank('_ct')} > {campaign_evidence.rank(f'{campaign}.tlp')}"
     kept = f"[_ct IN [{incoming}] | CASE WHEN {stricter} THEN _ct ELSE {campaign}.tlp END][0]"
@@ -815,13 +815,14 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # current links. Either way RUNS names no link step 2d removed or trimmed. 2026-12-24: also from the
             # campaigns, not only through their RUNS: one with evidence and no active indicator gets the RUNS it lacks
             # (its actor's node was removed and came back, or a partner's RUNS was) and its level, with a partner's RUNS too.
+            # So does a partner's campaign EdgeGuard enriched: it holds values of the actor and its indicators.
             settle_runs = f"""
             CALL {{
                 MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign) WHERE r_runs.edgeguard_managed = true
                 RETURN a, c
                 UNION
-                MATCH (c:Campaign) WHERE c.edgeguard_managed = true
-                MATCH (a:ThreatActor {{name: c.actor_name}})
+                MATCH (c:Campaign) WHERE c.edgeguard_managed = true OR c.edgeguard_enriched = true
+                MATCH (a:ThreatActor {{name: {campaign_evidence.actor_name_of("c")}}})
                 RETURN a, c
             }}
             WITH a, c, {campaign_evidence.evidence_links("a")} AS actor_evidence,
@@ -830,22 +831,25 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             WITH a, c, actor_evidence, own_runs, partner,
                  {campaign_evidence.own_campaign_of("a", "c")} AND size(actor_evidence) > 0 AS evidenced
             FOREACH (r_runs IN CASE WHEN evidenced AND NOT partner THEN [] ELSE own_runs END | DELETE r_runs)
-            // 2026-10: a level that changes here is stamped (``updated_at`` / ``last_updated``), because
-            // Step 1 does not reach a campaign without an active indicator and the delta exports select
-            // on those times; the stamps come first, so they compare the levels before the change.
-            FOREACH (_ IN CASE WHEN evidenced AND (c.edgeguard_managed = true OR NOT partner) THEN [1] ELSE [] END |
+            // 2026-10: what changes here is stamped (the campaign's level by ``last_updated``, a value of RUNS by
+            // ``updated_at``), because Step 1 does not reach a campaign without an active indicator and the delta
+            // exports select on those times; the campaign's stamp comes first, so it compares the level before.
+            FOREACH (_ IN CASE WHEN evidenced AND (c.edgeguard_managed = true OR c.edgeguard_enriched = true
+                                                  OR NOT partner) THEN [1] ELSE [] END |
                 SET c.last_updated = CASE WHEN coalesce(c.tlp, '') <>
                                          coalesce({_campaign_level("c", "actor_evidence")}, '')
                                      THEN datetime() ELSE c.last_updated END,
                     {_campaign_tlp("c", "actor_evidence")})
-            FOREACH (_ IN CASE WHEN evidenced AND NOT partner THEN [1] ELSE [] END |
+            WITH *
+            CALL (a, c, actor_evidence, evidenced, partner) {{
+                WITH * WHERE evidenced AND NOT partner
                 MERGE (a)-[r_runs:RUNS {{edgeguard_managed: true}}]->(c)
-                ON CREATE SET r_runs.src_uuid = a.uuid, r_runs.trg_uuid = c.uuid,
-                              r_runs.created_at = datetime(), r_runs.updated_at = datetime()
-                SET r_runs.updated_at = CASE WHEN coalesce(r_runs.tlp, '') <>
-                                            coalesce({_links_tlp("actor_evidence")}, '')
-                                        THEN datetime() ELSE r_runs.updated_at END,
-                    {_links_evidence("r_runs", "actor_evidence")})
+                ON CREATE SET r_runs.src_uuid = a.uuid, r_runs.trg_uuid = c.uuid, r_runs.created_at = datetime()
+                WITH r_runs, actor_evidence, properties(r_runs) AS _before
+                SET {_links_evidence("r_runs", "actor_evidence")}
+                WITH r_runs, _before WHERE r_runs.updated_at IS NULL OR properties(r_runs) <> _before
+                SET r_runs.updated_at = datetime()
+            }}
             RETURN sum(CASE WHEN evidenced AND NOT partner THEN 0 ELSE size(own_runs) END) AS removed
             """
             runs_record = session.run(settle_runs, **rules, timeout=NEO4J_READ_TIMEOUT).single()
