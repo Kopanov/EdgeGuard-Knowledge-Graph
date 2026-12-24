@@ -29,9 +29,12 @@ from neo4j import READ_ACCESS
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import indicator_seen_dates
+import link_tlp
+import node_view
 from campaign_evidence import open_tlp
 from ioc_normalize import canonicalize_lookup
-from neo4j_client import Neo4jClient
+from link_records import ENTRY_PARAMS
+from neo4j_client import ALERT_CONFIDENCE, Neo4jClient, _normalise_zone_list
 from package_meta import package_version
 
 logging.basicConfig(level=logging.INFO)
@@ -423,11 +426,11 @@ class AlertProcessor:
         read (``Neo4jClient.create_indicator_from_alert``): an indicator the graph does not hold is
         ``indicator_found: false`` here (``process_alert`` creates it first and then finds it); the
         indicator's ``confidence`` is the stored one here, while ``process_alert`` first raises it to
-        at least 0.8, for a known indicator too; ``last_updated``, for an indicator no source dated
+        at least 0.8, for a known open indicator too; ``last_updated``, for an indicator no source dated
         (one an alert created), is the stored value here and the time of the write there
         (``first_seen`` too, for an indicator ``process_alert`` creates); and ``sectors_affected``
         comes from the indicator's stored zones, to which ``process_alert`` first adds the alert's
-        zones.
+        zones when no source record names the indicator (2026-12-24).
 
         ``enriched`` is false when an enrichment query failed (2026-10): ``_enrich_indicator`` then
         returns its defaults for every part it had not read yet, with ``query_metadata.error`` set,
@@ -532,13 +535,18 @@ class AlertProcessor:
                 # the first seen never later than the first import; ``first_imported_at`` /
                 # ``last_updated`` when no edge dates it. 2026-11-02: the last date of an edge is the
                 # source's own date first (its first-seen claim before the MISP record time).
+                # 2026-12-24 (S5): every node the enrichment reads is one EdgeGuard serves
+                # (``link_tlp.node_served``), so an indicator only restricted records report answers as an
+                # unknown one, and the dates are those of the open records (``node_view.served_dates``).
                 indicator_result = session.run(
                     f"""
                     MATCH (i:Indicator {{value: $indicator}})
-                    OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)
-                    WITH i,
-                         min({indicator_seen_dates.edge_first("r")}) AS edges_first,
-                         max({indicator_seen_dates.edge_last("r")})  AS edges_last
+                    WHERE {link_tlp.node_served("i")}
+                    WITH i, {node_view.served_dates("i")} AS dates
+                    CALL (dates) {{
+                        UNWIND dates AS d
+                        RETURN min(d.f) AS edges_first, max(d.l) AS edges_last
+                    }}
                     RETURN i {{
                         .value, .indicator_type, .zone, .source,
                         .confidence_score,
@@ -548,6 +556,7 @@ class AlertProcessor:
                     {indicator_seen_dates.last_seen("edges_last", "i")} AS last_seen
                 """,
                     indicator=indicator,
+                    **ENTRY_PARAMS,
                 )
 
                 indicator_record = indicator_result.single()
@@ -566,6 +575,23 @@ class AlertProcessor:
                     ind_zone = ind_data.get("zone")
                     if ind_zone and ind_zone not in enrichment["sectors_affected"]:
                         enrichment["sectors_affected"].append(ind_zone)
+                elif not read_only:
+                    # 2026-12-24 (S5): ``process_alert`` has just recorded the alert, so a value no source reported
+                    # is found: the indicator the alert created. One EdgeGuard holds from restricted records only
+                    # gets the same answer, from its alerts alone; "not found" would say that it exists.
+                    recorded = session.run(
+                        """
+                        MATCH (a:Alert)-[:INVOLVES]->(:Indicator {value: $indicator})
+                        RETURN min(a.received_at) AS first_seen, max(a.last_updated) AS last_seen
+                    """,
+                        indicator=indicator,
+                    ).single()
+                    if recorded and recorded.get("first_seen"):
+                        metadata["indicator_found"] = True
+                        enrichment["confidence"] = ALERT_CONFIDENCE
+                        enrichment["first_seen"] = _iso_str(recorded.get("first_seen"))
+                        enrichment["last_updated"] = _iso_str(recorded.get("last_seen"))
+                        enrichment["sectors_affected"] = _normalise_zone_list(alert.tags or alert.zone)
 
                 # Query 2: Find malware via ATTRIBUTED_TO relationship
                 # Also check if malware name matches the one in the alert
@@ -577,7 +603,9 @@ class AlertProcessor:
                 malware_result = session.run(
                     f"""
                     MATCH (i:Indicator {{value: $indicator}})
-                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}
+                    WHERE {link_tlp.node_served("i")}
+                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware)
+                      WHERE {open_tlp("_im")} AND {link_tlp.node_served("m")}
                     RETURN collect(DISTINCT m {{
                         .name, .family, .malware_types, .description
                     }}) as malware_list
@@ -622,9 +650,13 @@ class AlertProcessor:
                 actors_result = session.run(
                     f"""
                     MATCH (i:Indicator {{value: $indicator}})
-                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}
-                    OPTIONAL MATCH (m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp("_ma")}
-                    OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}
+                    WHERE {link_tlp.node_served("i")}
+                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware)
+                      WHERE {open_tlp("_im")} AND {link_tlp.node_served("m")}
+                    OPTIONAL MATCH (m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor)
+                      WHERE {open_tlp("_ma")} AND {link_tlp.node_served("a")}
+                    OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique)
+                      WHERE {open_tlp("_at")} AND {link_tlp.node_served("t")}
                     RETURN collect(DISTINCT a {{
                         .name, .aliases, .description
                     }}) as actors,
@@ -664,10 +696,11 @@ class AlertProcessor:
                 cve_result = session.run(
                     f"""
                     MATCH (i:Indicator {{value: $indicator}})
+                    WHERE {link_tlp.node_served("i")}
                     OPTIONAL MATCH (i)-[r:EXPLOITS|INDICATES]->(v)
                     WHERE ((type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability))
                        OR (type(r) = "INDICATES" AND v:CVE))
-                      AND {open_tlp("r")}
+                      AND {open_tlp("r")} AND {link_tlp.node_served("v")}
                     RETURN collect(DISTINCT v {{
                         .cve_id, .cvss_score, .severity,
                         node_label: CASE WHEN v:CVE THEN "CVE" ELSE "Vulnerability" END,
@@ -739,8 +772,9 @@ class AlertProcessor:
                 # Query 6: Multi-zone detection
                 # Check if indicator affects multiple zones
                 zones_result = session.run(
-                    """
-                    MATCH (i:Indicator {value: $indicator})
+                    f"""
+                    MATCH (i:Indicator {{value: $indicator}})
+                    WHERE {link_tlp.node_served("i")}
                     RETURN i.zone as zone
                 """,
                     indicator=indicator,

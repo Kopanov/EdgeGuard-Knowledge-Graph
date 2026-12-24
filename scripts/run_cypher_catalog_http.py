@@ -117,6 +117,8 @@ def _write_outputs(out_dir, results, summary, url):
         f"- Generated: {meta['generated_utc']}",
         f"- {summary['query_count']} queries — **{summary['valid']} valid**, "
         f"{summary['invalid']} invalid, {summary['empty']} valid-but-empty",
+        "- Read from the database directly, not through the API: rows may name nodes and links that only restricted "
+        "records report (`tlp` amber or red). Filter them out before you pass the results on.",
         "",
         "## Summary",
         "",

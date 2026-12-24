@@ -49,13 +49,14 @@ for _p in (TESTS.parent / "src", TESTS):
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from collectors.cisa_ics_collector import CISAICSCollector  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-SOURCES = ("nvd", "cisa_ics")
+SOURCES = ("nvd", "cisa_ics", "cisa_kev")
 NVD_EVENT = {"id": 120, "info": "EdgeGuard-nvd-2026-10-13", "date": "2026-10-13", "Tag": []}
 ICS_EVENT = {"id": 140, "info": "EdgeGuard-cisa_ics-2026-10-16", "date": "2026-10-16", "Tag": []}
 CVE = "CVE-2026-32645"  # the first CVE of SAMPLE_ADVISORY (ICSA-26-281-01, CISA: CVSS 3.1 6.0, AV:L)
@@ -555,6 +556,7 @@ def test_an_nvd_revision_without_the_exploit_tag_removes_exploit_urls(client, ra
     parsed = write(nvd, NVD_EVENT)
     write(_ics_item(cve_id=REAL_CVE), ICS_EVENT)
     write(_real_kev_item(), KEV_EVENT)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's public fields
     node = _cve(raw_driver, REAL_CVE)
     assert sorted(node["source"]) == ["cisa_ics", "cisa_kev", "nvd"]
     assert (node["exploit_urls"], node["exploit_urls_truncated"]) == (exploit, False)

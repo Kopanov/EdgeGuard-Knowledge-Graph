@@ -97,6 +97,7 @@ from attack_revoked import RevokedAttackIds, load_revoked_ids
 from attack_software_names import CYPHER_FOLDED_FAMILIES_READ, CYPHER_SOFTWARE_ID_SUFFIX, folded_family_names
 from canonical_threat_actors import MITRE_SOURCE, CanonicalReference, name_key
 from graph_member_keys import record_cve_key, record_pair_key
+from link_records import REPORT_LINK_REMOVED_AT, cypher_folded_names
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import capped_event_ids
 from report_actor_names import report_actor_names
@@ -269,9 +270,9 @@ _TACTIC_ID_RE = re.compile(r"TA[0-9]{4}")
 # Step 9b removes the id with ``apoc.text.replace`` and this Java pattern; ASCII ``\s`` / ``\S``, as Java's.
 _SOFTWARE_ID_SUFFIX_RE = re.compile(CYPHER_SOFTWARE_ID_SUFFIX, re.ASCII)
 
-# The ``ThreatActor`` names and the names the actor alias merge folded into each (``merged_from``), for step 3 of the
+# The ``ThreatActor`` names and the names the actor alias merge folded into each (``cypher_folded_names``), for step 3 of the
 # actor resolution. One row per node.
-CYPHER_LINK_ACTORS_READ = "MATCH (a:ThreatActor) RETURN a.name AS name, a.merged_from AS merged_from"
+CYPHER_LINK_ACTORS_READ = f"MATCH (a:ThreatActor) RETURN a.name AS name, {cypher_folded_names('a')} AS merged_from"
 
 
 def _digest(value: Any) -> str:
@@ -1332,11 +1333,14 @@ def report_link_query(rel_type: str) -> str:
 
 
 def _delete_statement(rel_type: str) -> str:
+    # 2026-12-24 (S5): an indicator's ``attack_ids`` follow the reports that list it, so the settle visits it.
+    stamp = f"SET _end.{REPORT_LINK_REMOVED_AT} = datetime()\n" if rel_type == "REPORTS_INDICATOR" else ""
     return (
         "UNWIND $reports AS rep\n"
-        f"MATCH (r:{START_LABELS[rel_type]} {{record_ref: rep.record_ref}})-[e:{rel_type}]->()\n"
+        f"MATCH (r:{START_LABELS[rel_type]} {{record_ref: rep.record_ref}})-[e:{rel_type}]->(_end)\n"
         "WHERE e.edgeguard_managed = true AND coalesce(e.links_write_id, '') <> $write_id\n"
         "DELETE e\n"
+        f"{stamp}"
         "RETURN rep.record_ref AS record_ref, count(*) AS deleted"
     )
 

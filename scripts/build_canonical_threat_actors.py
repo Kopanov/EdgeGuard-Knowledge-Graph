@@ -2024,14 +2024,18 @@ def format_report(report: Mapping[str, Any], top: int = 50) -> str:
 # strips a description's markup (``text_caps``). ``pulses`` counts the node's ``pulse_ids``: the open OTX pulses whose
 # report names the actor (2026-11-30, build spec L4-4: ``build_relationships`` step 1c; a restricted pulse is not
 # counted).
+# Actors, malware and links that an open record states only (2026-12-24): the reference made from the export is public.
 _EXPORT_CYPHER = """
-MATCH (a:ThreatActor)
+MATCH (a:ThreatActor) WHERE a.tlp IN ['white', 'clear', 'green']
 OPTIONAL MATCH (a)-[sf:SOURCED_FROM]->(:Source {source_id: $mitre_source})
 WITH a, head(collect(sf.raw_data)) AS attack_raw
 RETURN a.name AS name, a.aliases AS aliases, a.source AS source,
        COUNT { (a)--() } AS relationships,
        COUNT { UNWIND coalesce(a.pulse_ids, []) AS p RETURN DISTINCT p } AS pulses,
-       [(m:Malware)-[:ATTRIBUTED_TO]->(a) | m.name] + [(a)-[:USES_MALWARE]->(m:Malware) | m.name] AS malware,
+       [(m:Malware)-[r:ATTRIBUTED_TO]->(a) WHERE m.tlp IN ['white', 'clear', 'green']
+        AND r.tlp IN ['white', 'clear', 'green'] | m.name]
+       + [(a)-[r:USES_MALWARE]->(m:Malware) WHERE m.tlp IN ['white', 'clear', 'green']
+        AND r.tlp IN ['white', 'clear', 'green'] | m.name] AS malware,
        CASE WHEN $mitre_source IN coalesce(a.source, []) THEN left(coalesce(a.description, ''), 300) END AS attack_description,
        CASE WHEN $mitre_source IN coalesce(a.source, []) THEN attack_raw END AS attack_raw,
        CASE WHEN $mitre_source IN coalesce(a.source, []) THEN a.mitre_id END AS attack_mitre_id

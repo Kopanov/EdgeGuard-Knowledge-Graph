@@ -21,6 +21,7 @@ import link_compiler as lc
 import link_kinds as lk
 import link_tlp
 from config import VALID_ZONES
+from link_records import cypher_fed_by
 from relationship_provenance import as_list, native_as_list
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -79,8 +80,8 @@ def _assert_statement_reads_the_claims(statement: str, label: str, claims: str) 
 
 
 def test_the_indicator_claims_statement_judges_by_the_reports_as_the_link_compiler():
-    """K12: the kind reads the OTX reports' links, never ``attack_ids``. The list only grows, so a claim without a link is
-    a defect only when a report the indicator's own OTX record cites links the technique: the reports, the two managed
+    """K12: the kind reads the OTX reports' links, never the node's ``attack_ids``, so a claim without a link is a
+    defect only when a report the indicator's own OTX record cites links the technique: the reports, the two managed
     marks and the record's feed are the ones of the kind's generators (``cited_report`` reads the same record)."""
     statement = gsc.USES_TECHNIQUE_COMPLETE_QUERY
     _assert_statement_reads_the_claims(statement, "Indicator", "attack_ids")
@@ -182,7 +183,7 @@ def test_sector_statement_judges_the_kinds_the_link_compiler_states():
 
 def test_cve_coverage_reads_list_or_scalar_status_and_source():
     statement = gsc.CVE_CVSS_COVERAGE_QUERY
-    assert f"'nvd' IN {as_list('c.source')}" in statement
+    assert cypher_fed_by("c", "'nvd'") in statement
     assert f"NOT 'rejected' IN [x IN {as_list('c.status')} | toLower(toString(x))]" in statement
     assert "c.edgeguard_managed = true" in statement
 

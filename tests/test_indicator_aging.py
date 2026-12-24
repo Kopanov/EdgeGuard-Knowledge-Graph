@@ -33,6 +33,7 @@ if str(_SRC) not in sys.path:
 
 import enrichment_jobs  # noqa: E402
 import indicator_aging as ia  # noqa: E402
+import link_tlp  # noqa: E402
 import run_misp_to_neo4j  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _dedupe_parsed_items, misp_report_times  # noqa: E402
 
@@ -184,17 +185,17 @@ class TestPolicy:
 class TestOneDefinitionWithoutOwnership:
     def test_no_aging_statement_reads_the_ownership_markers(self):
         policy = ia.AgingPolicy()
-        texts = [
+        fragments = [
             ia.aging_map("n", "datetime()", policy),
             ia.node_report_items("n", "item.report", "item.source_id"),
             ia.edge_report_items("r", "item.report", "item.source_id"),
             ia.source_confidence_item("n", "item.confidence"),
-            *enrichment_jobs._aging_job_statements(policy),
-            enrichment_jobs._AGING_STATS_CYPHER,
         ]
-        for text in texts:
+        statements = [*enrichment_jobs._aging_job_statements(policy), enrichment_jobs._AGING_STATS_CYPHER]
+        for text in fragments + statements:
             assert "edgeguard_managed" not in text and "edgeguard_enriched" not in text
             assert "last_updated" not in text, "the last database write is not an aging time"
+        for text in fragments:
             assert '"' not in text, "single quotes only (the fragments run inside apoc strings)"
 
     def test_the_rule_sets_exactly_the_aging_fields(self):
@@ -254,7 +255,11 @@ class TestOneDefinitionWithoutOwnership:
             f"WITH n, {ia.aging_map('n', enrichment_jobs.AGING_JOB_TIME, policy)} AS aged "
             f"WHERE {ia.changed_predicate('n', 'aged')}"
         )
-        select = f"MATCH (n:Indicator) WHERE coalesce(n.last_reported_at, n.first_imported_at) IS NOT NULL {changed}"
+        # 2026-12-24 (S5): a node no surface serves (restricted-only) is not aged.
+        select = (
+            "MATCH (n:Indicator) WHERE coalesce(n.last_reported_at, n.first_imported_at) IS NOT NULL "
+            f"AND {link_tlp.node_open('n')} {changed}"
+        )
         assert outer == f"{select} RETURN n"
         assert count == f"{select} RETURN count(n) AS changed"
         assert inner == f"CALL apoc.lock.nodes([n]) {changed} SET n += aged"

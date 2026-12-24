@@ -39,6 +39,7 @@ for _p in (TESTS.parent / "src", TESTS):
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from collectors.cisa_collector import CISACollector  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -146,6 +147,7 @@ def test_the_kev_record_owns_its_fields_in_either_order(client, raw_driver, orde
     steps = [(_nvd_item(), NVD_EVENT), (kev, KEV_EVENT)]
     for item, event in steps if order == "nvd_then_kev" else reversed(steps):
         _sync(client, item, event)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's public fields
     node = _node(raw_driver, DUE)
     assert node["cisa_action_due"] == "2026-08-29", "NVD's stale due date never replaces the KEV record's"
     assert node["cisa_exploit_add"] == "2026-08-26"

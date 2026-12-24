@@ -35,8 +35,8 @@ from neo4j_client import Neo4jClient  # noqa: E402
 
 # Enrichment fields the single-item merge_indicator promoted before 2026-11-28, when it
 # began to write through the batch. The batch path keeps this list.
+# (``attack_ids`` comes from the open reports, in the node compile: ``node_view``, 2026-12-24.)
 _PROMOTED_FIELDS = [
-    "attack_ids",
     "targeted_countries",
     "malware_family",
     "malware_malpedia",

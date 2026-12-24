@@ -37,6 +37,7 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 
 import build_relationships as br  # noqa: E402
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from collectors import mitre_collector as mc  # noqa: E402
 from collectors.cisa_collector import CISACollector  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
@@ -84,6 +85,7 @@ def graph(raw_driver):
     )
     assert client.connect()
     _write_records(client)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's public fields
     _label_everything(raw_driver)
     yield client, raw_driver
     client.close()
@@ -265,7 +267,7 @@ def test_a_graph_the_writers_built_passes_group_17w(graph, monkeypatch):
             "MATCH (c:CVE {cve_id: 'CVE-2014-6271'}) SET c.reference_urls = c.reference_urls + ['https://e.example/x']",
             "cve_attack_values_within_caps",
         ),
-        ("MATCH (m:Malware {name: 'industroyer2'}) SET m.source = ['alienvault_otx']", "attack_node_properties"),
+        ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.platforms = ['Windows']", "attack_node_properties"),
         ("MATCH (t:Tool {mitre_id: 'S0039'}) SET t.attack_url = t.attack_url + '/'", "attack_url_on_mitre_nodes"),
         ("MATCH (t:Tool {mitre_id: 'S0039'}) REMOVE t.attack_url", "attack_url_on_mitre_nodes"),
         # a Tool's aliases beyond merge_tool's bounds: 51 items, an item of 201 characters

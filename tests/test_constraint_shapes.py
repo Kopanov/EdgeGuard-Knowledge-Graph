@@ -541,6 +541,7 @@ class _RecordingClient:
     """A stand-in for ``Neo4jClient`` that records the schema calls of a startup path."""
 
     last: Optional["_RecordingClient"] = None
+    sources_ok = True
     sectors_ok = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -563,7 +564,7 @@ class _RecordingClient:
 
     def ensure_sources(self) -> bool:
         self.calls.append("ensure_sources")
-        return True
+        return self.sources_ok
 
     def ensure_sectors(self) -> bool:
         self.calls.append("ensure_sectors")
@@ -596,9 +597,10 @@ class TestStartupPathsSetUpConstraintsFirst:
         # 2026-12-24: the Sector nodes too, before any report link is written (the report links only match them).
         assert client.calls == [*_SCHEMA_CALLS, "ensure_sectors"]
 
-    def test_a_sync_whose_sector_nodes_cannot_be_created_does_not_start(self, monkeypatch):
+    @pytest.mark.parametrize("failed", ["sources_ok", "sectors_ok"])
+    def test_a_sync_whose_source_or_sector_nodes_cannot_be_created_does_not_start(self, monkeypatch, failed):
         client = _RecordingClient()
-        client.sectors_ok = False
+        setattr(client, failed, False)
         sync = rm.MISPToNeo4jSync(neo4j_client=client)
         monkeypatch.setattr(sync, "check_services_available", lambda: (True, "available"))
         monkeypatch.setattr(sync, "health_check_misp", lambda: {"healthy": True})

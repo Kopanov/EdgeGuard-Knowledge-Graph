@@ -27,6 +27,7 @@ for _p in (TESTS.parent / "src", TESTS):
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -117,7 +118,9 @@ def test_attacks_text_wins_in_both_orders(client, raw_driver, kind, first):
     # ATT&CK's text opens with a link to the entity's own page; the node keeps the link's name (2026-11-07).
     assert mitre["description"].startswith(f"[{ATTACK_NAMES[kind]}]")
     assert node["description"].startswith(f"{ATTACK_NAMES[kind]} ")
-    assert set(node["source"]) == {"mitre_attck", "alienvault_otx"}, "both records were merged"
+    with raw_driver.session() as session:
+        feeds = session.run(f"MATCH (:{NODES[kind][0]})-[:SOURCED_FROM]->(s:Source) RETURN collect(s.source_id) AS f")
+        assert set(feeds.single()["f"]) == {"mitre_attck", "alienvault_otx"}, "both records were merged"
 
 
 def _described(raw_driver, node: str) -> tuple:
@@ -157,6 +160,7 @@ def test_otx_records_as_synced_since_2026_10_write_no_description(client, raw_dr
     kataru = synced(written("malware", otx_item("malware", "KATARU", KATARU_PULSE)), "alienvault_otx")
     assert kataru["description"] == ""
     assert client.merge_malware(kataru, source_id="alienvault_otx")
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's public fields
     node = _node(raw_driver, "kataru")
     assert "description" not in node, "an OTX-only family shows no description"
     assert "alienvault_otx" in node["source"], "the record merged"

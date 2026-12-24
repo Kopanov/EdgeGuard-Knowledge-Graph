@@ -31,6 +31,8 @@ from slowapi.util import get_remote_address
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import access_log
+import link_tlp
+import node_view
 import report_links
 import report_queries
 import text_search
@@ -260,7 +262,7 @@ def _node_props(node: Any, labels: Any = None) -> Dict[str, Any]:
     """
     if labels is None:
         labels = getattr(node, "labels", None) or ()
-    props = {k: _jsonable(v) for k, v in dict(node or {}).items()}
+    props = {k: _jsonable(v) for k, v in dict(node or {}).items() if k not in node_view.INTERNAL_PROPERTIES}
     if is_report_node(props, labels):
         return api_projection(props, labels)
     if "Indicator" in labels and props.get("source_confidence") is None:
@@ -1014,18 +1016,23 @@ async def query_threats(request: Request, q: ThreatQuery):
 # curated or campaign link (``PART_OF_CAMPAIGN`` into an amber campaign) is neither listed nor counted. A
 # report's own link (``report_links.REPORT_LINK_TYPES``, bound as ``$report_links``) is not gated by its
 # ``tlp``: a restricted report stays a neighbour, shown through ``report_nodes.api_projection`` (ids, dates
-# and counts only).
+# and counts only). 2026-12-24: every other neighbour is open itself (``link_tlp.node_open``), and so is the
+# indicator, or the search answers as for an unknown value.
 _SEARCH_RELATED_PER_KIND = 10
 _SEARCH_RELATED_CYPHER = (
     """
     MATCH (n:Indicator)-[r]-(related)
     WHERE elementId(n) = $element_id
-      AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+      AND """
+    + link_tlp.node_served("n")
+    + """
       AND ($zone IS NULL OR $zone IN coalesce(n.zone, []))
       AND (related.edgeguard_managed = true OR related.edgeguard_enriched = true)
-      AND (type(r) IN $report_links OR """
+      AND (type(r) IN $report_links OR ("""
     + open_tlp("r")
-    + """)
+    + " AND "
+    + link_tlp.node_open("related")
+    + """))
       AND (NOT related:Campaign OR """
     + open_tlp("related")
     + """)
@@ -1118,14 +1125,18 @@ async def search_indicator(request: Request, s: IndicatorSearch):
             # lowest type, so repeated searches return the same node; the caller's type was
             # ignored before.
             zone_value = s.zone.value if s.zone else None
-            query = """
+            query = (
+                """
                 MATCH (n:Indicator {value: $value})
-                WHERE (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+                WHERE """
+                + link_tlp.node_served("n")
+                + """
                   AND ($zone IS NULL OR $zone IN coalesce(n.zone, []))
                 RETURN n, elementId(n) AS element_id
                 ORDER BY CASE WHEN n.indicator_type = $preferred_type THEN 0 ELSE 1 END, n.indicator_type
                 LIMIT 1
             """
+            )
             result = session.run(
                 query,
                 value=normalized_value,
@@ -1203,10 +1214,7 @@ async def get_zone_threats(
     try:
         with neo4j_client.driver.session() as session:
             # Build query with optional severity filter; a restricted campaign is left out (``_OPEN_CAMPAIGN_NODE``).
-            where_clause = (
-                "$zone IN n.zone AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true) AND "
-                + _OPEN_CAMPAIGN_NODE
-            )
+            where_clause = "$zone IN n.zone AND " + link_tlp.node_served("n") + " AND " + _OPEN_CAMPAIGN_NODE
             if severity:
                 where_clause += " AND n.severity = $severity"
 
@@ -1233,7 +1241,7 @@ async def get_zone_threats(
             summary_query = f"""
                 MATCH (n)
                 WHERE (n:Indicator OR n:Vulnerability OR n:CVE OR n:Malware OR n:ThreatActor OR n:Technique OR n:Campaign)
-                  AND $zone IN n.zone AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+                  AND $zone IN n.zone AND {link_tlp.node_served("n")}
                   AND {_OPEN_CAMPAIGN_NODE}
                 RETURN
                     count(n) as total,
@@ -1288,7 +1296,7 @@ def _indicator_filter_conditions(
         # node's ``source`` list (``source_registry.canonical_source_id``), so a variant finds its nodes.
         conditions.append("$source IN n.source")
         params["source"] = canonical_source_id(source) or source
-    conditions.append("(n.edgeguard_managed = true OR n.edgeguard_enriched = true)")
+    conditions.append(link_tlp.node_served("n"))
     return conditions, params
 
 
@@ -1300,7 +1308,7 @@ def _vulnerability_filter_conditions(
     AND the Wazuh CDB export (same single-source rationale as above)."""
     conditions = [
         "(n:Vulnerability OR n:CVE OR n.type = 'vulnerability')",
-        "(n.edgeguard_managed = true OR n.edgeguard_enriched = true)",
+        link_tlp.node_served("n"),
     ]
     params: Dict[str, Any] = {}
     if severity:
@@ -2087,8 +2095,8 @@ async def graph_explore(
                 # graph direction, indicator → malware. 2026-11-29: open links only (``open_tlp``).
                 cypher = f"""
                     MATCH (i:Indicator)-[_l:INDICATES]->(m:Malware)
-                    WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
-                      AND (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
+                    WHERE {link_tlp.node_served("m")}
+                      AND {link_tlp.node_served("i")}
                       AND {open_tlp("_l")}
                     {zone_ind}
                     WITH m, i
@@ -2137,12 +2145,13 @@ async def graph_explore(
                 # is not drawn, and a pair only such a link joins is not read.
                 cypher = f"""
                     MATCH (a:ThreatActor)-[_l:EMPLOYS_TECHNIQUE]->(t:Technique)
-                    WHERE t.mitre_id IS NOT NULL AND (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
+                    WHERE t.mitre_id IS NOT NULL AND {link_tlp.node_served("a")} AND {link_tlp.node_served("t")}
                       AND {open_tlp("_l")}
                     {zone_act}
                     WITH a, t
                     LIMIT $limit
-                    OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic) WHERE {open_tlp("_tl")}
+                    OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic)
+                    WHERE {open_tlp("_tl")} AND {link_tlp.node_served("tac")}
                     RETURN a.name AS actor_name,
                            coalesce(a.zone, ['global']) AS actor_zones,
                            t.mitre_id AS technique_id, t.name AS technique_name,
@@ -2178,7 +2187,7 @@ async def graph_explore(
 
                 cypher = f"""
                     MATCH (n:Indicator)
-                    WHERE n.value IS NOT NULL AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+                    WHERE n.value IS NOT NULL AND {link_tlp.node_served("n")}
                     {zone_ind}
                     RETURN n.value AS value, n.indicator_type AS ind_type,
                            coalesce(n.zone, ['global']) AS zones,
@@ -2226,7 +2235,7 @@ async def graph_explore(
 
                 cypher = f"""
                     MATCH (n)
-                    WHERE (n:Vulnerability OR n:CVE) AND n.cve_id IS NOT NULL AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+                    WHERE (n:Vulnerability OR n:CVE) AND n.cve_id IS NOT NULL AND {link_tlp.node_served("n")}
                     {zone_vuln}
                     WITH n.cve_id AS cve_id,
                          max(n.cvss_score) AS cvss_score,
@@ -2590,7 +2599,9 @@ async def stix_export(
 _ACTOR_SUMMARY_CYPHER = (
     """
     MATCH (a:ThreatActor)
-    WHERE (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
+    WHERE """
+    + link_tlp.node_served("a")
+    + """
       AND (a.name = toLower(trim($name))
            OR any(x IN coalesce(a.aliases, []) WHERE toLower(trim(x)) = toLower(trim($name))))
     // Deterministic tiebreak: a canonical-NAME hit always wins over an
@@ -2601,7 +2612,9 @@ _ACTOR_SUMMARY_CYPHER = (
     ORDER BY _match_rank, a.name
     LIMIT 1
     OPTIONAL MATCH (m:Malware)-[_ma:ATTRIBUTED_TO]->(a)
-      WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true) AND """
+      WHERE """
+    + link_tlp.node_served("m")
+    + """ AND """
     + open_tlp("_ma")
     + """
     WITH a, collect(DISTINCT m.name) AS malware_names
@@ -2610,18 +2623,24 @@ _ACTOR_SUMMARY_CYPHER = (
     // USES_MALWARE links lists its malware here; ``malware`` keeps its meaning (attributed).
     // Sorted by name, so the first ten do not depend on the order the links were created.
     OPTIONAL MATCH (a)-[_mu:USES_MALWARE]->(u:Malware)
-      WHERE (u.edgeguard_managed = true OR u.edgeguard_enriched = true) AND """
+      WHERE """
+    + link_tlp.node_served("u")
+    + """ AND """
     + open_tlp("_mu")
     + """
     WITH a, malware_names, u ORDER BY u.name
     WITH a, malware_names, collect(DISTINCT u.name) AS used_names
     OPTIONAL MATCH (a)-[_mt:EMPLOYS_TECHNIQUE]->(t:Technique)
-      WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) AND """
+      WHERE """
+    + link_tlp.node_served("t")
+    + """ AND """
     + open_tlp("_mt")
     + """
     WITH a, malware_names, used_names, collect(DISTINCT t {.mitre_id, .name}) AS technique_rows
     OPTIONAL MATCH (a)-[_mr:RUNS]->(c:Campaign)
-      WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true) AND """
+      WHERE """
+    + link_tlp.node_served("c")
+    + """ AND """
     + open_tlp("_mr")
     + " AND "
     + open_tlp("c")
@@ -2812,9 +2831,7 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
 
     # CVE/Vulnerability queries
     if any(kw in query_lower for kw in ["cve", "vulnerability", "cvss"]):
-        base_query = (
-            "MATCH (n) WHERE (n:Vulnerability OR n:CVE) AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
-        )
+        base_query = "MATCH (n) WHERE (n:Vulnerability OR n:CVE) AND " + link_tlp.node_served("n") + ""
 
         if "high" in query_lower or "critical" in query_lower:
             base_query += " AND (n.severity IN ['HIGH', 'CRITICAL'] OR n.cvss_score >= 7.0)"
@@ -2830,7 +2847,7 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
 
     # Actor queries
     if any(kw in query_lower for kw in ["actor", "apt", "threat group", "actor"]):
-        base_query = "MATCH (n:ThreatActor) WHERE (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+        base_query = "MATCH (n:ThreatActor) WHERE " + link_tlp.node_served("n") + ""
         if zone:
             base_query += " AND $zone IN n.zone"
         return base_query + " RETURN n LIMIT $limit"
@@ -2841,20 +2858,13 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
 
         if "ip" in query_lower:
             # Both address families: the sync types IPv6 addresses ``ipv6`` (2026-10).
-            base_query += (
-                " WHERE n.indicator_type IN ['ipv4', 'ipv6']"
-                " AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
-            )
+            base_query += " WHERE n.indicator_type IN ['ipv4', 'ipv6'] AND " + link_tlp.node_served("n") + ""
         elif "domain" in query_lower:
-            base_query += (
-                " WHERE n.indicator_type = 'domain' AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
-            )
+            base_query += " WHERE n.indicator_type = 'domain' AND " + link_tlp.node_served("n") + ""
         elif "hash" in query_lower:
-            base_query += (
-                " WHERE n.indicator_type = 'hash' AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
-            )
+            base_query += " WHERE n.indicator_type = 'hash' AND " + link_tlp.node_served("n") + ""
         else:
-            base_query += " WHERE (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+            base_query += " WHERE " + link_tlp.node_served("n") + ""
 
         if zone:
             base_query += " AND $zone IN n.zone"
@@ -2865,7 +2875,7 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
     # is open (``_OPEN_CAMPAIGN_NODE``, 2026-11-29).
     base_query = (
         "MATCH (n) WHERE (n:Indicator OR n:Vulnerability OR n:CVE OR n:Malware OR "
-        "n:ThreatActor OR n:Technique OR n:Campaign) AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+        "n:ThreatActor OR n:Technique OR n:Campaign) AND " + link_tlp.node_served("n") + ""
         " AND " + _OPEN_CAMPAIGN_NODE
     )
     if zone:

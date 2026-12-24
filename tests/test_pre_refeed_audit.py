@@ -242,10 +242,14 @@ class TestEveryEdgeRowCarriesAnEvidenceLabel:
     def test_alert_created_indicators_carry_tlp_and_marker_on_both_queries(self):
         from neo4j_client import _alert_default_tlp
 
-        assert _CLIENT.count("i.tlp = coalesce(i.tlp, $tlp)") == 2, "primary and fallback MERGE"
+        # 2026-12-24 (S5): both statements start with the one MERGE (``merge``).
+        merge = _CLIENT.split("        merge = f", 1)[1].split('"""', 2)[1]
+        assert "i.tlp = coalesce(i.tlp, $tlp)" in merge
+        assert "ON CREATE SET i.first_imported_at = datetime(), i.edgeguard_managed = true" in merge
+        assert _CLIENT.count("i.tlp = coalesce(i.tlp, $tlp)") == 1
+        assert '        query = f"""{merge}\n' in _CLIENT, "the primary query"
         assert '"tlp": _alert_default_tlp(),' in _CLIENT
-        fallback = _CLIENT.split("fallback_query = f", 1)[1].split('"""', 2)[1]
-        assert "i.edgeguard_managed = true" in fallback
+        assert _CLIENT.split("fallback_query = f", 1)[1].startswith('"""{merge}\n'), "the fallback query"
         assert _alert_default_tlp() in {"white", "clear", "green", "amber", "amber+strict", "red"}
         with patch.dict(os.environ, {"EDGEGUARD_DEFAULT_TLP": "green"}):
             import importlib

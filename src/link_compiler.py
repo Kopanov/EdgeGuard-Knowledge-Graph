@@ -53,7 +53,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 import link_tlp
 from graph_shape_checks import SECTOR_ZONES
-from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_skipped_entries
+from link_records import ENTRY_PARAMS, REPORT_LINK_REMOVED_AT, SOURCED_REMOVED_AT, cypher_skipped_entries
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -1281,7 +1281,7 @@ def _label_rows(rows: Iterable[Mapping[str, Any]], into: Dict[str, set]) -> None
 def touched_statements(labels: Sequence[str], created: Sequence[str]) -> Dict[str, str]:
     """The reads of ``read_touched`` (0.7.2), by name: ``written`` (a ``SOURCED_FROM`` edge written at or after
     ``$run_start``), ``removed`` (``SOURCED_REMOVED_AT`` at or after ``$run_start``: a ``SOURCED_FROM`` edge a write
-    deleted), ``refs`` (an edge whose ``source_refs`` hold a ref of ``$refs``), ``reports`` (the report nodes of
+    deleted), ``unlisted`` (an indicator that lost a report's link, ``REPORT_LINK_REMOVED_AT``), ``refs`` (an edge whose ``source_refs`` hold a ref of ``$refs``), ``reports`` (the report nodes of
     ``$report_refs``) and their ``ends``, and ``created`` (``first_imported_at`` at or after ``$run_start``). Each
     returns ``labels`` (those of *labels*) and ``id``, or ``id`` for the reports."""
     pick = "[_lc_l IN labels(n) WHERE _lc_l IN $labels] AS labels, elementId(n) AS id"
@@ -1297,6 +1297,11 @@ def touched_statements(labels: Sequence[str], created: Sequence[str]) -> Dict[st
             + " UNION ".join(f"MATCH (n:{lbl}) WHERE n.{SOURCED_REMOVED_AT} >= $run_start RETURN n" for lbl in labels)
             + f" }} RETURN {pick}"
             if labels
+            else "RETURN null AS id LIMIT 0"
+        ),
+        "unlisted": (
+            f"MATCH (n:Indicator) WHERE n.{REPORT_LINK_REMOVED_AT} >= $run_start RETURN {pick}"
+            if "Indicator" in labels
             else "RETURN null AS id LIMIT 0"
         ),
         "refs": (
@@ -1343,6 +1348,7 @@ def read_touched(
         _label_rows(_run(client, statements["removed"], base), removed)
         for label, ids in removed.items():
             nodes[label].update(ids)
+        _label_rows(_run(client, statements["unlisted"], base), nodes)
     ref_list = sorted({str(r) for r in refs if r})
     if ref_list:
         _label_rows(_run(client, statements["refs"], {**base, "refs": ref_list}), nodes)
@@ -1497,15 +1503,24 @@ class SettleResult:
     visited: int = 0
     touched_seconds: float = 0.0
     seconds: float = 0.0
+    nodes: Any = None  # the node compile (``node_view.NodeViewResult``); None when no node was touched
 
     @property
     def ok(self) -> bool:
-        return not self.touched_failed and all(r.ok for r in self.results)
+        nodes_ok = self.nodes is None or self.nodes.ok
+        return not self.touched_failed and nodes_ok and all(r.ok for r in self.results)
 
     @property
     def settled(self) -> int:
         """The links the settle wrote, deleted or closed, over the kinds."""
         return sum(r.stats["written"] + r.stats["deleted"] + r.stats["closed"] for r in self.results)
+
+
+def _compile_nodes(client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]]) -> Any:
+    """The node compile (``node_view.compile_nodes``) of the nodes *ids*, before the link kinds (build spec NV-3)."""
+    import node_view  # local: node_view reads the records with ``link_kinds``, which imports this module
+
+    return node_view.compile_nodes(client, levels, ids)
 
 
 def settle_kinds(
@@ -1525,7 +1540,8 @@ def settle_kinds(
 
     The touched read is retried once; when it fails again no visit set exists: nothing is compiled or closed, ERROR
     ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Without a run start (*run_start* None)
-    the read is not tried: the same ERROR (``ValueError``) at once, since a retry cannot read a run start. Then per
+    the read is not tried: the same ERROR (``ValueError``) at once, since a retry cannot read a run start. Then the
+    node compile over the touched nodes (``node_view``; without a levels map it closes them). Then per
     kind, independently (a failed kind does not stop the next): its per-run values (``LinkKind.read_params``), its visit set (``visit_set``) and
     ``compile_kind`` over it. A kind that cannot start (no levels map, a per-run value or a visit read that failed)
     closes the own links of the visit set it has (``fail_kind``; without its values, the lookups give the superset they
@@ -1574,6 +1590,7 @@ def settle_kinds(
             out.results.append(_finish(spec, CompileResult(kind=spec.label, pass_name="settle"), time.monotonic()))
         out.seconds = time.monotonic() - t0
         return out
+    out.nodes = _compile_nodes(client, levels, touched.nodes)
     for spec in specs:
         error: Optional[BaseException] = None if levels is not None else ValueError("no levels map")
         values: Optional[Dict[str, Any]] = None
@@ -1717,6 +1734,9 @@ def compile_after_merge(
     links of what it has (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a
     failure of the graph: each result says it (``ok``).
 
+    First the node compile over the merged nodes (``node_view``), so a node's ``tlp`` and lists come from the records it
+    now has, not from the merge strategies; a failure of it is a result of its own (``<label> node view``).
+
     2026-12-21: when the map holds forced refs (``LinkLevels.forced``), every registered kind is compiled, *label* an
     end of it or not, and visits the own links that cite one too (``Touched.report_refs``). A merged edge carries the
     refs of all its nodes' edges, so a corrupt entry one of them held reads more refs red in the whole graph than
@@ -1731,6 +1751,8 @@ def compile_after_merge(
         levels_error = e
     forced = frozenset(levels.forced) if levels is not None else frozenset()
     touched = Touched(nodes={label: nodes}, report_refs=forced)
+    if nodes and not _compile_nodes(client, levels, {label: nodes}).ok:
+        out.append(CompileResult(kind=f"{label} node view", pass_name="settle", ok=False, failed=["nodes"]))
     for spec in registered_kinds() if forced else merged_kinds(label):
         former = {str(x) for x in starts.get(spec.label, ()) if x}
         error: Optional[BaseException] = levels_error

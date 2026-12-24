@@ -33,6 +33,7 @@ import stix2
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
+import link_tlp  # noqa: E402
 import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
@@ -643,7 +644,8 @@ def test_t9_12_every_statement_reads_edgeguard_targets_only_and_no_tactic_or_x_t
     ):
         subqueries = re.findall(r"(?:COLLECT|COUNT) \{ MATCH \(r\)-\[[^\]]*\]->\(t:\w+\) WHERE ([^}]*)", statement)
         assert subqueries, statement[:200]
-        assert all(s.startswith("(t.edgeguard_managed = true OR t.edgeguard_enriched = true)") for s in subqueries)
+        # 2026-12-24 (S5): EdgeGuard's targets, and the open ones (``link_tlp.node_served``)
+        assert all(s.startswith(link_tlp.node_served("t")) for s in subqueries)
         assert "Tactic" not in statement
     assert not any(link.stix_type.startswith("x-") for link in stix_exporter._REPORT_LINKS)
 

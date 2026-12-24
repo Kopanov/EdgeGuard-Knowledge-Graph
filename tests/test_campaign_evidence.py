@@ -125,7 +125,11 @@ def test_standard_library_only():
         "source_registry",
         "link_records",
     }
-    assert _module_imports("link_tlp") - _module_imports("link_tlp", top_level_only=True) <= {"metrics_server"}
+    # 2026-12-24 (S5): so is the default TLP of a node without a level, when ``node_open`` builds its statement.
+    assert _module_imports("link_tlp") - _module_imports("link_tlp", top_level_only=True) == {
+        "metrics_server",
+        "config",
+    }
     assert _module_imports("link_records", top_level_only=True) <= set(sys.stdlib_module_names) | {
         "__future__",
         "report_records",

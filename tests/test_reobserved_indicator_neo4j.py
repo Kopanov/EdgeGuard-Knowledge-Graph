@@ -34,6 +34,7 @@ for _p in (TESTS.parent / "src", TESTS):
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -203,6 +204,7 @@ def test_several_actor_marks_accumulate_on_the_indicator_and_the_step_2d_query_r
         stored("other.it.example", pulse_id="p6", several_actor_pulses=["p6"]),
     )
     assert client.merge_indicators_batch([unmarked, other], source_id="alienvault_otx") == (2, 0)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's lists
 
     with raw_driver.session() as session:
         marks = {

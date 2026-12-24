@@ -39,8 +39,11 @@ from neo4j.exceptions import ServiceUnavailable
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "src"))
 
+import node_view  # noqa: E402
 from alert_processor import AlertProcessor, ResilMeshAlert, _graph_cves, _invalid_payload_reason  # noqa: E402
 from campaign_evidence import open_tlp  # noqa: E402
+from link_records import PUBLIC_TLP  # noqa: E402
+from link_tlp import node_served  # noqa: E402
 
 _DEMO_PATH = _ROOT / "demo" / "alert_enrichment_demo.py"
 _spec = importlib.util.spec_from_file_location("alert_enrichment_demo", _DEMO_PATH)
@@ -65,11 +68,13 @@ _INDICATOR = "198.51.100.7"
 # CVE node; 2026-11-29: an open link only (``campaign_evidence.open_tlp``).
 _CVE_READ = "OPTIONAL MATCH (i)-[r:EXPLOITS|INDICATES]->(v)"
 _CVE_WHERE = 'WHERE ((type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability)) OR (type(r) = "INDICATES" AND v:CVE))'
-_CVE_OPEN = f"AND {open_tlp('r')}"
-# The malware, actor and technique reads (2026-11-29: each link read only when open), as the statements run.
-_MALWARE_READ = f"OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp('_im')}"
-_ACTOR_READ = f"(m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp('_ma')}"
-_TECHNIQUE_READ = f"(a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp('_at')}"
+_CVE_OPEN = f"AND {open_tlp('r')} AND {node_served('v')}"
+# The malware, actor and technique reads (2026-11-29: each link read only when open; 2026-12-24: and each node only
+# when EdgeGuard serves it, ``link_tlp.node_served``), as the statements run, in one line.
+_INDICATOR_READ = f"MATCH (i:Indicator {{value: $indicator}}) WHERE {node_served('i')}"
+_MALWARE_READ = f"OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp('_im')} AND {node_served('m')}"
+_ACTOR_READ = f"(m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp('_ma')} AND {node_served('a')}"
+_TECHNIQUE_READ = f"(a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp('_at')} AND {node_served('t')}"
 _EXPLOITS_EVIDENCE = {"relationship": "EXPLOITS", "match_type": "cve_tag", "meaning": "the indicator's own CVE tag"}
 _SAME_REPORT_EVIDENCE = {
     "relationship": "INDICATES",
@@ -117,7 +122,7 @@ class _Graph:
 
     def answer(self, query: str, params: Dict[str, Any]) -> _Result:
         self.params.append(params)
-        if "EXISTS { MATCH (i)-[:INDICATES]->(:Malware) }" in query:
+        if query == demo.SELECTION_QUERY:
             if self.fail_selection:
                 raise ServiceUnavailable("connection lost")
             zone = params["zone"]
@@ -125,6 +130,7 @@ class _Graph:
             return _Result(rows[: params["limit"]])
         if self.fail_enrichment:
             raise ServiceUnavailable("connection lost")
+        flat = " ".join(query.split())
         known = params.get("indicator") == _INDICATOR
         if "RETURN i {" in query:
             if not known:
@@ -139,7 +145,6 @@ class _Graph:
                 ]
             )
         if "AS cves" in query or "as cves" in query:
-            flat = " ".join(query.split())
             if known and _CVE_READ in flat and f"{_CVE_WHERE} {_CVE_OPEN}" in flat:
                 exploits = {"relationship": "EXPLOITS", "match_type": "cve_tag"}
                 rows = [
@@ -159,10 +164,10 @@ class _Graph:
                 return _Result([{"cves": rows}])
             return _Result([{"cves": []}])
         if "as malware_list" in query:
-            ok = known and _MALWARE_READ in query
+            ok = known and _MALWARE_READ in flat
             return _Result([{"malware_list": [{"name": "cobalt strike"}] if ok else []}])
         if "as actors" in query:
-            ok = known and _MALWARE_READ in query and _ACTOR_READ in query and _TECHNIQUE_READ in query
+            ok = known and _MALWARE_READ in flat and _ACTOR_READ in flat and _TECHNIQUE_READ in flat
             return _Result(
                 [
                     {
@@ -389,6 +394,15 @@ class TestEnrichAlertReadOnly:
         assert not [q for q in graph.statements if _WRITE.search(q)]
         assert graph.session_kwargs and all(kw.get("default_access_mode") == "READ" for kw in graph.session_kwargs)
 
+    def test_every_read_of_the_indicator_is_gated(self):
+        """2026-12-24 (S5): an indicator only restricted records report answers as an unknown one, in every statement."""
+        graph = _Graph()
+        _connected_processor(graph).enrich_alert_read_only(_alert())
+        flat = [" ".join(q.split()) for q in graph.statements]
+        reads = [q for q in flat if "(i:Indicator" in q]
+        assert len(reads) == 5, "the indicator, its malware, its actors, its CVEs, its zones"
+        assert [q[:160] for q in reads if not q.startswith(_INDICATOR_READ)] == []
+
     def test_values_come_from_the_graph(self):
         response = _connected_processor(_Graph()).enrich_alert_read_only(_alert())
         e = response.enrichment
@@ -509,7 +523,11 @@ class TestDemoSelectionQuery:
         q = demo.SELECTION_QUERY
         assert q.startswith("MATCH (i:Indicator)")
         assert "i.active = true" in q
-        assert "EXISTS { MATCH (i)-[:INDICATES]->(:Malware) }" in q
+        assert "MATCH (i)-[r:INDICATES]->(m:Malware)" in q
+        # 2026-12-24 (S5): open nodes and links only, in words a reader of the document can follow
+        levels = "[" + ", ".join(f"'{level}'" for level in ("white", "clear", "green")) + "]"
+        assert {"white", "clear", "green"} == set(PUBLIC_TLP)
+        assert all(f"{var}.tlp IN {levels}" in q for var in ("i", "r", "m"))
         assert "$zone IS NULL OR $zone IN coalesce(i.zone, [])" in q
         assert q.rstrip().endswith("LIMIT $limit")
         # 2026-10-16: most recently reported first (indicator aging), not by the last database write.
@@ -754,8 +772,9 @@ class TestReadsHaveWriters:
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             _compiled("INDICATES", "Indicator", "CVE"),
         ),
+        # 2026-12-24 (S5): the dates of the indicator's open records, on its item edges (``node_view.served_dates``).
         (
-            "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)",
+            '{node_view.served_dates("i")} AS dates',
             r"MATCH \(s:Source[^)]*\)[^;]{0,300}?MERGE \(n\)-\[r:SOURCED_FROM\]->\(s\)",
         ),
     ]
@@ -785,7 +804,12 @@ class TestReadsHaveWriters:
         tabled = set()
         for read, _writer in self._READS_AND_WRITERS:
             match = re.search(r":([A-Z_|]+)\]", read)
-            assert match is not None
+            if match is None:
+                assert "node_view.served_dates" in read and "[_sd_s:SOURCED_FROM]->(:Source)" in node_view.served_dates(
+                    "i"
+                )
+                tabled.add("SOURCED_FROM")
+                continue
             tabled.update(match.group(1).split("|"))
         assert followed - alert_side == tabled
 

@@ -2,10 +2,12 @@
 
 A node whose ``zone`` list names a sector also carries that sector, capitalised, as a label, so that
 ``MATCH (c:Campaign:Finance)`` finds what ``WHERE 'finance' IN c.zone`` finds. ``global`` gives no label.
-Three writers keep the labels in step with the zones:
+Four writers keep the labels in step with the zones:
 
 * ``Neo4jClient.apply_sector_labels`` adds the labels of every node of ``SECTOR_LABELLED_NODE_LABELS`` at
-  the end of each MISP -> Neo4j sync. The sync only ever adds zones to a node, so it only adds labels.
+  the end of each MISP -> Neo4j sync. It only adds labels.
+* The node compile (``node_view``, 2026-12-24) recomputes a node's zones from its open records, so it adds the labels
+  of those zones and, on a node EdgeGuard created, removes the ones they no longer give.
 * ``build_campaign_nodes`` recomputes a campaign's zones from its active indicators on every run, after
   the sync, so it sets the campaign's labels itself (``CAMPAIGN_SECTOR_LABELS_CYPHER``): it adds the labels
   of the campaign's zones and, on a campaign EdgeGuard created, removes the sector labels its zones no

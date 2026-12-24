@@ -200,12 +200,36 @@ def _sourced_from_statements(paths=None) -> List[Tuple[str, int, str]]:
 
 def test_item_2_exit_statements_read_only_the_seen_dates_of_sourced_from():
     statements = _sourced_from_statements()
-    # today: the STIX source-date aggregate and the alert enrichment's seen dates
-    assert {p for p, _line, _text in statements} >= {"src/stix_exporter.py", "src/alert_processor.py"}
+    # today: the STIX source-date aggregate. The alert enrichment's seen dates come from ``node_view.served_dates``
+    # (2026-12-24, S5), which reads the entries of the open records and returns two dates of each: next test.
+    assert {p for p, _line, _text in statements} >= {"src/stix_exporter.py"}
     assert all(f.endswith(("_at", "_at_source")) for f in ALLOWED), ALLOWED
     assert not set(NAMES) & ALLOWED
     for path, line, text in statements:
         assert statement_defects(text) == [], f"{path}:{line}"
+
+
+def test_item_2_the_alert_takes_two_dates_of_each_open_record_and_nothing_else_of_an_entry():
+    """``node_view.served_dates`` reads the entries, so the rule above cannot judge its text: every list it builds holds
+    maps of ``f`` and ``l`` only, and the enrichment's statement uses the list for their ``min`` and ``max``."""
+    import inspect
+
+    import alert_processor
+    import node_view
+
+    dates = node_view.served_dates("i")
+    assert dates.count("{f: ") == dates.count(", l: ") == 2, "one map per record, one for an edge without records"
+    assert "| {f: datetime(_sd_m.fs), l: datetime(_sd_m.ls)}]" in dates
+    used = [
+        line.strip()
+        for line in inspect.getsource(alert_processor.AlertProcessor._enrich_indicator).splitlines()
+        if re.search(r"\bdates\b", line) and not line.strip().startswith("#")
+    ]
+    assert used == [
+        'WITH i, {node_view.served_dates("i")} AS dates',
+        "CALL (dates) {{",
+        "UNWIND dates AS d",
+    ], used
 
 
 @pytest.mark.parametrize(

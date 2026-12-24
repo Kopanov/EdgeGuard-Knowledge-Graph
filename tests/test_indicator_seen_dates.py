@@ -229,7 +229,10 @@ class TestAlertEnrichment:
         _, statements, session_kwargs = self._enrich(None)
         (query,) = [s for s in statements if "RETURN i {" in s]
         flat = _flat(query)
-        assert f"min({FIRST_CLAIM}) AS edges_first, max({LAST_DATE}) AS edges_last" in flat
+        # 2026-12-24 (S5): of the indicator's open records, each with its own dates (``node_view.served_dates``); an
+        # item edge without records counts with the edge's, as before.
+        assert f"{{f: {FIRST_CLAIM}, l: {LAST_DATE}}}".replace("r.", "_sd_e.") in flat
+        assert "UNWIND dates AS d RETURN min(d.f) AS edges_first, max(d.l) AS edges_last" in flat
         assert (
             "CASE WHEN edges_first IS NULL OR i.first_imported_at < edges_first "
             "THEN i.first_imported_at ELSE edges_first END AS first_seen"

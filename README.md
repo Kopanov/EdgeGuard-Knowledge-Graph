@@ -227,7 +227,7 @@ curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
      "http://localhost:8000/stix/export/report/cisa_ics:ICSA-26-281-02"
 ```
 
-The export returns a deterministic STIX 2.1 bundle (strict `stix2.parse`): every relationship keeps its provenance, the EdgeGuard extension definition declares the `x_edgeguard_*` properties, and TLP markings come from the graph. A report record is a STIX `report` whose `object_refs` name what it links to. Guide for consumers: [docs/RESILMESH_QUICKSTART_STIX.md](docs/RESILMESH_QUICKSTART_STIX.md).
+The export returns a deterministic STIX 2.1 bundle (strict `stix2.parse`): every relationship keeps its provenance, the EdgeGuard extension definition declares the `x_edgeguard_*` properties, and TLP markings come from the graph. No API answer holds an entity that only restricted records (amber, amber+strict, red) name, nor names such a record. A report record is a STIX `report` whose `object_refs` name what it links to. Guide for consumers: [docs/RESILMESH_QUICKSTART_STIX.md](docs/RESILMESH_QUICKSTART_STIX.md).
 
 ### Graph Explorer
 

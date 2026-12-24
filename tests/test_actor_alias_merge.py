@@ -43,7 +43,9 @@ os.environ.setdefault("NEO4J_PASSWORD", "test-pw-actor-alias-merge")
 os.environ.setdefault("MISP_API_KEY", "test-key-actor-alias-merge")
 
 import enrichment_jobs  # noqa: E402
+import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
+from link_records import cypher_fed_by  # noqa: E402
 
 FLAG = enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG
 
@@ -159,8 +161,8 @@ class TestCandidateQuery:
         query, kwargs = cand[0]
 
         # Duplicate must NOT be MITRE-sourced; canonical MUST be.
-        assert "NOT $mitre_source IN coalesce(d.source, [])" in query
-        assert "$mitre_source IN coalesce(c.source, [])" in query
+        assert f"NOT {cypher_fed_by('d', '$mitre_source')}" in query
+        assert cypher_fed_by("c", "$mitre_source") in query
         assert kwargs["mitre_source"] == "mitre_attck"
         # Alias matching, case/whitespace-insensitive on both sides.
         assert "toLower(trim(d.name))" in query
@@ -227,9 +229,9 @@ class TestMergeBehaviour:
         # so two canonical actors can never be merged. Without the reference the
         # second branch of the canonical guard names no node: only a MITRE-sourced
         # canonical can be merged into.
-        assert "WHERE $mitre_source IN coalesce(c.source, []) OR c.name IN $reference_canonicals\n" in query
+        assert f"WHERE {cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals\n" in query
         assert kwargs["reference_canonicals"] == []
-        assert "NOT $mitre_source IN coalesce(d.source, [])" in query
+        assert f"NOT {cypher_fed_by('d', '$mitre_source')}" in query
         assert "d <> c" in query
         # Aliases gain the duplicate names BEFORE mergeNodes.
         alias_set = query.index("SET c.aliases = apoc.coll.toSet(coalesce(c.aliases, []) + ")
@@ -243,10 +245,13 @@ class TestMergeBehaviour:
         assert "singleElementAsArray" not in query  # it would turn SOURCED_FROM's scalar r.source into a list
         # Explainability (2026-10): the names folded in, apart from aliases (which mix every source's),
         # recorded before the merge and kept across merges ("combine", wrapped back into a list).
-        merged_from = query.index("c.merged_from = apoc.coll.toSet(coalesce(c.merged_from, []) + [d IN dups | d.name])")
-        assert merged_from < merge_call
-        assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["merged_from"] == "combine"
-        assert "merged_from" in enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS
+        # 2026-12-24 (S5): a duplicate no surface serves goes to the list no surface shows.
+        for prop, which in (("merged_from", ""), ("merged_from_restricted", "NOT ")):
+            names = f"coalesce([] + c.{prop}, []) + [d IN dups WHERE {which}{link_tlp.node_open('d')} | d.name]"
+            at = query.index(f"c.{prop} = [_l IN [apoc.coll.toSet({names})] WHERE size(_l) > 0][0]")
+            assert at < merge_call
+            assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY[prop] == "combine"
+            assert prop in enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS
         # Collapsed parallel edges: cited ids are combined like the other provenance lists (and
         # wrapped back into a list with them), and every edge of a group first takes the strongest
         # evidence (out- and incoming), since mergeNodes keeps one edge's scalars.

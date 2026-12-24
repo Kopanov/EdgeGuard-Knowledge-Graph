@@ -1,0 +1,644 @@
+"""The node open view (slice S5, build spec NV; 2026-12-24): a node's public fields come from its open records only.
+
+A node is a cache of its records, as a link is. Its records are the ``record_tlps`` entries of its item edges
+(``SOURCED_FROM``). A record's level is the strictest of its own (``l``), the level of each report it cites (``r``, by
+the levels map; a report without a node reads as amber) and amber when the record is closed (``x``). It is **open** at
+white, clear or green. An entry not of the entry form reads as a closed red record, so it never opens a node; the
+report it named reads red on every link (``LinkLevels.forced``) and at its own level here, since each record is judged
+by itself.
+
+Properties by class:
+
+* **D, derived** (``derived_properties``): computed by the node compile from the open records, and by nothing else;
+  the sync writes them when it creates the node, empty. ``tlp`` is the node's open-view level: the least of its open
+  records' levels, else the strictest of all. A node without an open record is **restricted-only**: every list is
+  empty, and no reader serves it (``link_tlp.node_served``).
+* **R, from the report layer**: the OTX node lists of actors and malware, build step 1c
+  (``link_tlp.otx_node_list_values``). An indicator's ``attack_ids`` too (the ids its open OTX reports state), which the
+  node compile writes with class D; while the OTX feed has no report node it stays as it is.
+* **G, gated** (``GATED_PROPERTIES``): facts of a record, written by the sync only from a record that is open at its
+  own level. The node compile removes them from a node EdgeGuard created once no record of it is open at its own level
+  (a record made stricter, or removed). A node kept from view only by its report, or by a record awaiting its removal,
+  keeps them: no reader serves it, and it opens again without a new write of the record. ATT&CK's lists
+  (``ATTACK_LISTS``), which only its attributes fill and the link compiler reads, go already when no ATT&CK record of the
+  node is open at its own level: a link would state them although a fresh graph has no such list.
+* **I, identity and local** (``LOCAL_PROPERTIES``): written as before. A property of no class fails the test.
+
+The compile judges a node that has a record entry, and one whose last record was removed (``sourced_removed_at``, no
+item edge left), which it closes. Any other node keeps its values: a node of a partner, one an alert created, one
+written before the record entries. ``compile_nodes`` runs in the sync's settle over the nodes the run touched, in build
+step 1c over every node, both before the link kinds, and after an alias or twin merge over the merged nodes. Double
+quotes only in the fragments. Counts, labels and element ids only in the log.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+import feed_facts
+import indicator_aging
+import link_tlp
+import report_links
+from indicator_seen_dates import edge_first, edge_last
+from link_records import (
+    ENTRY_PARAMS,
+    MERGED_FROM_RESTRICTED,
+    RECORD_TLPS,
+    REPORT_LINK_REMOVED_AT,
+    SOURCED_REMOVED_AT,
+    cypher_entries_of_form,
+    cypher_entry_closed,
+)
+from relationship_provenance import capped_event_ids, level_ord, native_as_list
+from report_records import PUBLIC_TLP
+from sector_labels import SECTOR_LABELS
+
+__all__ = [
+    "ATTACK_LISTS",
+    "INTERNAL_PROPERTIES",
+    "GATED_PROPERTIES",
+    "LOCAL_PROPERTIES",
+    "NODE_LABELS",
+    "NodeViewResult",
+    "check_statement",
+    "compile_nodes",
+    "compile_statement",
+    "create_tlp",
+    "derived_properties",
+    "judged",
+    "open_links_statement",
+    "served_dates",
+    "values_open",
+]
+
+logger = logging.getLogger(__name__)
+
+# The labels whose nodes hold records (the sync writes no finding: a ``Vulnerability`` has none).
+NODE_LABELS: Tuple[str, ...] = ("Indicator", "CVE", "Malware", "ThreatActor", "Technique", "Tactic", "Tool")
+# The nodes of one batch, and the labels in the order they are compiled.
+NODE_VIEW_BATCH_SIZE = 1000
+
+_AMBER = link_tlp.TLP_LEVELS.index(link_tlp.UNKNOWN_TLP_GATES_AS)
+_OPEN = max(link_tlp.TLP_LEVELS.index(level) for level in PUBLIC_TLP)
+_LISTS: Tuple[str, ...] = ("source", "misp_event_ids", "misp_attribute_ids", "zone", "tags")
+_INDICATOR_LISTS: Dict[str, str] = {
+    "pulse_malware_families": "pf",
+    "pulse_malware_actor_pairs": "pp",
+    "several_actor_pulses": "sa",
+}
+
+_OTX = link_tlp.OTX_FEED
+_ATTACK = "mitre_attck"
+
+_DESCRIPTION = ("description", "description_source", "description_truncated", "description_length")
+_COMMON_GATED = ("confidence_score", "last_imported_from")
+_ATTACK_FACTS = ("deprecated", "attack_url")
+# Class G per label.
+GATED_PROPERTIES: Dict[str, Tuple[str, ...]] = {
+    "Indicator": (
+        *_COMMON_GATED,
+        "source_confidence",
+        "indicator_role",
+        "last_online",
+        "yara_rules",
+        "sigma_rules",
+        "threat_label",
+        "targeted_countries",
+        "malware_family",
+        "malware_malpedia",
+        "reference",
+        "reporter",
+        "domain",
+        "hostnames",
+        *feed_facts.node_props(),
+        *(p for p in feed_facts.NODE_FOLLOWS_EDGE if p not in feed_facts.node_props()),
+        feed_facts.NODE_VALUES_AS_OF,
+        "last_recorded_at",
+        "last_reported_at",
+        "last_reported_source",
+        "last_reported_ref",
+        "last_reported_basis",
+        # Not ``retired_at`` / ``retired_by``: a decommission by hand is no fact of a record.
+        *(p for p in indicator_aging.AGING_MAP_KEYS if p not in (*_COMMON_GATED, "retired_at", "retired_by")),
+    ),
+    "CVE": (
+        *_COMMON_GATED,
+        *_DESCRIPTION,
+        "cisa_exploit_add",
+        "cisa_action_due",
+        "cisa_required_action",
+        "cisa_vulnerability_name",
+        "known_ransomware_use",
+        "published",
+        "last_modified",
+        "cwe",
+        "cwe_names",
+        "ref_tags",
+        "cpe_type",
+        "result_impacts",
+        "reference_urls",
+        "affected_products",
+        "status",
+        "nvd_vuln_status",
+        "exploit_urls",
+        "patch_urls",
+        "advisory_urls",
+        "cna_vendors",
+        "cna_products",
+        "exploit_urls_truncated",
+        "patch_urls_truncated",
+        "advisory_urls_truncated",
+        "reference_urls_truncated",
+        "ssvc_exploitation",
+        "ssvc_automatable",
+        "ssvc_technical_impact",
+        "ssvc_version",
+        "ssvc_timestamp",
+        "cisa_short_description",
+        "cisa_short_description_truncated",
+        "cisa_notes",
+        "cisa_notes_truncated",
+        "cisa_cwes",
+        "cisa_forensic_triage",
+        "cisa_vendor_project",
+        "cisa_product",
+        "cvss_score",
+        "cvss_scored_by",
+        "cvss_version",
+        "severity",
+        "attack_vector",
+    ),
+    "Malware": (
+        *_COMMON_GATED,
+        *_DESCRIPTION,
+        *_ATTACK_FACTS,
+        "aliases",
+        "malware_types",
+        "uses_techniques",
+        "platforms",
+        "attack_domains",
+    ),
+    "ThreatActor": (
+        *_COMMON_GATED,
+        *_DESCRIPTION,
+        *_ATTACK_FACTS,
+        "aliases",
+        "uses_techniques",
+        "uses_malware",
+        "uses_tools",
+        "attack_domains",
+    ),
+    "Technique": (
+        *_COMMON_GATED,
+        *_DESCRIPTION,
+        *_ATTACK_FACTS,
+        "tactic_phases",
+        "platforms",
+        "attack_domain",
+    ),
+    "Tactic": (*_COMMON_GATED, *_DESCRIPTION, *_ATTACK_FACTS, "shortname", "attack_domain"),
+    "Tool": (
+        *_COMMON_GATED,
+        *_DESCRIPTION,
+        *_ATTACK_FACTS,
+        "aliases",
+        "tool_types",
+        "uses_techniques",
+        "platforms",
+        "attack_domains",
+    ),
+}
+# Of class G, the lists only ATT&CK's attributes fill, by label: what the ATT&CK link kinds read (``link_kinds``).
+ATTACK_LISTS: Dict[str, Tuple[str, ...]] = {
+    "Malware": ("uses_techniques",),
+    "ThreatActor": ("uses_techniques", "uses_malware", "uses_tools"),
+    "Technique": ("tactic_phases",),
+    "Tool": ("uses_techniques",),
+}
+_REPORT_LISTS = ("pulse_ids", "reported_techniques")  # class R
+_FOLDED = ("merged_from", MERGED_FROM_RESTRICTED)  # the second one no surface shows (``INTERNAL_PROPERTIES``)
+# On a node EdgeGuard did not create, JSON ``{own, put}``: ``own`` the class D values its creator gave it, ``put`` what the
+# compile last wrote. A value that is no longer ``put`` is the creator's change, and counts as its own.
+PARTNER_VALUES = "partner_values"
+_COMMON_LOCAL = (
+    "uuid",
+    "edgeguard_managed",
+    "edgeguard_enriched",
+    "first_imported_at",
+    "last_updated",
+    SOURCED_REMOVED_AT,
+    "retired_at",
+    "retired_by",
+    PARTNER_VALUES,
+)
+# Class I per label, and class R, which the compile does not touch either.
+LOCAL_PROPERTIES: Dict[str, Tuple[str, ...]] = {
+    "Indicator": (*_COMMON_LOCAL, "value", "indicator_type", REPORT_LINK_REMOVED_AT),
+    "CVE": (
+        *_COMMON_LOCAL,
+        "cve_id",
+        "active",
+        "first_seen",
+        "epss_score",
+        "epss_percentile",
+        "epss_score_date",
+        "epss_model_version",
+        "epss_updated_at",
+    ),
+    "Malware": (*_COMMON_LOCAL, "name", "mitre_id", "active", "revoked_ids", *_FOLDED, *_REPORT_LISTS),
+    "ThreatActor": (*_COMMON_LOCAL, "name", "mitre_id", "active", "revoked_ids", *_FOLDED, *_REPORT_LISTS),
+    "Technique": (*_COMMON_LOCAL, "name", "mitre_id", "active", "is_subtechnique", "revoked_ids"),
+    "Tactic": (*_COMMON_LOCAL, "name", "mitre_id", "active"),
+    "Tool": (*_COMMON_LOCAL, "name", "mitre_id", "active", "revoked_ids"),
+}
+
+
+# Properties no surface shows: an answer made of a node's raw properties leaves them out (``query_api._node_props``).
+INTERNAL_PROPERTIES = frozenset({MERGED_FROM_RESTRICTED, PARTNER_VALUES})
+
+
+def derived_properties(label: str) -> Tuple[str, ...]:
+    """The properties of *label* the node compile computes: class D, and an indicator's ``attack_ids``."""
+    if label not in NODE_LABELS:
+        raise ValueError(f"no node view of {label!r}")
+    return (*_LISTS, "tlp", *((*_INDICATOR_LISTS, "attack_ids") if label == "Indicator" else ("tag",)))
+
+
+# --------------------------------------------------------------------------- #
+# The sync's side: what a write may put on the node
+# --------------------------------------------------------------------------- #
+
+
+def values_open(data: Mapping[str, Any]) -> bool:
+    """Whether the values of a sync item (or write row) *data* may reach its node (class G): its own record, the first
+    of ``records``, is open at its own level. The item holds the values of that record; a stricter copy of the value
+    adds its record, never its values (``run_misp_to_neo4j._dedupe_parsed_items``). An item without a record is judged
+    by its ``tlp``; one without either is open (a writer outside the sync, whose node the compile does not judge)."""
+    records = list(data.get("records") or ())
+    if records:
+        return link_tlp.is_open(records[0].get("l"))
+    return data.get("tlp") in (None, "") or link_tlp.is_open(data.get("tlp"))
+
+
+def create_tlp(data: Mapping[str, Any]) -> Optional[str]:
+    """The ``tlp`` of a node the sync creates from the item *data*, until the settle's node compile: the strictest level
+    of its records, amber at least when one cites a report, whose level the sync does not know yet. None without a
+    record."""
+    levels: List[Any] = []
+    for record in data.get("records") or ():
+        levels.append(record.get("l"))
+        if any(link_tlp.is_report_ref(ref) for ref in record.get("r") or ()):
+            levels.append(link_tlp.UNKNOWN_TLP_GATES_AS)
+    return link_tlp.strictest_total(levels) if levels else None
+
+
+# --------------------------------------------------------------------------- #
+# The compile
+# --------------------------------------------------------------------------- #
+
+
+def judged(node: str) -> str:
+    """Cypher boolean: whether the compile judges *node*: it has a record entry, or EdgeGuard wrote it and its last
+    record was removed."""
+    edge = f"({node})-[_nv_e:SOURCED_FROM]->(:Source)"
+    return (
+        f"(EXISTS {{ MATCH {edge} WHERE _nv_e.record_tlps IS NOT NULL }} OR ({node}.{SOURCED_REMOVED_AT} IS NOT NULL "
+        f"AND (coalesce({node}.edgeguard_managed, false) = true OR coalesce({node}.edgeguard_enriched, false) = true) "
+        f"AND NOT EXISTS {{ MATCH {edge} WHERE _nv_e.link_facts IS NULL OR _nv_e.record_tlps IS NOT NULL }}))"
+    )
+
+
+def _union(key: str) -> str:
+    return f"reduce(_nv_u = [], _nv_x IN _nv_o | _nv_u + coalesce(_nv_x.{key}, []))"
+
+
+def served_dates(node: str) -> str:
+    """Cypher list of maps ``{f, l}``: the first and last seen date of each open record of the indicator *node*, for a
+    reader without the levels map (build spec S5-11). A record is open at its own level when it is not closed and each
+    report it cites has an open report node (or its feed has no report node at all). An item edge without entries
+    counts as one record at the edge's level, with the dates of ``indicator_seen_dates``. Binds ``ENTRY_PARAMS``."""
+    levels = "[" + ", ".join(f'"{level}"' for level in sorted(PUBLIC_TLP)) + "]"
+    is_open = "toLower(trim(toString({x}.tlp))) IN " + levels
+    label = link_tlp.REPORT_LABELS[link_tlp.OTX_FEED]  # the one report feed that names indicators
+    held_back = (
+        f'_sd_f STARTS WITH "{link_tlp.OTX_REF_PREFIX}" '
+        f"AND NOT EXISTS {{ MATCH (_sd_p:{label}) WHERE _sd_p.record_ref = _sd_f AND {is_open.format(x='_sd_p')} }} "
+        f"AND EXISTS {{ MATCH (_sd_n:{label}) }}"
+    )
+    entries = cypher_entries_of_form(f"_sd_e.{RECORD_TLPS}", "_sd_q", RECORD_TLPS)
+    dated = (
+        f"[_sd_m IN [_sd_t IN {entries} | apoc.convert.fromJsonMap(_sd_t)] WHERE _sd_m.l IN {levels} "
+        f"AND NOT {cypher_entry_closed('_sd_m')} AND none(_sd_f IN _sd_m.r WHERE {held_back}) "
+        "| {f: datetime(_sd_m.fs), l: datetime(_sd_m.ls)}]"
+    )
+    bare = (
+        f"CASE WHEN _sd_e.link_facts IS NULL AND {is_open.format(x='_sd_e')} "
+        f"THEN [{{f: {edge_first('_sd_e')}, l: {edge_last('_sd_e')}}}] ELSE [] END"
+    )
+    return (
+        f"reduce(_sd_a = [], _sd_e IN [({node})-[_sd_s:SOURCED_FROM]->(:Source) | _sd_s] | _sd_a + "
+        f"CASE WHEN _sd_e.{RECORD_TLPS} IS NOT NULL THEN {dated} ELSE {bare} END)"
+    )
+
+
+def _partner_own(label: str, node: str, held: str) -> str:
+    """Cypher map: the class D values the creator of *node* gave it, *held* being its parsed ``PARTNER_VALUES``."""
+    own = [
+        f"{prop}: CASE WHEN {held}.put IS NULL OR NOT coalesce({node}.{prop} = {held}.put.{prop}, "
+        f"{node}.{prop} IS NULL AND {held}.put.{prop} IS NULL) THEN {node}.{prop} ELSE {held}.own.{prop} END"
+        for prop in derived_properties(label)
+    ]
+    return "{" + ", ".join(own) + "}"
+
+
+def _with_partner_own(label: str) -> str:
+    """Cypher map: the compiled values ``_nv.d`` beside the creator's own (``_nv_own``): its lists first, the stricter
+    ``tlp``, its ``tag``."""
+    out = []
+    for prop in derived_properties(label):
+        own, put = f"_nv_own.{prop}", f"_nv.d.{prop}"
+        if prop == "tlp":
+            stricter = f"{level_ord(own, '_nv_a')} >= {level_ord(put, '_nv_b')}"
+            both = f"CASE WHEN {stricter} THEN {own} ELSE {put} END"
+        elif prop == "tag":
+            both = own
+        else:
+            both = f"{native_as_list(own)} + [_nv_x IN coalesce({put}, []) WHERE NOT _nv_x IN {native_as_list(own)}]"
+        out.append(f"{prop}: CASE WHEN {own} IS NULL THEN {put} ELSE {both} END")
+    return "{" + ", ".join(out) + "}"
+
+
+def _view(label: str, node: str = "n") -> str:
+    """Cypher ``WITH`` clauses on *node*: ``_nv``, the map ``{d, r, c, m, e, p, own}``: ``d`` its class D values, ``r``
+    whether no record is open, ``c`` whether none is open at its own level, ``m`` whether none of ATT&CK's is, ``e``
+    whether it has no record, ``p`` whether EdgeGuard did not create it. The values such a node had, ``own``, stay
+    beside the compiled ones, and alone when no
+    record is left. Reads ``$link_levels``, ``$link_unforced`` and ``$link_bare_feeds``."""
+    from link_kinds import _map_ord, _records  # local: link_kinds imports the compiler, whose settle runs this module
+
+    own = level_ord("_nv_x.l", "_nv_a")
+    refs = f"[_nv_f IN _nv_x.r | {_map_ord('_nv_f', '_nv_w', '_nv_m', unforced=True)}]"
+    level = f"apoc.coll.max([_nv_w] + {refs} + CASE WHEN _nv_x.x THEN [{_AMBER}] ELSE [] END)"
+    zones = f"apoc.coll.toSet({_union('z')})"
+    sectors = '[_nv_z IN _nv_zs WHERE _nv_z <> "global"]'
+    names = "[" + ", ".join(f'"{name}"' for name in link_tlp.TLP_LEVELS) + "]"
+    stored = level_ord(f"{node}.tlp", "_nv_t")
+    values = {
+        "source": "_nv_feeds",
+        "misp_event_ids": capped_event_ids(_union("es")),
+        "misp_attribute_ids": "apoc.coll.sort(apoc.coll.toSet("
+        '[_nv_x IN _nv_o WHERE _nv_x.a IS NOT NULL AND NOT _nv_x.a CONTAINS "/" | _nv_x.a]))',
+        "zone": f"[_nv_zs IN [{zones}] | apoc.coll.sort(CASE WHEN size({sectors}) > 0 THEN {sectors} ELSE _nv_zs END)][0]",
+        "tags": "_nv_feeds",
+        "tlp": f"{names}[CASE WHEN size(_nv_o) > 0 THEN apoc.coll.min([_nv_x IN _nv_o | _nv_x.o]) "
+        f"WHEN size(_nv_r) > 0 THEN apoc.coll.max([_nv_x IN _nv_r | _nv_x.o]) "
+        # No record is left: at least amber, and as strict as it was.
+        f"ELSE apoc.coll.max([{stored}, {_AMBER}]) END]",
+    }
+    if label == "Indicator":
+        for prop, key in _INDICATOR_LISTS.items():
+            values[prop] = link_tlp._capped_sorted_or_null(_union(key), "_nv_c")
+        reports = link_tlp.otx_node_open_reports(node, types="REPORTS_INDICATOR")
+        stated = link_tlp.otx_node_reported_techniques(link_tlp.otx_node_report_techniques(reports))
+        values["attack_ids"] = f'CASE WHEN "{_OTX}" IN $link_bare_feeds THEN {node}.attack_ids ELSE {stated} END'
+    else:
+        # The feed the node was first taken from, while that feed has an open record of it.
+        values["tag"] = f"CASE WHEN {node}.tag IN _nv_feeds THEN {node}.tag ELSE _nv_feeds[0] END"
+    derived = ", ".join(f"{prop}: {value}" for prop, value in values.items())
+    return (
+        f"WITH {node}, [_nv_x IN {_records(node, '_nv_', view=True)} | [_nv_w IN [{own}] | "
+        f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, w: _nv_w, o: {level}}}][0]] AS _nv_r "
+        f"WITH {node}, _nv_r, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}] AS _nv_o "
+        f"WITH {node}, _nv_r, _nv_o, apoc.coll.sort(apoc.coll.toSet([_nv_x IN _nv_o | _nv_x.f])) AS _nv_feeds "
+        f"WITH {node}, {{d: {{{derived}}}, r: size(_nv_o) = 0, e: size(_nv_r) = 0, "
+        f"p: coalesce({node}.edgeguard_managed, false) <> true, "
+        f"c: none(_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN}), "
+        f'm: none(_nv_x IN _nv_r WHERE _nv_x.f = "{_ATTACK}" AND _nv_x.w <= {_OPEN})}} AS _nv '
+        f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_held(node)} END AS _nv_p "
+        f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_partner_own(label, node, '_nv_p')} END AS _nv_own "
+        f"WITH {node}, _nv {{.r, .c, .m, .e, .p, own: _nv_own, d: CASE WHEN NOT _nv.p THEN _nv.d WHEN _nv.e THEN _nv_own "
+        f"ELSE {_with_partner_own(label)} END}} AS _nv "
+    )
+
+
+def _held(node: str) -> str:
+    return f'apoc.convert.fromJsonMap(coalesce({node}.{PARTNER_VALUES}, "{{}}"))'
+
+
+def _differs(node: str = "n") -> str:
+    """Cypher list: the class D properties (``$nv_derived``) whose stored value is not the computed one."""
+    return (
+        f"[_nv_k IN $nv_derived WHERE NOT coalesce({node}[_nv_k] = _nv.d[_nv_k], "
+        f"{node}[_nv_k] IS NULL AND _nv.d[_nv_k] IS NULL)]"
+    )
+
+
+def _sector_labels(zones: str) -> str:
+    """Cypher clauses: the sector labels of ``n`` (``sector_labels``) follow *zones*; a node EdgeGuard did not create keeps
+    the labels it has."""
+    out = []
+    for sector in SECTOR_LABELS:
+        named = f'"{sector.lower()}" IN {zones}'
+        stray = f"NOT {named} AND n:{sector} AND coalesce(n.edgeguard_managed, false) = true"
+        out.append(f"FOREACH (_nv_1 IN CASE WHEN {named} AND NOT n:{sector} THEN [1] ELSE [] END | SET n:{sector}) ")
+        out.append(f"FOREACH (_nv_1 IN CASE WHEN {stray} THEN [1] ELSE [] END | REMOVE n:{sector}) ")
+    return "".join(out)
+
+
+def outer_statement(label: str) -> str:
+    """Every node of *label* the compile judges."""
+    return f"MATCH (n:{label}) WHERE {judged('n')} RETURN elementId(n) AS id"
+
+
+def compile_statement(label: str) -> str:
+    """The compile of the nodes ``$nv_ids`` of *label*: class D where a value differs, with the sector labels of its
+    zones, and class G removed where no record is open at its own level, a CVE's CVSS nodes with it (its score is read
+    from them); ``ATTACK_LISTS`` where none of ATT&CK's is. A node EdgeGuard did not create keeps its class G values, and
+    is its creator's again when its last record
+    is gone. Returns ``nodes`` (judged), ``written`` and ``restricted``."""
+    cleared = ", ".join(f"n.{prop} = null" for prop in GATED_PROPERTIES[label])
+    lists = ATTACK_LISTS.get(label, ())
+    left = " OR ".join(f"n.{prop} IS NOT NULL" for prop in lists) or "false"
+    drop_lists = (
+        f"FOREACH (_nv_1 IN CASE WHEN _nv_m THEN [1] ELSE [] END | SET {', '.join(f'n.{p} = null' for p in lists)}) "
+    )
+    scores = "(n)-[:HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2]->(_nv_s)"
+    of_ours = "_nv_s.edgeguard_managed = true AND _nv_s.cve_id = n.cve_id"
+    has_scores = f" OR EXISTS {{ MATCH {scores} WHERE {of_ours} }}" if label == "CVE" else ""
+    drop_scores = (
+        "WITH n, _nv, _nv_d, _nv_g, _nv_m "
+        f"CALL (n, _nv_g) {{ MATCH {scores} WHERE _nv_g AND {of_ours} DETACH DELETE _nv_s }} "
+    )
+    return (
+        f"UNWIND $nv_ids AS _nv_id MATCH (n:{label}) WHERE elementId(n) = _nv_id AND {judged('n')} "
+        f"{_view(label)}"
+        f"WITH n, _nv, size({_differs()}) > 0 OR (_nv.p AND NOT _nv.e AND n.{PARTNER_VALUES} IS NULL) AS _nv_d, "
+        f"_nv.c AND NOT _nv.p AND (any(_nv_g IN $nv_gated WHERE n[_nv_g] IS NOT NULL){has_scores}) AS _nv_g, "
+        f"_nv.m AND NOT _nv.p AND ({left}) AS _nv_m "
+        "FOREACH (_nv_1 IN CASE WHEN _nv_d THEN [1] ELSE [] END | SET n += _nv.d) "
+        "FOREACH (_nv_1 IN CASE WHEN _nv_d AND _nv.p THEN [1] ELSE [] END | "
+        f"SET n.{PARTNER_VALUES} = apoc.convert.toJson({{own: _nv.own, put: _nv.d}})) "
+        "FOREACH (_nv_1 IN CASE WHEN _nv.p AND _nv.e THEN [1] ELSE [] END | "
+        f"SET n.{PARTNER_VALUES} = null, n.edgeguard_enriched = null, n.{SOURCED_REMOVED_AT} = null) "
+        f"FOREACH (_nv_1 IN CASE WHEN _nv_g THEN [1] ELSE [] END | SET {cleared}) "
+        f"{drop_lists if lists else ''}"
+        "FOREACH (_nv_1 IN CASE WHEN _nv_d OR _nv_g OR _nv_m THEN [1] ELSE [] END | SET n.last_updated = datetime()) "
+        f"{_sector_labels('_nv.d.zone')}"
+        f"{drop_scores if label == 'CVE' else ''}"
+        "RETURN count(n) AS nodes, sum(CASE WHEN _nv_d OR _nv_g OR _nv_m THEN 1 ELSE 0 END) AS written, "
+        "sum(CASE WHEN _nv.r THEN 1 ELSE 0 END) AS restricted"
+    )
+
+
+def close_statement(label: str) -> str:
+    """The closed form of the nodes ``$nv_ids`` of *label* whose batch failed twice: no derived value, amber at least.
+    A node EdgeGuard did not create keeps its values and is only raised to amber, which the next compile takes back."""
+    names = "[" + ", ".join(f'"{name}"' for name in link_tlp.TLP_LEVELS) + "]"
+    empty = {prop: "[]" for prop in _LISTS}
+    empty.update({prop: "null" for prop in derived_properties(label) if prop not in (*_LISTS, "tlp")})
+    values = ", ".join(f"n.{prop} = {value}" for prop, value in empty.items())
+    put = ", ".join(f"{prop}: {'_nv_c' if prop == 'tlp' else f'n.{prop}'}" for prop in derived_properties(label))
+    return (
+        f"UNWIND $nv_ids AS _nv_id MATCH (n:{label}) WHERE elementId(n) = _nv_id AND {judged('n')} "
+        f"WITH n, {names}[apoc.coll.max([{level_ord('n.tlp', '_nv_t')}, {_AMBER}])] AS _nv_c, "
+        f"coalesce(n.edgeguard_managed, false) <> true AS _nv_f, {_held('n')} AS _nv_p "
+        f"WITH n, _nv_c, _nv_f, CASE WHEN _nv_f THEN apoc.convert.toJson({{own: {_partner_own(label, 'n', '_nv_p')}, "
+        f"put: {{{put}}}}}) END AS _nv_j "
+        f"FOREACH (_nv_1 IN CASE WHEN _nv_f THEN [] ELSE [1] END | SET {values}) "
+        f"SET n.tlp = _nv_c, n.{PARTNER_VALUES} = _nv_j, "
+        f"n.last_updated = datetime() {_sector_labels('[]')}RETURN count(n) AS closed"
+    )
+
+
+def check_statement(label: str) -> str:
+    """Acceptance check 18g's read of *label*: every judged node's class D values against the compile's. Returns
+    ``nodes``, ``restricted``, ``defects``, ``restricted_open`` (a restricted-only node whose stored ``tlp`` is open),
+    ``fields`` (the properties that differ, each once per node) and up to 5 ``examples`` (uuids)."""
+    return (
+        f"MATCH (n:{label}) WHERE {judged('n')} {_view(label)}"
+        f"WITH n, _nv, {_differs()} AS _nv_d "
+        "RETURN count(n) AS nodes, sum(CASE WHEN _nv.r THEN 1 ELSE 0 END) AS restricted, "
+        "sum(CASE WHEN size(_nv_d) > 0 THEN 1 ELSE 0 END) AS defects, "
+        f"sum(CASE WHEN _nv.r AND {level_ord('n.tlp', '_nv_t')} <= {_OPEN} THEN 1 ELSE 0 END) AS restricted_open, "
+        "apoc.coll.frequenciesAsMap(apoc.coll.flatten(collect(_nv_d))) AS fields, "
+        "[_nv_u IN collect(CASE WHEN size(_nv_d) > 0 THEN n.uuid END) | _nv_u][0..5] AS examples"
+    )
+
+
+def open_links_statement(label: str) -> str:
+    """Check 18g's count, not a defect: the open links with a restricted-only node of *label* at one end, which every
+    reader leaves out (build spec NV-5). A report's own link and an item edge are no such link."""
+    skipped = ", ".join(f'"{t}"' for t in ("SOURCED_FROM", *report_links.REPORT_LINK_TYPES))
+    levels = ", ".join(f'"{level}"' for level in sorted(PUBLIC_TLP))
+    return (
+        f"MATCH (n:{label})-[r]-() WHERE {judged('n')} AND NOT toLower(toString(n.tlp)) IN [{levels}] "
+        f'AND NOT type(r) IN [{skipped}] AND coalesce(toLower(toString(r.tlp)), "white") IN [{levels}] '
+        "RETURN count(DISTINCT r) AS links"
+    )
+
+
+def view_params(label: str, levels: link_tlp.LinkLevels) -> Dict[str, Any]:
+    """The parameters of ``compile_statement`` and ``check_statement``, without ``nv_ids``."""
+    return {
+        "link_levels": levels.as_param(),
+        "link_unforced": levels.unforced_param(),
+        "link_bare_feeds": list(levels.feeds_without_nodes),
+        "nv_derived": list(derived_properties(label)),
+        "nv_gated": list(GATED_PROPERTIES[label]),
+        **ENTRY_PARAMS,
+    }
+
+
+@dataclass
+class NodeViewResult:
+    """One pass of the node compile: per label its ``nodes`` (judged), ``written``, ``restricted`` (restricted-only) and
+    ``closed`` counts. ``ok`` is false when a batch or a read failed; its nodes then hold the closed form, or, when that
+    write failed too, what they held."""
+
+    counts: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    ok: bool = True
+    seconds: float = 0.0
+
+    def total(self, key: str) -> int:
+        return sum(row[key] for row in self.counts.values())
+
+
+def _rows(client: Any, statement: str, params: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    return list(client.run_strict(statement, dict(params)))
+
+
+def _count(row: Mapping[str, Any], key: str) -> int:
+    value = row.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"no count {key}")
+    return value
+
+
+def _batch(
+    client: Any, label: str, ids: Sequence[str], params: Optional[Mapping[str, Any]], row: Dict[str, int]
+) -> bool:
+    """One batch, retried once; the closed form when it fails twice, or at once without *params* (no levels map)."""
+    if params is not None:
+        for attempt in (1, 2):
+            try:
+                (counts,) = _rows(client, compile_statement(label), {**params, "nv_ids": list(ids)})
+                got = {key: _count(counts, key) for key in ("nodes", "written", "restricted")}
+                for key, value in got.items():
+                    row[key] += value
+                return True
+            except Exception as e:  # noqa: BLE001 - named by its type
+                if attempt == 1:
+                    logger.warning(
+                        "[NODE-VIEW-RETRY] %s: %s %d nodes; retrying the batch once", label, type(e).__name__, len(ids)
+                    )
+                else:
+                    logger.error("[NODE-VIEW-FAILED] %s stage=batch %s %d nodes", label, type(e).__name__, len(ids))
+    try:
+        (closed,) = _rows(client, close_statement(label), {"nv_ids": list(ids)})
+        row["closed"] += _count(closed, "closed")
+    except Exception as e:  # noqa: BLE001 - named by its type
+        logger.error("[NODE-VIEW-FAILED] %s stage=close %s %d nodes", label, type(e).__name__, len(ids))
+    return False
+
+
+def compile_nodes(
+    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Optional[Mapping[str, Iterable[str]]] = None
+) -> NodeViewResult:
+    """One pass of the node compile. *client*: a ``Neo4jClient`` (``run_strict``). *levels*: the levels map of the pass;
+    without one the nodes of *ids* take the closed form. *ids*: the element ids to compile per label; None for every node
+    the compile judges (the build). Never raises for a failure of the graph: the result says it (``ok``)."""
+    out = NodeViewResult()
+    t0 = time.monotonic()
+    if levels is None:
+        logger.error("[NODE-VIEW-FAILED] stage=levels no levels map")
+        out.ok = False
+    for label in NODE_LABELS:
+        row = out.counts[label] = dict.fromkeys(("nodes", "written", "restricted", "closed"), 0)
+        params = view_params(label, levels) if levels is not None else None
+        if ids is not None:
+            batch_ids = sorted({str(x) for x in ids.get(label, ()) if x})
+        elif params is None:
+            continue
+        else:
+            try:
+                batch_ids = [str(r["id"]) for r in _rows(client, outer_statement(label), {}) if r.get("id")]
+            except Exception as e:  # noqa: BLE001 - named by its type
+                logger.error("[NODE-VIEW-FAILED] %s stage=read %s", label, type(e).__name__)
+                out.ok = False
+                continue
+        for start in range(0, len(batch_ids), NODE_VIEW_BATCH_SIZE):
+            out.ok &= _batch(client, label, batch_ids[start : start + NODE_VIEW_BATCH_SIZE], params, row)
+        if batch_ids:
+            logger.info(
+                "[NODE-VIEW] %s: %d nodes; %d written; %d restricted-only%s",
+                label,
+                row["nodes"],
+                row["written"],
+                row["restricted"],
+                f"; {row['closed']} closed" if row["closed"] else "",
+            )
+    out.seconds = time.monotonic() - t0
+    return out

@@ -71,6 +71,7 @@ from neo4j.time import Time as Neo4jTime  # noqa: E402
 
 import graphql_api  # noqa: E402
 import ioc_normalize  # noqa: E402
+import link_tlp  # noqa: E402
 import query_api  # noqa: E402
 import report_links  # noqa: E402
 import stix_exporter  # noqa: E402
@@ -464,7 +465,11 @@ class TestGraphExplorer:
         data = _rest(monkeypatch, session).get("/graph/explore?view=actors").json()
         # 2026-11-29: open links only (``campaign_evidence.open_tlp``), the technique's and the tactic's.
         assert f"AND {open_tlp('_l')}" in session.calls[0][0]
-        assert f"OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic) WHERE {open_tlp('_tl')}" in session.calls[0][0]
+        # 2026-12-24 (S5): and between nodes EdgeGuard serves only (``link_tlp.node_served``).
+        query = " ".join(session.calls[0][0].split())
+        tactic = f"WHERE {open_tlp('_tl')} AND {link_tlp.node_served('tac')}"
+        assert f"OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic) {tactic}" in query
+        assert f"{link_tlp.node_served('a')} AND {link_tlp.node_served('t')}" in query
         _assert_cytoscape_shape(data)
         edges = sorted((e["data"]["source"], e["data"]["target"], e["data"]["type"]) for e in data["edges"])
         assert edges == [

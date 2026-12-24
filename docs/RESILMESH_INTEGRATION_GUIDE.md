@@ -263,7 +263,8 @@ creation; calling such a name raises `AttributeError`.
 │    - CVEs the indicator EXPLOITS (CVE / Vulnerability nodes)    │
 │    - CVEs named in the same OTX report (INDICATES to CVE)       │
 │    - Network context (hosts, subnets): planned, not read        │
-│    Open links only: no tlp, or white, clear or green            │
+│    Open nodes and links only: white, clear or green (or a link  │
+│    without tlp)                                                 │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -321,8 +322,8 @@ response = processor.process_alert(alert_data)
 # Records: the Alert node, the alert's Indicator node, (Alert)-[:INVOLVES]->(Indicator)
 # Reads: malware (INDICATES), actors (ATTRIBUTED_TO), techniques (EMPLOYS_TECHNIQUE),
 #        CVEs (EXPLOITS to CVE / Vulnerability, INDICATES to CVE: named in the same OTX report),
-#        the indicator's zones and source dates; each link only when it is open (no tlp, or white,
-#        clear or green): a restricted curated claim adds nothing and no count
+#        the indicator's zones and source dates; each node and link only when it is open (white, clear
+#        or green, or a link without tlp): a restricted record adds nothing and no count
 # Returns: an EnrichedAlert; response.to_dict() is the JSON (TECHNICAL_SPEC.md § Output)
 # Without recording the alert: processor.enrich_alert_read_only(alert_data)
 #   (demo/alert_enrichment_demo.py, DEMO.md)
@@ -714,10 +715,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — An alert's answer holds open nodes only (it judged the links alone), and an alert adds its zones only to an indicator no source record names.
 - 2026-12-23 — `REFERS_TO`: written by the link compiler; a link the scanner wrote stays as it is.
 - 2026-12-19 — The summary names the report record and `Alert` nodes and counts 29 relationship types (the 8 report links included).
 - 2026-11-29 — The alert enrichment reads open links only: a link at amber, amber+strict or red adds no malware, actor, technique or CVE.

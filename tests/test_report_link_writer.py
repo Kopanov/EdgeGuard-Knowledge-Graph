@@ -312,9 +312,12 @@ def test_the_update_join_creates_only_and_stamps_the_report():
 
 
 def test_the_token_delete_spares_partner_edges_and_this_writes_links():
+    """2026-12-24: the delete of an indicator's link stamps the indicator, so that the settle reads it again."""
     for rel_type in rl.REPORT_LINK_TYPES:
         query = rl.report_link_delete_query(rel_type)
-        assert f"-[e:{rel_type}]->()" in query
+        assert f"-[e:{rel_type}]->(_end)" in query
+        stamped = "SET _end.report_link_removed_at = datetime()" in query
+        assert stamped is (rel_type == "REPORTS_INDICATOR")
         assert "WHERE e.edgeguard_managed = true AND coalesce(e.links_write_id, '') <> $write_id" in query
         assert "DELETE e" in query and "DETACH" not in query
 

@@ -37,6 +37,7 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+import link_tlp
 import report_links
 import report_nodes
 import report_records
@@ -149,18 +150,16 @@ _FILTER_CYPHER: Dict[str, str] = {
     "OR any(_c IN coalesce(r.deployment_countries, []) WHERE toLower(_c) = 'worldwide'))",
     "vendor": "any(_v IN coalesce(r.vendors, []) WHERE toLower(trim(_v)) = $vendor)",
     "cve": "EXISTS { MATCH (r)-[:REPORTS_CVE|ADVISES_ON_CVE]->(t:CVE {cve_id: $cve}) "
-    "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
+    "WHERE " + link_tlp.node_served("t") + " }",
     "actor": "EXISTS { MATCH (r)-[:REPORTS_ACTOR]->(t:ThreatActor) "
-    "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) "
+    "WHERE " + link_tlp.node_served("t") + " "
     "AND (t.name = $actor OR any(_a IN coalesce(t.aliases, []) WHERE toLower(trim(_a)) = $actor)) }",
     "malware": "EXISTS { MATCH (r)-[:REPORTS_MALWARE]->(t:Malware {name: $malware}) "
-    "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
+    "WHERE " + link_tlp.node_served("t") + " }",
     "since": "r.published >= $since",
     "until": "r.published < $until",
-    "linked": "EXISTS { MATCH (r)-[:" + _ALL_LINK_TYPES + "]->(t) "
-    "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
-    "unlinked": "NOT EXISTS { MATCH (r)-[:" + _ALL_LINK_TYPES + "]->(t) "
-    "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
+    "linked": "EXISTS { MATCH (r)-[:" + _ALL_LINK_TYPES + "]->(t) WHERE " + link_tlp.node_served("t") + " }",
+    "unlinked": "NOT EXISTS { MATCH (r)-[:" + _ALL_LINK_TYPES + "]->(t) WHERE " + link_tlp.node_served("t") + " }",
     # Filters over links or stated values match an open report only (B61): a listing never tells what a restricted
     # report links to or states.
     "open": "r.tlp IN $open",
@@ -328,7 +327,7 @@ def page_params(
 # --------------------------------------------------------------------------- statements
 
 # A target of a report link: created or enriched by EdgeGuard (a partner's node is never shown).
-_TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
+_TARGET_SCOPE = link_tlp.node_served("t")
 _ORDER_NEWEST = "(r.published IS NULL), r.published DESC, r.record_ref"
 # One row per target of a link pattern (variables ``t``, ``e``), carrying EdgeGuard's own edge to it as ``e``: the link
 # writer stamps ``edgeguard_managed`` on every edge it writes and leaves a pair a partner's edge joins to the partner,
@@ -487,7 +486,7 @@ def report_lookup(identifier: Any, *, label: Optional[str] = None) -> ReportQuer
 CVE_ADVISORIES_STATEMENT = (
     "MATCH (r:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->(t:CVE {cve_id: $cve})\n"
     "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true) AND r.tlp IN $open\n"
-    "  AND (t.edgeguard_managed = true OR t.edgeguard_enriched = true)\n"
+    "  AND " + link_tlp.node_served("t") + "\n"
     f"WITH r, head(collect(CASE WHEN {EDGE_OWNED} THEN e END)) AS e\n"
     f"ORDER BY {_ORDER_NEWEST}\n"
     "WITH collect({report: r, labels: labels(r), pair: e {"

@@ -45,7 +45,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from attack_software_names import cypher_family_name_variants
-from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
+from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form, cypher_fed_by, cypher_feeds
 from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
 from relationship_provenance import as_list
 
@@ -92,9 +92,9 @@ def partner_link(rel_var: str) -> str:
 
 
 # The link compiler's kinds from ATT&CK's records (2026-12-23: IN_TACTIC, SUBTECHNIQUE_OF and the technique links of
-# actors, malware and tools) state a link for a node with a ``mitre_attck`` item edge only. A node that lost its ATT&CK record keeps its lists
-# (the sync only adds to them) and has no link, by rule: its claims are not judged, and ``without_attack_record`` counts
-# them.
+# actors, malware and tools) state a link for a node with a ``mitre_attck`` item edge only. A node without one that still
+# has ATT&CK's lists (a node of a partner, which keeps its own values; ``node_view`` takes them off the others) has no
+# link, by rule: its claims are not judged, and ``without_attack_record`` counts them.
 _FROM_ATTACK = "EXISTS { (%s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) }"
 
 # IN_TACTIC: every kill-chain phase of a technique ATT&CK delivered whose Tactic exists in the technique's ATT&CK domain
@@ -162,7 +162,7 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     columns = ", with_partner_link, without_attack_record" if compiled else ""
     not_judged = " - without_attack_record" if compiled else ""
     mitre_nodes = (
-        f", COUNT {{ MATCH (x:{label}) WHERE 'mitre_attck' IN {as_list('x.source')} }} AS mitre_nodes"
+        f", COUNT {{ MATCH (x:{label}) WHERE {cypher_fed_by('x', "'mitre_attck'")} }} AS mitre_nodes"
         if match_type
         else ""
     )
@@ -185,8 +185,9 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
 
 def _indicator_technique_claims_query() -> str:
     """Cypher: the claims ``attack_ids`` of the indicators, as ``_technique_claims_query`` counts them (2026-12-23). The
-    links come from the OTX reports, exact per report, and the list only grows: it keeps an id a report no longer
-    states, and one of a report whose links still wait for a technique that came later. So a claim without a link is
+    links come from the OTX reports, exact per report, and so does the list (2026-12-24, ``node_view``: the ids the
+    indicator's open reports state), which is compiled in the same step; it keeps an id of a report whose links still
+    wait for a technique that came later, and any id while the feed has no report node. So a claim without a link is
     judged by the reports the indicator's own OTX record cites: ``edge_missing`` when one of them links the technique,
     ``not_stated_by_a_report`` (not judged) when none does. A partner's link counts as linked (``partner_link``)."""
     label, claims, rel_type = "Indicator", "attack_ids", "USES_TECHNIQUE"
@@ -290,11 +291,11 @@ SECTOR_LINKS_COMPLETE_QUERY = (
 # on it (``pulse_malware_families``) whose Malware node exists has its INDICATES. A family is looked up as the link
 # compiler looks it up: by its name as given and without an ATT&CK software id suffix ("Cobalt Strike - S0154"), each
 # through the names the twin merge folded into a node. The compiler takes the malware from the reports themselves, and
-# from a record's own family list only for a ref of that record that has no report node. The node's list only grows, and a
-# report waits for its next relink for a malware that came later, so a claim without a link is a defect
-# (``edge_missing``) when a report the indicator's OTX records cite links the malware, or when one of those records lists
-# the family and cites no report or one without a node. Any other is counted in ``not_stated_by_a_report`` (not judged).
-# Takes ``pulse_params``.
+# from a record's own family list only for a ref of that record that has no report node. A record keeps its list until its
+# attribute is written again, and a report waits for its next relink for a malware that came later, so a claim without a
+# link is a defect (``edge_missing``) when a report the indicator's OTX records cite links the malware, or when one of
+# those records lists the family and cites no report or one without a node. Any other is counted in
+# ``not_stated_by_a_report`` (not judged). Takes ``pulse_params``.
 PULSE_INDICATES_COMPLETE_QUERY = (
     "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 "
     f"UNWIND {as_list('i.pulse_malware_families')} AS fam WITH i, toLower(trim(fam)) AS f "
@@ -357,7 +358,8 @@ FAMILY_INDICATES_COMPLETE_QUERY = (
 # The ATT&CK Tool nodes (``family_resolution.tool_named_malware`` keeps those from MITRE) and the number of
 # indicators that INDICATE each named Malware node (``$names``).
 TOOL_NAMES_READ = (
-    "MATCH (t:Tool) WHERE t.name IS NOT NULL RETURN t.name AS name, t.mitre_id AS mitre_id, t.source AS source"
+    "MATCH (t:Tool) WHERE t.name IS NOT NULL "
+    f"RETURN t.name AS name, t.mitre_id AS mitre_id, {cypher_feeds('t')} AS source"
 )
 MALWARE_INDICATES_COUNTS_QUERY = (
     "UNWIND $names AS name MATCH (m:Malware {name: name}) "
@@ -368,7 +370,7 @@ MALWARE_INDICATES_COUNTS_QUERY = (
 # ``source`` are lists (a scalar reads as a one-entry list); CVEs only another feed delivered (CISA KEV, CISA
 # ICS, OTX) are left out, and so are REJECTED records, which carry no score.
 CVE_CVSS_COVERAGE_QUERY = (
-    f"MATCH (c:CVE) WHERE c.edgeguard_managed = true AND 'nvd' IN {as_list('c.source')} "
+    f"MATCH (c:CVE) WHERE c.edgeguard_managed = true AND {cypher_fed_by('c', "'nvd'")} "
     f"AND NOT 'rejected' IN [x IN {as_list('c.status')} | toLower(toString(x))] "
     "RETURN count(c) AS nvd_cves_not_rejected, "
     "sum(CASE WHEN EXISTS { (c)-[:" + "|".join(CVSS_REL_TYPES) + "]->() } THEN 1 ELSE 0 END) AS nvd_cves_with_cvss"

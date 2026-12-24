@@ -333,9 +333,9 @@ class TestMispRoundTrip:
         assert rows[0][0]["pulse_malware_actor_pairs"] == ["Kazuar::Turla::p-one"]
         cypher = "\n".join(call.args[0] for call in session.run.call_args_list if call.args)
         assert (
-            "n.several_actor_pulses = apoc.coll.toSet(coalesce(n.several_actor_pulses, []) "
-            "+ coalesce(item.several_actor_pulses, []))"
-        ) in cypher, "accumulated across pulses and runs, never overwritten"
+            "n.several_actor_pulses = CASE WHEN item.create_tlp IS NOT NULL THEN n.several_actor_pulses ELSE "
+            "apoc.coll.toSet(coalesce(n.several_actor_pulses, []) + coalesce(item.several_actor_pulses, [])) END"
+        ) in cypher, "a row without records adds to the list, never overwrites it"
 
     def test_a_mark_by_name_serves_the_sync_run_and_is_never_stored(self):
         # 2026-10: ``sapn`` (judged by name, without the reference) travels like ``sap`` and keeps the

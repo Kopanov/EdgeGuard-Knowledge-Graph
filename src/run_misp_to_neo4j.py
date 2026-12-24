@@ -43,6 +43,7 @@ import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``r
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
 import neo4j_client as neo4j_client_module
+import node_view  # 2026-12-24 (S5): which values of an item may reach its node
 import record_retraction  # 2026-12-24 (S4): the record entries MISP no longer holds
 import report_links
 import report_nodes
@@ -1342,7 +1343,7 @@ def _item_record(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     restrictive ``tlp:`` tag of the attribute and its event, never below the item's level, ``link_tlp.F_TLP_KEY``;
     unknown read as amber), not folded with the copies of the value; ``r`` the item's refs; ``z``, ``sz`` and ``sr`` its
     zones, stated zones and stated refs; ``mf`` its malware family; ``pf``, ``pp`` and ``sa`` its pulse families, pulse
-    pairs and several-actor marks (the node lists are still written as before); ``fs`` and ``ls`` its first and last
+    pairs and several-actor marks (the node compile, ``node_view``, writes the node's lists from the entries); ``fs`` and ``ls`` its first and last
     seen dates, composed by ``link_records.record_dates``. ``link_records.record_entry`` sorts the lists and leaves
     out every empty optional key."""
     a = item.get("misp_attribute_id")
@@ -1396,11 +1397,14 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
     """
     Deduplicate parsed items within a single MISP event (keys match former global dedupe).
 
-    One row per logical entity per event reaches the merges.
+    One row per logical entity per event reaches the merges. Of the copies one source holds, the first open one is the
+    row (2026-12-24, S5): its values are the node's, and a closed copy gives its record only, never a value
+    (``node_view.values_open``).
     """
     seen = set()
     unique_items: List[Dict] = []
     _kept_by_key: Dict[str, Dict] = {}  # 2026-10: first item per key, to collect extra report ids
+    _place_by_key: Dict[str, int] = {}  # its place in ``unique_items``
     # PR #33 round 13: track drop reasons separately so the Prometheus counter
     # has labelled buckets ("missing_cve_id" vs "missing_key") for alerting.
     _dropped_by_reason: Dict[str, int] = {}
@@ -1432,6 +1436,7 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
 
         if key not in seen:
             seen.add(key)
+            _place_by_key[key] = len(unique_items)
             unique_items.append(item)
             _kept_by_key[key] = item
         else:
@@ -1439,6 +1444,14 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
             # every report id (``pulse_id`` + ``report_ids``), so its record cites all of them.
             kept = _kept_by_key.get(key)
             if kept is not None:
+                same_source = canonical_source_id(item.get("tag")) == canonical_source_id(kept.get("tag"))
+                if same_source and node_view.values_open(item) and not node_view.values_open(kept):
+                    # The open copy takes the closed one's place, with what the closed one collected so far.
+                    unique_items[_place_by_key[key]] = _kept_by_key[key] = item
+                    if kept.get(CURATED_COPIES_KEY):
+                        item.setdefault(CURATED_COPIES_KEY, []).extend(kept.pop(CURATED_COPIES_KEY))
+                    kept, item = item, kept
+                values_of_both = node_view.values_open(item) or not node_view.values_open(kept)
                 # the duplicate's own pulse id plus any report ids it already carried
                 for rid in [item.get("pulse_id")] + list(item.get("report_ids") or []):
                     if rid and rid != kept.get("pulse_id"):
@@ -1453,7 +1466,6 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                 # ... and, from a copy of the same source, its record (2026-12-19, S1b, build spec S1-2.3): every
                 # attribute of the value keeps its own entry, its own level and event, on the source's edge. A copy of
                 # another source writes no edge of its own here, so its record is not kept (as its node write).
-                same_source = canonical_source_id(item.get("tag")) == canonical_source_id(kept.get("tag"))
                 # Open owner point (0.2.1/0.2.2): until it is decided, the dropped copy's record keys are counted
                 # (``records_other_source_copy_dropped``), carried on the kept item's first record, never written.
                 if not same_source and item.get("records") and kept.get("records"):
@@ -1495,7 +1507,9 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                 # 2026-10-16 (indicator aging): the latest report of the same source and the highest
                 # confidence, whichever duplicate came first, so either order writes the same node
                 # (``indicator_aging``). A duplicate of another source is dropped as before.
-                if item.get("indicator_type") and kept.get("indicator_type") and item.get("tag") == kept.get("tag"):
+                # 2026-12-24 (S5): nothing of a closed copy joins an open one's values.
+                same_tag = item.get("tag") == kept.get("tag")
+                if values_of_both and same_tag and item.get("indicator_type") and kept.get("indicator_type"):
                     _merge_duplicate_report(kept, item)
                     # 2026-11-28: and its list-source facts (``feed_facts.fold``): an ``ip-src`` and an
                     # ``ip-dst`` copy of one address, or a second MISP copy of a value in one event.
@@ -2653,7 +2667,13 @@ class MISPToNeo4jSync:
         logger.info("Setting up Neo4j schema...")
         self.neo4j.create_constraints()
         self.neo4j.create_indexes()
-        self.neo4j.ensure_sources()
+        if not self.neo4j.ensure_sources():
+            # 2026-12-24: a record written without its Source node leaves no SOURCED_FROM edge, and from those edges
+            # come the node's public fields and its links.
+            logger.error("[ERR] The Source nodes could not be created: every record's edge needs them")
+            self.neo4j_circuit.record_failure()
+            record_collection_failure("neo4j", "Source nodes")
+            return False
         if not self.neo4j.ensure_sectors():
             logger.error("[ERR] The Sector nodes could not be created: the reports' sector links need them")
             self.neo4j_circuit.record_failure()
@@ -6397,6 +6417,13 @@ class MISPToNeo4jSync:
             stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
             self._compiled_settle_ok = False
             return {}
+        if result.nodes is not None:
+            stats["nodes_restricted_only"] = result.nodes.total("restricted")
+            stats["node_fields_written"] = result.nodes.total("written")
+            stats["node_view_seconds"] = round(result.nodes.seconds, 3)
+            if not result.nodes.ok:
+                self._compiled_settle_ok = False
+                self._link_tlp_failed("node_view", "failed", "nodes")
         out: Dict[str, int] = {}
         # 2026-12-23: the links whose level failed closed (no cited report states them); only compiled kinds have the join.
         stats["link_tlp_unjoined"] = sum(int(r.stats.get("unjoined") or 0) for r in result.results)

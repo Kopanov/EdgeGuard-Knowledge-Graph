@@ -169,7 +169,11 @@ A STIX 2.1 bundle carries no other top-level keys; the bundle parses
 with `stix2.parse(bundle)` under the default strict mode. Timestamps
 carry at most six fractional digits, the precision `stix2` accepts.
 
-**TLP:** every SDO carries `object_marking_refs` with one of
+**TLP:** a bundle holds only objects that open records (white, clear
+or green) give, with the values of those records. An object only
+restricted records give is not exported: a request for it returns the
+empty bundle an unknown identifier returns. Reports and campaigns are
+the exceptions, with their own marking (below). Every SDO carries `object_marking_refs` with one of
 the four STIX 2.1 TLP marking ids, derived from the node's `tlp`
 property (`white`/`clear` → TLP:WHITE, `green`, `amber`, `red`;
 `amber+strict` has no STIX 2.1 built-in and is exported as TLP:RED;
@@ -796,10 +800,11 @@ for the full node/relationship mapping across both sides.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Objects that only restricted records give are not exported; a request for one returns the empty bundle of an unknown identifier.
 - 2026-12-19 — The size of a `cve` bundle with its advisories is stated without the dated measurement (with the live advisories of 2026-11 a single CVE's bundle reached about 700 KB at `depth=2`, 6 KB at `depth=1`, and about a third of the advisory CVEs passed 100 KB).
 - 2026-11-28 — Timestamps: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — Report records, other writers' links: the indicator order and `x_edgeguard_cited_ids` read EdgeGuard's own links only.

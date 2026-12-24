@@ -492,7 +492,11 @@ class TestBatchStatement:
         # 2026-12-19 (S1b): the statement then ends with the record entries' strip and bound check
         end = nc._INDICATOR_RECORD_ENTRIES_END.strip()
         assert query.rstrip().endswith(end)
-        assert query.rstrip()[: -len(end)].rstrip().endswith("SET n.url_status = r.url_status")
+        last = query.rstrip()[: -len(end)].rstrip().rsplit("FOREACH (", 1)[1]
+        assert last.startswith("_open IN CASE WHEN item.open THEN [1] ELSE [] END"), "2026-12-24: of an open record"
+        assert "n.url_status = CASE _tn WHEN 'replace' THEN item.feed_facts.url_status" in last
+        assert "n.url_status_as_of = CASE _tn WHEN 'replace' THEN datetime(item.feed_facts.values_as_of)" in last
+        assert "r.url_status" not in last, "the edge's group may be a closed record's"
         assert "coalesce(item.url_status" not in query and "url_status" not in rows[0], "B43: one value, the edge's"
         for source in ("threatfox", "feodo_tracker", "alienvault_otx"):
             other, _rows, _r = batch([{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": source}], source)
@@ -508,7 +512,7 @@ class TestBatchStatement:
         assert node_set.index("item.file_facts.file_size") < node_set.index(
             ia.node_report_items("n", "item.report", "item.source_id")
         )
-        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n"))
+        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n") + ")")
 
 
 # ------------------------------------------------------------------------------------- T7-7 ThreatFox records

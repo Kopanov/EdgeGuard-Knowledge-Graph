@@ -120,7 +120,7 @@ class TestFix1AliasesAsScalarCorruption:
         idx = src.find("_ARRAY_ACCUMULATE_PROPS = frozenset(")
         assert idx != -1
         # Scan the extra_props loop for the new coerce logic.
-        block = src[idx : idx + 6000]
+        block = src[idx : idx + 9000]
         # Must branch on membership in accumulate-props WITHOUT the
         # old isinstance-list guard dropping strings.
         assert "if prop_name in _ARRAY_ACCUMULATE_PROPS:" in block

@@ -1353,13 +1353,32 @@ TECHNIQUE_ID_PATTERN = "T[0-9]{4}([.][0-9]{3})?"
 _OPEN_LEVELS = _cy_list(sorted(PUBLIC_TLP))
 
 
-def otx_node_open_reports(node_var: str, var: str = "_nl") -> str:
+def node_open(node_var: str) -> str:
+    """Cypher predicate: whether the node *node_var* may be served by its level (2026-12-24, S5, build spec NV-5): its
+    ``tlp``, the open-view level the node compile writes (``node_view``), is white, clear or green. A node without one
+    reads at ``EDGEGUARD_DEFAULT_TLP`` (a partner's node), and an unknown level is not open. A sector is a word of
+    EdgeGuard's vocabulary and has no level."""
+    from config import EDGEGUARD_DEFAULT_TLP  # read when the statement is built
+
+    default = level_of(EDGEGUARD_DEFAULT_TLP)
+    return f'({node_var}:Sector OR coalesce(toLower(trim(toString({node_var}.tlp))), "{default}") IN {_OPEN_LEVELS})'
+
+
+def node_served(node_var: str) -> str:
+    """Cypher predicate: whether the surfaces serve the node *node_var* (S5, build spec S5-10): EdgeGuard created or
+    enriched it, and it is open (``node_open``). The one node gate of the REST, GraphQL, STIX and alert reads, on both
+    ends of every link they serve."""
+    owned = f"({node_var}.edgeguard_managed = true OR {node_var}.edgeguard_enriched = true)"
+    return f"({owned} AND {node_open(node_var)})"
+
+
+def otx_node_open_reports(node_var: str, var: str = "_nl", types: str = _OTX_NODE_REPORT_TYPES) -> str:
     """Cypher list: the open ``alienvault_otx`` ``ThreatReport`` nodes with an EdgeGuard ``REPORTS_MALWARE`` or
-    ``REPORTS_ACTOR`` to the node *node_var*. Open: white, clear or green by the levels map (``$link_levels``; a ref
-    not in it is white). Reads ``$link_levels``."""
+    ``REPORTS_ACTOR`` (*types*; the node compile reads ``REPORTS_INDICATOR``) to the node *node_var*. Open: white,
+    clear or green by the levels map (``$link_levels``; a ref not in it is white). Reads ``$link_levels``."""
     level = _REF_LEVEL.format(x=f"{var}_rp.record_ref")
     return (
-        f"apoc.coll.toSet([({node_var})<-[{var}_l:{_OTX_NODE_REPORT_TYPES}]-({var}_rp:{STATING_REPORT_LABEL}) "
+        f"apoc.coll.toSet([({node_var})<-[{var}_l:{types}]-({var}_rp:{STATING_REPORT_LABEL}) "
         f'WHERE {var}_l.edgeguard_managed = true AND toString({var}_rp.record_ref) STARTS WITH "{OTX_REF_PREFIX}" '
         f"AND {level} IN {_OPEN_LEVELS} | {var}_rp])"
     )

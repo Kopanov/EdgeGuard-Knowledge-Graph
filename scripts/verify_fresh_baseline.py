@@ -229,6 +229,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -273,6 +274,7 @@ from campaign_evidence import (  # noqa: E402
     RECORDED_SHARED_MALWARE_QUERY,
     SHARED_MALWARE_ACTORS_SETTING,
     SHARED_MALWARE_QUERY,
+    open_tlp,
     shared_malware_actors,
     shared_malware_names,
 )
@@ -606,6 +608,12 @@ DEFAULT_SOURCES = ("cisa_kev", "cisa_ics", "mitre_attck", "nvd", "feodo_tracker"
 KEYED_SOURCES = ("alienvault_otx", "virustotal", "threatfox", "urlhaus", "abuseipdb")
 # Off unless EDGEGUARD_ENABLE_MALWAREBAZAAR is set; judged by --require-malwarebazaar.
 FLAG_GUARDED_SOURCES = ("malwarebazaar",)
+
+
+def _fed_by(node: str, feed: str) -> str:
+    """Cypher boolean: whether *feed* has a record of the node, at any level (``link_records.cypher_fed_by``). The node's
+    own ``source`` names only the feeds of its open records."""
+    return link_records.cypher_fed_by(node, f"'{feed}'")
 
 
 def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
@@ -1214,7 +1222,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
 
     # 17w3 (warning): NVD's facts on the CVEs NVD has had time to analyse.
     r = _one(
-        "MATCH (c:CVE) WHERE 'nvd' IN coalesce(c.source, []) AND c.published IS NOT NULL "
+        f"MATCH (c:CVE) WHERE {_fed_by('c', 'nvd')} AND c.published IS NOT NULL "
         "AND datetime(c.published) < datetime() - duration({days: $lag}) RETURN count(c) AS n, "
         "sum(CASE WHEN c.nvd_vuln_status IS NOT NULL THEN 1 ELSE 0 END) AS with_nvd_vuln_status, "
         "sum(CASE WHEN c.cna_vendors IS NOT NULL OR c.cna_products IS NOT NULL THEN 1 ELSE 0 END) AS with_cna_names, "
@@ -1240,7 +1248,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
     # 17w4: KEV's facts on every KEV CVE (fresh graphs; KEV edits are capped per run on a kept MISP), and on no other.
     kev_props = ", ".join(f"c.{p}" for p in _KEV_ONLY_PROPS)
     r = _one(
-        "MATCH (c:CVE) WITH c, 'cisa_kev' IN coalesce(c.source, []) AS kev, "
+        f"MATCH (c:CVE) WITH c, {_fed_by('c', 'cisa_kev')} AS kev, "
         f"size([v IN [{kev_props}] WHERE v IS NOT NULL]) > 0 AS has_kev_fact "
         "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, sum(CASE WHEN kev THEN 0 ELSE 1 END) AS other_cves, "
         "sum(CASE WHEN kev AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
@@ -1293,7 +1301,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
     # count fails.
     r = _one(
         "MATCH (n) WHERE (n.platforms IS NOT NULL OR n.attack_domains IS NOT NULL OR n.attack_url IS NOT NULL) "
-        "AND NOT 'mitre_attck' IN coalesce(n.source, []) "
+        f"AND NOT {_fed_by('n', 'mitre_attck')} "
         "RETURN count(n) AS attack_facts_without_mitre, collect(labels(n)[0])[..10] AS example_labels"
     )
     rep.add(
@@ -1302,7 +1310,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         {**r, "judged_nodes": graph_nodes},
     )
     r = _one(
-        "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND 'mitre_attck' IN coalesce(n.source, []) "
+        f"MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND {_fed_by('n', 'mitre_attck')} "
         "AND n.mitre_id IS NOT NULL "
         "RETURN count(n) AS judged_nodes, sum(CASE WHEN n.attack_url IS NULL THEN 1 ELSE 0 END) AS without_attack_url, "
         "sum(CASE WHEN n.attack_url IS NOT NULL AND NOT n.attack_url =~ $form THEN 1 ELSE 0 END) AS attack_url_bad_form, "
@@ -1358,7 +1366,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         successors = sorted({s for by_label in predecessors.values() for s in by_label})
         rows = _post(
             "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND n.edgeguard_managed = true "
-            "AND 'mitre_attck' IN coalesce(n.source, []) AND (n.revoked_ids IS NOT NULL OR n.mitre_id IN $successors) "
+            f"AND {_fed_by('n', 'mitre_attck')} AND (n.revoked_ids IS NOT NULL OR n.mitre_id IN $successors) "
             "RETURN [l IN labels(n) WHERE l IN $labels][0] AS label, n.mitre_id AS mitre_id, "
             "n.revoked_ids AS node_revoked_ids",
             {"labels": sorted(_REVOKED_IDS_SECTIONS), "successors": successors},
@@ -1371,7 +1379,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
                 differ.append(f"{row.get('label')}:{row.get('mitre_id')}")
         other = _one(
             "MATCH (n) WHERE n.revoked_ids IS NOT NULL AND NOT (any(l IN labels(n) WHERE l IN $labels) "
-            "AND n.edgeguard_managed = true AND 'mitre_attck' IN coalesce(n.source, [])) "
+            f"AND n.edgeguard_managed = true AND {_fed_by('n', 'mitre_attck')}) "
             "RETURN count(n) AS stray_revoked_ids",
             {"labels": sorted(_REVOKED_IDS_SECTIONS)},
         )
@@ -1448,7 +1456,8 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
 
 def _ranked_description_and_aging_checks(rep: Report) -> None:
     """Checks 16a / 16b (2026-10-16): every ranked description names its source and every Indicator has
-    an aging basis and a source confidence. Informational on a graph without such nodes."""
+    an aging basis and a source confidence. Informational on a graph without such nodes. 2026-12-24: 16b judges the
+    open indicators; one only restricted records report holds neither (``node_view``)."""
     r = _one(
         "MATCH (n) WHERE n.edgeguard_managed = true AND any(l IN labels(n) WHERE l IN $labels) "
         "AND n.description IS NOT NULL AND n.description <> '' "
@@ -1460,7 +1469,7 @@ def _ranked_description_and_aging_checks(rep: Report) -> None:
     judged = bool(r.get("described"))
     rep.add("descriptions_name_their_source", r.get("without_source") == 0 if judged else None, r)
     r = _one(
-        "MATCH (i:Indicator) WHERE i.edgeguard_managed = true "
+        f"MATCH (i:Indicator) WHERE i.edgeguard_managed = true AND {open_tlp('i')} "
         "RETURN count(i) AS indicators, "
         "sum(CASE WHEN i.aging_basis IS NULL THEN 1 ELSE 0 END) AS without_aging_basis, "
         "sum(CASE WHEN i.source_confidence IS NULL THEN 1 ELSE 0 END) AS without_source_confidence"
@@ -1611,7 +1620,9 @@ LIST_SOURCE_ABUSEIPDB_ONLY_STATEMENT = (
 LIST_SOURCE_URL_STATUS_STATEMENT = (
     "MATCH (n:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: 'urlhaus'}) "
     "RETURN count(r) AS urlhaus_edges, "
-    "sum(CASE WHEN n.url_status IS NULL THEN CASE WHEN r.url_status IS NULL THEN 0 ELSE 1 END "
+    # The edge also holds a restricted record's value, which the node never takes.
+    f"sum(CASE WHEN NOT {link_records.cypher_edge_open('r')} THEN 0 "
+    "WHEN n.url_status IS NULL THEN CASE WHEN r.url_status IS NULL THEN 0 ELSE 1 END "
     "WHEN r.url_status IS NULL THEN 1 WHEN n.url_status = r.url_status THEN 0 ELSE 1 END) AS url_status_differs"
 )
 LIST_SOURCE_EMPTY_LISTS_STATEMENT = (
@@ -2640,13 +2651,80 @@ def _links_match_records_check(rep: Report, levels: Any) -> None:
     rep.add("links_match_their_records", ok, detail)
 
 
+def node_view_verdict(
+    labels: Mapping[str, Optional[Mapping[str, Any]]],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """18g ``nodes_show_open_records_only`` (2026-12-24, build spec NV-8). *labels*: per node label,
+    ``node_view.check_statement``'s row with ``open_links`` (``node_view.open_links_statement``), or None when a read
+    failed.
+
+    A defect: a node whose public fields (source, events, attribute uuids, zone, tags, TLP and an indicator's OTX
+    lists) are not those of its open records, and a restricted-only node whose stored TLP is open. A failed read or a
+    missing count fails (fail closed). A label without a node that has records is "not exercised". The open links that
+    end in a restricted-only node are counted, not judged: every reader leaves them out. Counts, property names and
+    uuids only, at most 5 per label."""
+    verdicts: List[Optional[bool]] = []
+    per_label: Dict[str, Any] = {}
+    for label, row in labels.items():
+        if row is None:
+            verdicts.append(False)
+            per_label[label] = {"defects": None, "note": "the read failed"}
+            continue
+        nodes, wrong, shown = _count(row, "nodes"), _count(row, "defects"), _count(row, "restricted_open")
+        restricted, links = _count(row, "restricted"), _count(row, "open_links")
+        missing = None in (nodes, wrong, shown, restricted, links)
+        verdicts.append(rgc.set_verdict(None if missing else (wrong or 0) + (shown or 0), nodes))
+        per_label[label] = {
+            "judged_nodes": nodes,
+            "restricted_only": restricted,
+            "defects": wrong,
+            "restricted_with_an_open_tlp": shown,
+            "fields": dict(row.get("fields") or {}),
+            "examples": list(row.get("examples") or [])[:5],
+            "open_links_to_restricted_nodes": links,
+        }
+        if missing:
+            per_label[label]["note"] = "a count is missing"
+        elif nodes == 0:
+            per_label[label]["note"] = "not exercised: no node has a record"
+    if not labels:
+        verdicts.append(False)
+    return rgc.combined_verdict(verdicts), {"labels": per_label}
+
+
+def _node_view_check(rep: Report, levels: Any) -> None:
+    """Check 18g (2026-12-24, build spec NV-8): per node label, the stored public fields against the ones the node
+    compile gives (``node_view``), with the levels map the link checks read. A read that raises fails the label (its
+    exception type is named, never its text)."""
+    import node_view
+
+    client = _HttpLinkClient()
+    rows: Dict[str, Optional[Mapping[str, Any]]] = {}
+    errors: Dict[str, str] = {}
+    t0 = time.monotonic()
+    for label in node_view.NODE_LABELS:
+        try:
+            (row,) = client.run_strict(node_view.check_statement(label), node_view.view_params(label, levels))
+            (links,) = client.run_strict(node_view.open_links_statement(label))
+            rows[label] = {**row, "open_links": links.get("links")}
+        except Exception as exc:  # noqa: BLE001 - named by its type; the label fails closed
+            rows[label] = None
+            errors[label] = type(exc).__name__
+    ok, detail = node_view_verdict(rows)
+    detail["seconds"] = round(time.monotonic() - t0, 1)
+    if errors:
+        detail["read_errors"] = errors
+    rep.add("nodes_show_open_records_only", ok, detail)
+
+
 def _link_level_checks(rep: Report, misp_events: Optional[Collection[str]] = None) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
     (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
     (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``),
     check 19c of the OTX node lists (``_otx_node_list_checks``), (2026-12-11) check 18f of the record inputs
-    (``_link_input_checks``) with (2026-12-24) the check of their events (*misp_events*: the event ids MISP lists) and
-    (2026-12-19) check 18e of the compiled kinds (``_links_match_records_check``)."""
+    (``_link_input_checks``) with (2026-12-24) the warning on their events (*misp_events*: the event ids MISP lists) and
+    (2026-12-19) check 18e of the compiled kinds (``_links_match_records_check``) and (2026-12-24) check 18g of the
+    nodes' public fields (``_node_view_check``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
@@ -2656,6 +2734,7 @@ def _link_level_checks(rep: Report, misp_events: Optional[Collection[str]] = Non
     by_event = _link_input_checks(rep)
     rep.add("link_input_events_in_misp", *entries_of_gone_events_verdict(by_event, misp_events), mandatory=False)
     _links_match_records_check(rep, levels)
+    _node_view_check(rep, levels)
 
 
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
@@ -2872,7 +2951,7 @@ def run_checks(
     r = _one(
         "MATCH (n)-[r {match_type: 'mitre_explicit'}]->(:Technique) "
         "RETURN count(r) AS judged_edges, "
-        "sum(CASE WHEN NOT 'mitre_attck' IN coalesce(n.source, []) THEN 1 ELSE 0 END) AS c"
+        f"sum(CASE WHEN NOT {_fed_by('n', 'mitre_attck')} THEN 1 ELSE 0 END) AS c"
     )
     rep.add("mitre_explicit_only_from_mitre_nodes", _judged(r.get("c"), r.get("judged_edges")), r)
 
@@ -2906,7 +2985,7 @@ def run_checks(
     # the scope a short smoke baseline (7–30 days) fails this check with nothing wrong.
     # Below _MIN_ANALYSED_CVES analysed CVEs the check is informational.
     r = _one(
-        "MATCH (c:CVE) WHERE 'nvd' IN coalesce(c.source, []) AND c.published IS NOT NULL "
+        f"MATCH (c:CVE) WHERE {_fed_by('c', 'nvd')} AND c.published IS NOT NULL "
         "AND datetime(c.published) < datetime() - duration({days: $lag}) RETURN count(c) AS n, "
         "sum(CASE WHEN c.cwe IS NOT NULL THEN 1 ELSE 0 END) AS cwe, "
         "sum(CASE WHEN c.ref_tags IS NOT NULL THEN 1 ELSE 0 END) AS ref_tags, "
@@ -3048,7 +3127,7 @@ def run_checks(
             r,
         )
         r = _one(
-            "MATCH (a:ThreatActor) WITH a, 'mitre_attck' IN coalesce(a.source, []) AS from_mitre, "
+            f"MATCH (a:ThreatActor) WITH a, {_fed_by('a', 'mitre_attck')} AS from_mitre, "
             "toLower(trim(a.name)) IN $names AS is_revoked "
             "RETURN sum(CASE WHEN from_mitre THEN 1 ELSE 0 END) AS mitre_actors, "
             "sum(CASE WHEN is_revoked AND from_mitre THEN 1 ELSE 0 END) AS revoked_groups_from_mitre, "
@@ -3071,7 +3150,7 @@ def run_checks(
             mandatory=False,
         )
         r = _one(
-            "MATCH (n) WHERE (n:Malware OR n:Tool) AND 'mitre_attck' IN coalesce(n.source, []) "
+            f"MATCH (n) WHERE (n:Malware OR n:Tool) AND {_fed_by('n', 'mitre_attck')} "
             "WITH n, toLower(trim(n.name)) IN $names AS is_revoked "
             "RETURN count(n) AS mitre_software, sum(CASE WHEN is_revoked THEN 1 ELSE 0 END) AS revoked_software, "
             "collect(CASE WHEN is_revoked THEN n.name END)[..10] AS examples",
@@ -3091,10 +3170,10 @@ def run_checks(
         None if not r.get("linked") else r.get("recorded") == r.get("linked"),
         r,
     )
-    # Actors the alias merge folded others into (``n.merged_from``): reported, not judged.
+    # Actors the alias merge folded others into (``merged_from``, and the internal list): reported, not judged.
     r = _one(
-        "MATCH (a:ThreatActor) WHERE a.merged_from IS NOT NULL "
-        "RETURN count(a) AS actors, sum(size(a.merged_from)) AS names_folded"
+        f"MATCH (a:ThreatActor) WITH size({link_records.cypher_folded_names('a')}) AS folded WHERE folded > 0 "
+        "RETURN count(*) AS actors, sum(folded) AS names_folded"
     )
     rep.add("actor_merges_recorded", None, r, mandatory=False)
 
@@ -3146,9 +3225,7 @@ def run_checks(
     )
     # 2026-10 audit: once a MITRE actor exists the claims MUST exist too — zero claims then means the
     # `m` / `s` lists were lost between collector and node, exactly what this check is for.
-    mitre_actors = (
-        _one("MATCH (a:ThreatActor) WHERE 'mitre_attck' IN coalesce(a.source, []) RETURN count(a) AS c").get("c") or 0
-    )
+    mitre_actors = _one(f"MATCH (a:ThreatActor) WHERE {_fed_by('a', 'mitre_attck')} RETURN count(a) AS c").get("c") or 0
 
     def _uses_ok(row: Dict[str, Any]) -> Optional[bool]:
         if mitre_actors == 0:
@@ -3169,7 +3246,7 @@ def run_checks(
 
     # 10a7-10a9. Group / software / indicator → technique (2026-11-02; the link compiler):
     #       every technique a node claims (``uses_techniques`` of an actor, a malware or a tool; ``attack_ids``
-    #       of an indicator), translated through the revoked-id map as the writer translates it, has its link
+    #       of an indicator: the ids its open reports state), translated through the revoked-id map as the writer translates it, has its link
     #       to the Technique once the Technique exists: EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE labelled
     #       ``mitre_explicit``, USES_TECHNIQUE (built from the OTX reports, so an indicator's claim is judged when a
     #       report its own OTX record cites states it: ``not_stated_by_a_report`` counts the others, and claims none
@@ -3279,7 +3356,7 @@ def run_checks(
     #       plan_twin_folds``), so a twin the job leaves (no such node) is reported, not failed; an
     #       ambiguous one fails (a decision is needed).
     twins = _post(
-        "MATCH (d:Malware) WHERE d.name IS NOT NULL AND NOT 'mitre_attck' IN coalesce(d.source, []) "
+        f"MATCH (d:Malware) WHERE d.name IS NOT NULL AND NOT {_fed_by('d', 'mitre_attck')} "
         "WITH d, CASE WHEN d.aliases IS NULL THEN [] "
         "WHEN apoc.meta.cypher.type(d.aliases) STARTS WITH 'LIST' THEN d.aliases ELSE [d.aliases] END AS aliases "
         "WHERE d.name =~ $suffixed OR any(x IN aliases WHERE toString(x) =~ $suffixed) "
@@ -3289,7 +3366,7 @@ def run_checks(
     attack_ids: Dict[str, Optional[str]] = {}
     if twins:
         for row in _post(
-            "MATCH (c:Malware) WHERE 'mitre_attck' IN coalesce(c.source, []) "
+            f"MATCH (c:Malware) WHERE {_fed_by('c', 'mitre_attck')} "
             "OPTIONAL MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) "
             "WITH c, head(collect(sf.raw_data)) AS attack_raw RETURN c.name AS name, c.mitre_id AS attack_id, attack_raw"
         ):
@@ -3627,10 +3704,11 @@ def run_checks(
     #     its CVSS sub-nodes (``_CVSS_SELECTION_ORDER``): with a valid sub-node, the score and
     #     version are that sub-node's and the severity a CVSS rating; without one, score and
     #     version are null and the severity is UNKNOWN (before 2026-10 an unscored CVE read 3.0 /
-    #     LOW, and the record merged last set the score). EdgeGuard-created CVEs only;
+    #     LOW, and the record merged last set the score). EdgeGuard-created CVEs only, and open ones
+    #     (2026-12-24): a CVE only restricted records report holds no score (``node_view``);
     #     informational while there is no CVE (the per-source check below names the silent source).
     r = _one(
-        f"MATCH (c:CVE) WHERE c.edgeguard_managed = true WITH c, {_CVE_BEST_CVSS} "
+        f"MATCH (c:CVE) WHERE c.edgeguard_managed = true AND {open_tlp('c')} WITH c, {_CVE_BEST_CVSS} "
         "RETURN count(c) AS cves, sum(CASE WHEN best IS NULL THEN 0 ELSE 1 END) AS with_cvss, "
         "sum(CASE WHEN best IS NOT NULL AND (c.cvss_score IS NULL OR c.cvss_version IS NULL) "
         "THEN 1 ELSE 0 END) AS scored_without_score, "

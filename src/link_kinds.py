@@ -293,7 +293,14 @@ def _covered(isr: str, ref: str, feed: str) -> str:
     return f'NOT ({isr} AND split({ref}, ":")[0] = {feed} AND {feed} IN $link_bare_feeds)'
 
 
-def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None, zones: bool = False) -> str:
+def _records(
+    node: str,
+    p: str,
+    feed: Optional[str] = None,
+    contains: Optional[str] = None,
+    zones: bool = False,
+    view: bool = False,
+) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
     r, x, es, mf, pf, b}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
     (an ``x`` present and not ``false``, ``link_records.cypher_entry_closed``; 2026-12-20), its event as a list, its
@@ -309,7 +316,8 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
     level the node's records raise (a pair without a pulse id, a report join's carriers); *contains* does not filter
     it. *zones* (2026-12-23, the sector kinds): also ``z``, ``sz`` and ``sr``, the record's zones, those its source
     stated and ``"<zone>|<ref>"`` per ref that stated one (an edge without entries: its ``zones``, ``stated_zones`` and
-    ``stated_refs``), and only the entries whose text names a sector are parsed."""
+    ``stated_refs``), and only the entries whose text names a sector are parsed. *view* (2026-12-24, the node compile,
+    ``node_view``): also ``z``, ``pp`` and ``sa`` of every entry (an edge without entries: its ``zones``)."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     kept, lost = f"{p}k", f"{p}b"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
@@ -323,6 +331,12 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
             for key, prop in (("z", "zones"), ("sz", "stated_zones"), ("sr", "stated_refs"))
         )
         of_skipped = ", z: [], sz: [], sr: []"
+    if view:
+        of_entry = f", z: coalesce({p}m.z, []), pp: coalesce({p}m.pp, []), sa: coalesce({p}m.sa, [])"
+        of_edge = (
+            f", z: [{p}v IN {native_as_list(f'{p}e.sf.zones')} WHERE {p}v IS NOT NULL | toString({p}v)], pp: [], sa: []"
+        )
+        of_skipped = ", z: [], pp: [], sa: []"
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, r: {p}m.r, "
         f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}{of_entry}}}][0]"

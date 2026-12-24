@@ -532,8 +532,9 @@ def test_s2_t13_an_unreadable_settle_read_leaves_no_own_link_of_a_re_levelled_re
     assert client.read_link_tlp_changed() == [W], "P is not stamped"
     params = {"link_levels": client.read_link_levels()}
     if unreadable == "levels":
-        # The levels read and every compiled kind (a kind without the map closes its visit set and fails): the run fails.
-        assert failed.stats["link_tlp_errors"] == 1 + len(link_tlp.COMPILED_KINDS)
+        # The levels read, the nodes' open view and every compiled kind (each closes what it visits without the map and
+        # fails): the run fails.
+        assert failed.stats["link_tlp_errors"] == 2 + len(link_tlp.COMPILED_KINDS)
     else:
         # The changed read (read twice, counted once); the kinds compile against the map and succeed.
         assert failed.stats["link_tlp_errors"] == 1
