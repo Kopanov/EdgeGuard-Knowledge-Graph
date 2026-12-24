@@ -38,7 +38,7 @@ EdgeGuard Knowledge Graph collects public threat intelligence (eleven sources by
 ### What it does
 
 - **Collects** vulnerabilities, ATT&CK data and indicators from external sources ([Sources](#sources)).
-- **Stages** every collected record in MISP, tagged with its source, sector, TLP level and confidence.
+- **Stages** every collected record in MISP, tagged with its source, sector, TLP level ([docs/TLP_LEVELS.md](docs/TLP_LEVELS.md)) and confidence.
 - **Keeps** each AlienVault OTX pulse and CISA ICS advisory as the source states it in one MISP Event Report, a report record, in the source's day event or, once that event is full, in its `EdgeGuard-<source>-<date>-reports` companion event. The text of an amber or red pulse is kept only there. The sync makes each record one graph node, a `ThreatReport` (pulse) or `VulnerabilityAdvisory` (advisory), whose text an amber or red record leaves out ([docs/MISP_SOURCES.md § Report records](docs/MISP_SOURCES.md#report-records-event-reports), [docs/KNOWLEDGE_GRAPH.md § Report nodes](docs/KNOWLEDGE_GRAPH.md#report-nodes)).
 - **Builds** the Neo4j graph from MISP and links it on exact keys: actors, malware and tools to techniques, indicators to malware and CVEs, everything to its sectors.
 - **Enriches** the graph after every sync: indicator aging, actor merges (ATT&CK aliases and a shipped canonical threat-actor reference), ATT&CK malware twin merges, campaigns and FIRST EPSS scores.

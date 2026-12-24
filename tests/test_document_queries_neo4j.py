@@ -19,7 +19,10 @@ from test_actor_alias_merge_neo4j import URI, open_test_database  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-DOCUMENTS = [TESTS.parent / "docs" / f for f in ("NEO4J_SAMPLE_QUERIES.md", "RESILMESH_INTEROPERABILITY.md", "DEMO.md")]
+DOCUMENTS = [
+    TESTS.parent / "docs" / f
+    for f in ("NEO4J_SAMPLE_QUERIES.md", "RESILMESH_INTEROPERABILITY.md", "DEMO.md", "TLP_LEVELS.md")
+]
 
 
 def statements(text: str) -> Iterator[Tuple[int, str]]:
