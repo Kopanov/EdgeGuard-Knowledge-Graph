@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import indicator_seen_dates
 import link_tlp
-import node_view
 from campaign_evidence import open_tlp
 from ioc_normalize import canonicalize_lookup
 from link_records import ENTRY_PARAMS
@@ -537,12 +536,12 @@ class AlertProcessor:
                 # source's own date first (its first-seen claim before the MISP record time).
                 # 2026-12-24 (S5): every node the enrichment reads is one EdgeGuard serves
                 # (``link_tlp.node_served``), so an indicator only restricted records report answers as an
-                # unknown one, and the dates are those of the open records (``node_view.served_dates``).
+                # unknown one, and the dates are those of the open records (``indicator_seen_dates.served_dates``).
                 indicator_result = session.run(
                     f"""
                     MATCH (i:Indicator {{value: $indicator}})
                     WHERE {link_tlp.node_served("i")}
-                    WITH i, {node_view.served_dates("i")} AS dates
+                    WITH i, {indicator_seen_dates.served_dates("i")} AS dates
                     CALL (dates) {{
                         UNWIND dates AS d
                         RETURN min(d.f) AS edges_first, max(d.l) AS edges_last

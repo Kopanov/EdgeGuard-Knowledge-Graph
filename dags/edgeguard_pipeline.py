@@ -4075,6 +4075,7 @@ def assert_baseline_postconditions(**context):
     emits a clean diagnostic, and exits without double-firing.
     """
     from campaign_evidence import QUALIFYING_ACTORS_QUERY, SHARED_MALWARE_QUERY, shared_malware_names
+    from campaign_evidence import params as campaign_params
     from config import campaign_shared_malware_actors
     from neo4j_client import Neo4jClient
 
@@ -4210,7 +4211,7 @@ def assert_baseline_postconditions(**context):
             # (``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``), so the count is the builder's.
             row = session.run(SHARED_MALWARE_QUERY, min_actors=campaign_shared_malware_actors()).single()
             shared_malware = shared_malware_names(row["malware"] if row else None)
-            row = session.run(QUALIFYING_ACTORS_QUERY, shared_malware=shared_malware).single()
+            row = session.run(QUALIFYING_ACTORS_QUERY, **campaign_params(shared_malware)).single()
             qualifying = int((row["qualifying_actors"] if row else 0) or 0)
 
             row = session.run("MATCH (c:Campaign) RETURN count(c) AS campaigns").single()

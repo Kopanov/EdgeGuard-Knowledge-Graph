@@ -372,21 +372,13 @@ def test_campaign_builder_aggregates_per_source_edges_via_traversal():
 
     The Campaign builder Cypher must aggregate per-source claims
     by TRAVERSING the SOURCED_FROM edges of each indicator, not
-    by reading a node property. The expected pattern (2026-10-25,
-    the seen dates of ``indicator_seen_dates``):
+    by reading a node property. Since 2026-12-24 the stages are
+    ``campaign_evidence.dated`` (shared with check 18d): the dates of
+    the indicator's records within the campaign's level first, then
+    the fallback of ``indicator_seen_dates``, then min / max over the
+    campaign's indicators.
 
-        OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)
-        WITH a, malware_list, i,
-             min(<edge_first r>) AS i_edges_first,
-             max(<edge_last r>)  AS i_edges_last
-        WITH a, malware_list,
-             count(DISTINCT i) AS indicator_total,
-             collect(DISTINCT i) AS all_indicators,
-             min(<first_seen i_edges_first, i>) AS first_seen,
-             max(<last_seen i_edges_last, i>)   AS last_seen
-
-    For an indicator with N sources, the OPTIONAL MATCH expands to
-    N rows; the first stage groups them per indicator. Falling back
+    The first stage gives one value per indicator, whatever the number of its sources. Falling back
     to the indicator-level `first_imported_at` / `last_updated`
     ensures indicators with NO dated SOURCED_FROM edge (one an alert
     created) still contribute SOMETHING to the campaign timeline
@@ -404,40 +396,27 @@ def test_campaign_builder_aggregates_per_source_edges_via_traversal():
     # Look BEFORE the MERGE for the aggregation block — that's where
     # the Cypher pulls per-source timestamps from edges.
     pre_merge = src[:campaign_block_start]
-    # The OPTIONAL MATCH for SOURCED_FROM edges
-    assert "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->" in pre_merge, (
+    import campaign_evidence
+    import indicator_seen_dates
+
+    # PR (S5) (bugbot c9bb277 MED): the aggregation MUST be two-stage: per indicator over its records FIRST (a record
+    # without a date never replaces another one's), THEN per campaign with the node-level DB-local fallback. A single
+    # stage polluted the MAX with ``i.last_updated``, the wall clock. The dates themselves are tested in
+    # tests/test_indicator_seen_dates.py, tests/test_campaign_seen_dates_neo4j.py and tests/test_campaign_levels_neo4j.py.
+    assert '{campaign_evidence.dated("a, malware_list, _sc", "_level")}' in pre_merge
+    stage = campaign_evidence.dated("a, malware_list, _sc", "_level")
+    assert "SOURCED_FROM" in stage, (
         "Campaign builder MUST aggregate via SOURCED_FROM edges to preserve "
         "per-source provenance — regressing to node-level reads loses the "
         "per-source detail we built the edge architecture to capture"
     )
-    # PR (S5) (bugbot c9bb277 MED): the aggregation MUST be
-    # two-stage — per-indicator across edges FIRST (native MIN/MAX
-    # ignores NULLs), THEN per-campaign across indicators with the
-    # node-level DB-local fallback. The previous single-stage
-    # `min/max(coalesce(r.X, i.Y))` pattern row-multiplied on NULL
-    # edges and polluted the MAX with i.last_updated wall-clock.
-    # 2026-10-25: the stages read the seen dates of ``indicator_seen_dates`` (per edge the claim,
-    # else the source's latest report); tests/test_indicator_seen_dates.py checks the rendered
-    # statement, tests/test_campaign_seen_dates_neo4j.py the dates on a real Neo4j.
-    import re
-
-    per_indicator = re.search(
-        r"WITH a, malware_list, i,\s*"
-        r'min\(\{indicator_seen_dates\.edge_first\("r"\)\}\) AS i_edges_first,\s*'
-        r'max\(\{indicator_seen_dates\.edge_last\("r"\)\}\)\s+AS i_edges_last',
-        pre_merge,
-    )
-    assert per_indicator, (
-        "Campaign builder MUST aggregate per-indicator edge MIN/MAX first "
-        "(bugbot c9bb277 MED — prevents MAX pollution from NULL-edge rows)"
-    )
-    # The node-level fallback applies to the PER-INDICATOR aggregate, not the per-edge value
-    after = pre_merge[per_indicator.end() :]
-    assert re.search(r'min\(\{indicator_seen_dates\.first_seen\("i_edges_first", "i"\)\}\)\s+AS first_seen', after), (
-        "Campaign first_seen MUST apply the indicator's first_imported_at to the PER-INDICATOR edge MIN "
-        "(not the raw edge value)"
-    )
-    assert re.search(r'max\(\{indicator_seen_dates\.last_seen\("i_edges_last", "i"\)\}\)\s+AS last_seen', after)
+    records = stage.index("apoc.coll.min([_d IN _dates | _d.f]) AS _rf, apoc.coll.max([_d IN _dates | _d.l]) AS _rl")
+    # The node-level fallback applies to the PER-INDICATOR aggregate, not to a record's value.
+    first = stage.index(f"{indicator_seen_dates.first_seen('_rf', 'i')} AS i_first")
+    last = stage.index(f"{indicator_seen_dates.last_seen('_rl', 'i')} AS i_last")
+    assert records < first < last
+    assert "min(CASE WHEN _active THEN i_first END) AS first_seen" in pre_merge
+    assert "max(CASE WHEN _active THEN i_last END)  AS last_seen" in pre_merge
 
 
 def test_campaign_builder_last_seen_has_max_guard():
@@ -461,7 +440,8 @@ def test_campaign_builder_last_seen_has_max_guard():
     # The pattern must appear in the build_campaign_nodes Cypher block.
     campaign_block_start = src.find("MERGE (c:Campaign")
     assert campaign_block_start > 0, "Campaign MERGE block missing from enrichment_jobs.py"
-    campaign_block_end = src.find("MERGE (a)-[r_runs:RUNS]->(c)", campaign_block_start)
+    campaign_block_end = src.find("MERGE (a)-[r_runs:RUNS {{edgeguard_managed: true}}]->(c)", campaign_block_start)
+    assert campaign_block_end > campaign_block_start
     block = src[campaign_block_start:campaign_block_end]
     assert "c.last_seen" in block and "last_seen > c.last_seen" in block, (
         "Campaign builder c.last_seen MUST use a MAX-guard CASE "
@@ -474,12 +454,11 @@ def test_campaign_builder_last_seen_has_max_guard():
     assert "first_seen < c.first_seen" in block, (
         "c.first_seen MIN-guard must remain in place (symmetric with last_seen)"
     )
-    # PR (S5) (bugbot LOW): defensive NULL-aggregate guards on
-    # both CASE clauses prevent a transient NULL aggregate (brand-new
-    # campaign with zero active indicators in this run) from
-    # overwriting an existing non-NULL value.
-    assert "first_seen IS NOT NULL" in block, "c.first_seen CASE must guard against NULL aggregate (bugbot LOW)"
-    assert "last_seen IS NOT NULL" in block, "c.last_seen CASE must guard against NULL aggregate (bugbot LOW)"
+    # A missing aggregate never overwrites a stored date (bugbot LOW): every branch that writes one compares it to the
+    # stored date, or fills an empty one, and the last branch keeps the stored date.
+    assert "WHEN c.first_seen IS NULL OR first_seen < c.first_seen THEN first_seen" in block
+    assert "WHEN c.last_seen IS NULL OR last_seen > c.last_seen THEN last_seen" in block
+    assert "ELSE c.first_seen END" in block and "ELSE c.last_seen END" in block
 
 
 def test_coerce_iso_int_epoch_bounds_reject_only_sentinels_and_overflow():

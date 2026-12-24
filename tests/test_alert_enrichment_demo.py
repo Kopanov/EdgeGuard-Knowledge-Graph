@@ -39,7 +39,7 @@ from neo4j.exceptions import ServiceUnavailable
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "src"))
 
-import node_view  # noqa: E402
+import indicator_seen_dates  # noqa: E402
 from alert_processor import AlertProcessor, ResilMeshAlert, _graph_cves, _invalid_payload_reason  # noqa: E402
 from campaign_evidence import open_tlp  # noqa: E402
 from link_records import PUBLIC_TLP  # noqa: E402
@@ -773,9 +773,9 @@ class TestReadsHaveWriters:
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             _compiled("INDICATES", "Indicator", "CVE"),
         ),
-        # 2026-12-24 (S5): the dates of the indicator's open records, on its item edges (``node_view.served_dates``).
+        # 2026-12-24 (S5): the dates of the indicator's open records, on its item edges (``indicator_seen_dates.served_dates``).
         (
-            '{node_view.served_dates("i")} AS dates',
+            '{indicator_seen_dates.served_dates("i")} AS dates',
             r"MATCH \(s:Source[^)]*\)[^;]{0,300}?MERGE \(n\)-\[r:SOURCED_FROM\]->\(s\)",
         ),
     ]
@@ -806,8 +806,9 @@ class TestReadsHaveWriters:
         for read, _writer in self._READS_AND_WRITERS:
             match = re.search(r":([A-Z_|]+)\]", read)
             if match is None:
-                assert "node_view.served_dates" in read and "[_sd_s:SOURCED_FROM]->(:Source)" in node_view.served_dates(
-                    "i"
+                assert (
+                    "indicator_seen_dates.served_dates" in read
+                    and "[_sd_s:SOURCED_FROM]->(:Source)" in indicator_seen_dates.served_dates("i")
                 )
                 tabled.add("SOURCED_FROM")
                 continue

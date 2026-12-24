@@ -260,10 +260,11 @@ report then reads as a source date (rare).
 - **Campaign** (`build_campaign_nodes`): `first_seen` is the earliest first seen of the active
   indicators it counts, `last_seen` the latest last seen (an indicator of a malware many actors
   share counts only through a link that a record reporting it cites; [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)
-  node table, `Campaign`). `first_seen` only moves earlier and `last_seen`
-  only later, so a campaign keeps the widest span a build computed, also after the indicators that
-  gave it expire. A `last_seen` a build stored too late therefore stays until a fresh baseline
-  rebuilds the graph, or until a build deletes the campaign because its actor has no evidence left.
+  node table, `Campaign`), both from records within the campaign's TLP level only (`served_dates`).
+  `first_seen` moves earlier and `last_seen` later, so a campaign keeps the dates of an indicator that
+  expired, but only while an indicator of the campaign, active or expired, gives them: a date whose
+  record was deleted or is restricted now, or whose malware is no evidence any more, goes at the next
+  build (check 18d, `campaigns_state_what_they_rest_on`).
   The acceptance script checks the dates after a baseline: no campaign is first seen after an
   indicator member's first date or last seen before a member's latest dated report
   (`campaign_seen_dates_cover_members`, [BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)).
@@ -527,10 +528,11 @@ its first import, and a campaign whose last seen is no feed's record time.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Campaign dates come from records within the campaign's TLP level, and a date no indicator of the campaign gives any more goes (they only widened).
 - 2026-12-19 — Layer 3: each record entry of an item edge (`record_tlps`) carries its record's first and last seen dates (`fs`, `ls`), composed by the per-edge rules, in UTC to the second (`YYYY-MM-DDTHH:MM:SSZ`); a date that does not parse is left out and counted (`record_dates_unparsed`); the edge's own date fields are unchanged.
 - 2026-11-28 — STIX dates: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.

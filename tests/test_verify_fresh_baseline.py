@@ -238,7 +238,8 @@ _SHARED_DETAIL = {
     "recorded": [{"shared_malware_actors": 7, "shared_malware": 3, "campaigns": 510}],
     "campaigns_without_recorded_list": 0,
 }
-_INDICATOR_MEMBERSHIP_ROW = {"indicator_links": 34374, "without_evidence": 0}
+_INDICATOR_MEMBERSHIP_ROW = {"indicator_links": 34374, "without_evidence": 0, "above_level": 0}
+_CAMPAIGN_AGGREGATES_ROW = {"campaigns": 210, "changed_since": 4, "differing": 0, "examples": []}
 # 2026-10-25: check 13e on a correct graph: no campaign is first seen after an indicator member's first
 # date or last seen before a member's latest dated report; most members are dated by an edge.
 _CAMPAIGN_SEEN_DATES_ROW = {
@@ -1138,7 +1139,9 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     # 2026-11-06: the shared malware and check 13f; before the USES_MALWARE branch below, since both name it.
     if "AS indicator_links" in s:
         return [dict(_INDICATOR_MEMBERSHIP_ROW)]
-    if "collect({name: names[0], names: names, actors: actors}) AS malware" in s:
+    if "AS changed_since" in s:
+        return [dict(_CAMPAIGN_AGGREGATES_ROW)]
+    if "open_names: open_names, actors: actors}) AS malware" in s:
         return [{"malware": [dict(m) for m in _SHARED_MALWARE]}]
     if "c.shared_malware_actors AS min_actors" in s:
         return [dict(r) for r in _RECORDED_SHARED]
@@ -1859,7 +1862,7 @@ _SYNC_ROWS = [
     }
     for rel_type, src, dst in (("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),)
 ]
-_REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)\]->\(\w+\)")
+_REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)(?: \{edgeguard_managed: true\})?\]->\(\w+\)")
 
 
 class _Record(dict):
@@ -2672,7 +2675,7 @@ class TestCampaignEvidence:
         assert "MATCH (c:Campaign) WHERE c.edgeguard_managed = true" in seen["st"]
         assert campaign_evidence.has_evidence("a", shared=campaign_evidence.recorded_shared_malware("c")) in seen["st"]
         assert "(:ThreatActor {name: c.actor_name})-[:RUNS]->(c)" in seen["st"]
-        assert "coalesce(a.name = rc.actor_name, false)" in seen["st"]
+        assert campaign_evidence.own_campaign_of("a", "rc") in seen["st"]
 
 
 class TestCampaignSharedMalware:
@@ -2706,10 +2709,11 @@ class TestCampaignSharedMalware:
             ce.MALWARE_MEMBERSHIP_CHECK_QUERY,
             ce.CAMPAIGN_EVIDENCE_CHECK_QUERY,
             ce.INDICATOR_MEMBERSHIP_CHECK_QUERY,
+            ce.CAMPAIGN_AGGREGATES_CHECK_QUERY,
         ):
             # The list computed now, for the campaigns without a recorded one; each statement reads the
             # campaign's own first (``campaign_evidence.recorded_shared_malware``).
-            assert seen[statement] == {"shared_malware": _SHARED_NAMES}
+            assert seen[statement] == ce.params(_SHARED_NAMES)
             assert "coalesce(c.shared_malware, $shared_malware)" in statement
         c = _check(rep, "campaign_indicators_have_evidence")
         assert c["ok"] is True and c["mandatory"] is True
@@ -2747,7 +2751,7 @@ class TestCampaignSharedMalware:
         detail = _check(rep, "campaigns_have_evidence")["detail"]
         assert detail["shared_since_build"] == {"added": ["amadey"], "removed": []}
         assert detail["shared_malware"] == 4 and detail["recorded"][0]["shared_malware"] == 3
-        assert seen[ce.CAMPAIGN_EVIDENCE_CHECK_QUERY] == {"shared_malware": [*_SHARED_NAMES, "amadey"]}
+        assert seen[ce.CAMPAIGN_EVIDENCE_CHECK_QUERY] == ce.params([*_SHARED_NAMES, "amadey"])
 
     def test_campaigns_without_a_recorded_list_are_counted(self, vfb, monkeypatch):
         """Campaigns built before 2026-11-06 (or by a run that failed before Step 7) carry no list: they are
@@ -2770,20 +2774,44 @@ class TestCampaignSharedMalware:
         ]
         assert "shared_since_build" not in detail
 
-    def test_an_indicator_member_without_evidence_fails(self, vfb, monkeypatch):
+    @pytest.mark.parametrize("change", [{"without_evidence": 3}, {"above_level": 1}, {"above_level": None}])
+    def test_an_indicator_member_without_evidence_or_above_the_level_fails(self, vfb, monkeypatch, change):
         rep, _seen = self._run_seen(
             vfb,
             monkeypatch,
-            override=lambda st, rows: [dict(rows[0], without_evidence=3)] if "AS indicator_links" in st else rows,
+            override=lambda st, rows: [dict(rows[0], **change)] if "AS indicator_links" in st else rows,
         )
         assert [c["check"] for c in rep.failed] == ["campaign_indicators_have_evidence"]
+
+    @pytest.mark.parametrize(
+        "change, ok",
+        [
+            ({}, True),
+            ({"differing": 1}, False),
+            ({"differing": None}, False),
+            ({"changed_since": None}, False),
+            ({"changed_since": 210}, None),
+            ({"changed_since": 210, "differing": 1}, False),
+            ({"campaigns": 0, "changed_since": 0}, None),
+        ],
+    )
+    def test_18d_a_campaign_states_what_it_rests_on(self, vfb, monkeypatch, change, ok):
+        rep, _seen = self._run_seen(
+            vfb,
+            monkeypatch,
+            override=lambda st, rows: [dict(rows[0], **change)] if "AS changed_since" in st else rows,
+        )
+        c = _check(rep, "campaigns_state_what_they_rest_on")
+        assert c["ok"] is ok and [f["check"] for f in rep.failed] == ([c["check"]] if ok is False else [])
 
     def test_no_indicator_member_is_informational(self, vfb, monkeypatch):
         rep, _seen = self._run_seen(
             vfb,
             monkeypatch,
             override=lambda st, rows: (
-                [{"indicator_links": 0, "without_evidence": 0}] if "AS indicator_links" in st else rows
+                [{"indicator_links": 0, "without_evidence": 0, "above_level": 0}]
+                if "AS indicator_links" in st
+                else rows
             ),
         )
         assert _check(rep, "campaign_indicators_have_evidence")["ok"] is None and rep.failed == []
@@ -2891,7 +2919,7 @@ class TestCampaignSeenDates:
         # defect, not left out or passed.
         assert "c.first_seen IS NOT NULL" not in st and "c.last_seen IS NOT NULL" not in st
         assert "earliest IS NOT NULL AND NOT coalesce(c.first_seen <= earliest, false) AS first_late" in st
-        assert "latest IS NOT NULL AND NOT coalesce(c.last_seen >= latest, false) AS last_early" in st
+        assert "NOT coalesce(c.last_seen >= datetime.truncate('second', latest), false) AS last_early" in st
         # The members an edge dates: without one the check cannot tell a correct build from an import-time one.
         assert "size(edge_firsts) > 0 OR member_last IS NOT NULL AS edge_dated" in st
         assert "sum(edge_dated_members) AS edge_dated_members" in st

@@ -167,10 +167,18 @@ def assert_kept(link: Dict[str, Any], ref: str, level: str, where: Any = "") -> 
     assert EVENTS[ref] in (link.get("restricted_event_ids") or []), (where, link)
 
 
+def assert_gone(link: Dict[str, Any], ref: str, where: Any = "") -> None:
+    """Nothing of *ref* on the link, open or restricted: the campaign builder writes a link from what states it now
+    (2026-12-24)."""
+    assert ref not in str(link) and EVENTS[ref] not in str(link.get("misp_event_ids")), (where, link)
+    assert EVENTS[ref] not in str(link.get("restricted_event_ids")), (where, link)
+
+
 @pytest.mark.parametrize("level", CLOSED)
 def test_a_deleted_reports_entry_stays_closed_on_the_campaign_links(client, raw_driver, monkeypatch, level):
     """R is restricted, then deleted, and no item edge names it: its entry, beside the open pulse W, keeps its level
-    through the settle of the deletion, the next builds and further settles; the link's own level does not change."""
+    through the settle of the deletion and further settles, and the next campaign builder leaves nothing of it; the
+    link's own level does not change."""
     write(raw_driver, campaign_world([W], [W, R]))
     day(client)
     assert all(R in x["source_refs"] for x in campaign_links(raw_driver).values()), "open while R is white"
@@ -192,10 +200,13 @@ def test_a_deleted_reports_entry_stays_closed_on_the_campaign_links(client, raw_
             day(client)
         after = campaign_links(raw_driver)
         for where, link in after.items():
-            assert_kept(link, R, level, (step, where))
             assert link["source_refs"] == [W] and link["sources"] == [OTX], (step, where, link)
             assert link.get("tlp") is None, (step, where, link)
-            assert link["restricted_refs"] == before[where]["restricted_refs"], (step, where)
+            if step.endswith("settle"):
+                assert_kept(link, R, level, (step, where))
+                assert link["restricted_refs"] == before[where]["restricted_refs"], (step, where)
+            else:
+                assert_gone(link, R, (step, where))
         checks = _checks(raw_driver, monkeypatch)
         assert [name for name, c in checks.items() if c["ok"] is False] == [], (step, checks)
 
@@ -220,9 +231,9 @@ def test_a_campaign_that_rested_on_the_deleted_report_alone_shows_nothing_of_it(
 
 @pytest.mark.parametrize("level", CLOSED)
 def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client, raw_driver, monkeypatch, level):
-    """ATT&CK states the pair openly and R stated it too; R is restricted, then deleted. The kept entry stays. The links
-    are at R's level until the campaign builder of the deletion's run, which no longer counts R, sets them open; no
-    later settle closes them again."""
+    """ATT&CK states the pair openly and R stated it too; R is restricted, then deleted. The links are at R's level, its
+    entry kept, until the campaign builder of the deletion's run, which no longer finds R, sets them open; no later
+    settle closes them again."""
     world = campaign_world([], [R])
     world.report(W, "white", [EVENTS[W]])
     world.nodes["i1"].edges.append(Edge("threatfox", records=[record("77", "white", [], mf="quietloader")]))
@@ -235,12 +246,15 @@ def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client,
     for run in range(3):
         settle(client, delete=[R] if run == 0 else ())
         for where, link in campaign_links(raw_driver).items():
-            assert_kept(link, R, level, (run, where))
+            if run == 0:
+                assert_kept(link, R, level, (run, where))
+            else:
+                assert_gone(link, R, (run, where))
             assert link["sources"] and link.get("tlp") == (level if run == 0 else None), (run, where, link)
         build()
         campaigns(client)
         for where, link in campaign_links(raw_driver).items():
-            assert_kept(link, R, level, (run, where))
+            assert_gone(link, R, (run, where))
             assert link.get("tlp") is None, (run, where, link)
         assert [name for name, c in _checks(raw_driver, monkeypatch).items() if c["ok"] is False] == [], run
 

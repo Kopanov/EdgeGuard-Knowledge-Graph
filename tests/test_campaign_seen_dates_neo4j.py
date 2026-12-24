@@ -46,6 +46,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
+import link_records  # noqa: E402
 import neo4j_client  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 
@@ -306,7 +307,7 @@ def _acceptance(raw_driver, without_cutoff: bool = False, by_record_time: bool =
     if by_record_time:
         statement = statement.replace(_MEMBER_LAST, _MEMBER_LAST_BY_RECORD_TIME)
     with raw_driver.session() as session:
-        return dict(session.run(statement).single())
+        return dict(session.run(statement, **link_records.ENTRY_PARAMS).single())
 
 
 def _parse(text: str) -> datetime:
@@ -409,10 +410,9 @@ def test_a_report_after_the_first_import_leaves_first_seen_at_the_import(client,
     assert _alert_dates(client, value) == (imported, report)
 
 
-def test_a_stored_campaign_takes_an_earlier_first_seen_and_keeps_a_later_last_seen(client, raw_driver):
-    """``c.first_seen`` only moves earlier and ``c.last_seen`` only later: a campaign an earlier build
-    dated by the import time gets the reports' first seen, and keeps its later last seen (a graph
-    built from empty does not have it)."""
+def test_a_stored_campaign_takes_the_reports_dates_and_keeps_none_no_indicator_gives(client, raw_driver):
+    """A campaign an earlier build dated by the import time gets the reports' first seen, and (2026-12-24) loses the
+    later last seen, which none of its indicators gives, as in a graph built from empty."""
     now = _now()
     stored = now - timedelta(days=1)
     with raw_driver.session() as session:
@@ -435,7 +435,7 @@ def test_a_stored_campaign_takes_an_earlier_first_seen_and_keeps_a_later_last_se
     campaign = _build(client, raw_driver)
 
     assert campaign["first"] == reports["it-seen-c.example"], "an earlier first seen applies"
-    assert campaign["last"] == stored, "the later stored last seen stays"
+    assert campaign["last"] == reports["it-seen-d.example"] < stored, "the stored last seen no indicator gives goes"
 
 
 def test_an_indicator_no_source_dated_takes_its_own_times(client, raw_driver):
@@ -462,6 +462,7 @@ def test_the_acceptance_check_on_a_graph_without_campaigns(client, raw_driver):
         "campaigns": 0,
         "members": 0,
         "edge_dated_members": 0,
+        "edges_above_level": 0,
         "campaigns_without_edge_dated_member": 0,
         "campaigns_without_edge_dated_member_names": [],
         "first_seen_after_members": 0,

@@ -962,10 +962,8 @@ Before it builds, the campaign job logs the malware many actors share, whose
 indicators count for a campaign only through a link that a record reporting them
 cites (`EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS`, default 7;
 [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), `Campaign`). The actors are counted over
-open links only: a link with no `tlp` or white, clear or green, or one that ATT&CK
-or a feed asserts beside a curated claim. A link that only curated claims at amber,
-amber+strict or red assert does not count. Every spelling of a shared malware is
-shared, linked or not. The link counts are over every link:
+open links between open nodes only (no `tlp`, white, clear or green). Every spelling
+of a shared malware is shared, linked or not. The link counts are over every link:
 
 ```bash
 docker logs edgeguard_airflow 2>&1 | grep -F '[CAMPAIGN] shared malware'
@@ -981,39 +979,14 @@ no active indicator that counts now have indicator_count 0 and no zone`), and th
 campaigns record the rule the run judged with (`shared_malware_actors`,
 `shared_malware`), which the acceptance checks judge them with.
 
-On a graph whose campaigns were built while every link counted toward sharing
-(before 2026-11-28), a malware that restricted claims lifted to the threshold is
-in the list the campaigns recorded, and the list computed now leaves it out. Until
-the next enrichment run, the checks `campaign_malware_has_evidence`,
-`campaigns_have_evidence` and `campaign_indicators_have_evidence` judge each
-campaign with its recorded list and pass; their detail names that malware under
-`shared_since_build` (`"removed": [...]`). The open count never shares a malware
-family the old count did not; `"added"` can name a spelling of a shared family that
-no actor link reaches, which the list now holds too. The next enrichment run
-rebuilds the campaigns: an actor with a restricted claim of that malware gets it
-and its indicators as members, at the claim's level; campaigns that carry no TLP
-get back the indicators of it that the old list held back (counts, sample, zones
-and sector labels can change); every campaign records the new list, and
-`shared_since_build` is gone. No wipe is needed. A campaign's dates move only
-outward, as every build moves them, but for a campaign whose `tlp` falls from
-amber, amber+strict or red: it takes the dates of the indicators it counts now, and
-none when no active indicator counts.
-
-On a graph whose campaigns were built without the rule (`shared_malware_actors`
-is null on them), the first enrichment run with it settles their links, counts
-and zones, but not their dates: `first_seen` only moves earlier and `last_seen`
-only later (not on a campaign whose `tlp` falls from a restricted level), so they
-keep the dates of the indicators the rule no longer counts, and a campaign left
-without an indicator that counts stays, inactive, where a
-fresh build creates none. A wipe and a fresh baseline (`edgeguard fresh-baseline`)
-gives the graph of a build with the rule. Short of that, delete EdgeGuard's
-campaigns with the statement below, then clear `run_enrichment_jobs` of the latest
-`edgeguard_neo4j_sync` run with its downstream tasks; the build creates them again,
-each with the `uuid` computed from its actor's name:
-
-```cypher
-MATCH (c:Campaign) WHERE c.edgeguard_managed = true DETACH DELETE c;
-```
+Every enrichment run rebuilds the campaigns from the current links and records: their
+level, members, counts, zones and dates. When the list of shared malware changed since
+the last build (a new actor link, another setting), the checks
+`campaign_malware_has_evidence`, `campaigns_have_evidence` and
+`campaign_indicators_have_evidence` judge each campaign with the list its build recorded,
+and their detail names the difference under `shared_since_build` until the next run. A
+campaign left without an indicator that counts stays, inactive, where a build from empty
+creates none.
 
 Every collector run also emits one grep-able push summary:
 
@@ -2002,6 +1975,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Campaigns: every enrichment run rebuilds level, members, counts, zones and dates from the current records; the notes on graphs built under earlier rules are gone.
 - 2026-12-24 — Node fields: the `[NODE-VIEW]` lines, what a failed batch leaves and what to do.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-24 — "Importing a curated package": importing a package again, and what `--check-graph` says about a merged name.

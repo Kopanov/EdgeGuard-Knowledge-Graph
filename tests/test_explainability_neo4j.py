@@ -47,7 +47,7 @@ FIXTURE = f"""
 CREATE (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: 'it.example', uuid: 'u-i',
         source: ['alienvault_otx'], attack_ids: ['T1086', 'T1059.001', 'T1566']}})
-CREATE (i)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'], misp_event_ids: ['5']}}]->(otx)
+CREATE (i)-[:SOURCED_FROM {{tlp: 'white', source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'], misp_event_ids: ['5']}}]->(otx)
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1059.001', uuid: 'u-t1'}})
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1566', uuid: 'u-t2'}})
 CREATE (:ThreatActor:{LABEL} {{name: 'apt29', uuid: 'u-a', source: ['alienvault_otx']}})
@@ -283,7 +283,7 @@ def _one(raw_driver, query: str) -> dict:
             row = session.run(
                 campaign_evidence.SHARED_MALWARE_QUERY, min_actors=campaign_evidence.SHARED_MALWARE_ACTORS_DEFAULT
             ).single()
-            params["shared_malware"] = campaign_evidence.shared_malware_names(row["malware"])
+            params = campaign_evidence.params(campaign_evidence.shared_malware_names(row["malware"]))
         return dict(session.run(query, params).single())
 
 

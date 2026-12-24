@@ -41,10 +41,19 @@ STIX export does not for indicators: their ``x_edgeguard_*_seen_at_source`` prop
 sources' claims only, and ``valid_from`` without a first-seen claim stays ``first_imported_at``; a
 Campaign SDO carries the campaign's dates (``stix_exporter``).
 
-Standard library only; the fragments contain no quotes.
+The API and the campaigns read the dates of an indicator from the records within a TLP level only (2026-12-24,
+``served_dates``): the open ones for a reader, those within the campaign's level for a campaign.
+
+Standard library only (the modules it reads the levels and the record entries from import nothing else when they are
+loaded); the fragments contain no quotes, but for ``served_dates``.
 """
 
 from __future__ import annotations
+
+import link_tlp
+from link_records import RECORD_TLPS, cypher_entries_of_form
+from relationship_provenance import level_rank, record_entry_rank
+from report_records import TLP_RANK
 
 
 def edge_first(rel: str) -> str:
@@ -88,3 +97,57 @@ def sample_date(edges_last: str, indicator: str) -> str:
     ``first_imported_at`` when no edge dates the indicator (``last_updated`` moves with every write,
     so it would put each node a sync just rewrote first)."""
     return f"coalesce({edges_last}, {indicator}.first_imported_at)"
+
+
+def _record_within(record: str, level: str) -> str:
+    """Cypher predicate: the record entry *record* (a map, bound to ``_sd_m``) counts within *level* (``served_dates``)."""
+    label = link_tlp.REPORT_LABELS[link_tlp.OTX_FEED]  # the one report feed that names indicators
+    unknown_counts = f"{level} >= {TLP_RANK[link_tlp.UNKNOWN_TLP_GATES_AS]}"
+    held_back = (
+        f'_sd_f STARTS WITH "{link_tlp.OTX_REF_PREFIX}" AND NOT EXISTS {{ MATCH (_sd_p:{label}) '
+        f"WHERE _sd_p.record_ref = _sd_f AND {level_rank('_sd_p.tlp')} <= {level} }} "
+        f"AND EXISTS {{ MATCH (_sd_n:{label}) }} "
+        f"AND NOT ({unknown_counts} AND NOT EXISTS {{ MATCH (_sd_u:{label}) WHERE _sd_u.record_ref = _sd_f }})"
+    )
+    return f"{record_entry_rank(record)} <= {level} AND none(_sd_f IN {record}.r WHERE {held_back})"
+
+
+def _records(edge: str) -> str:
+    """Cypher list: the record entries of the item edge *edge*, each as a map."""
+    entries = cypher_entries_of_form(f"{edge}.{RECORD_TLPS}", "_sd_q", RECORD_TLPS)
+    return f"[_sd_t IN {entries} | apoc.convert.fromJsonMap(_sd_t)]"
+
+
+def _bare_within(edge: str, level: str) -> str:
+    """Cypher predicate: the item edge *edge*, which has no record entries, counts within *level*."""
+    return f"{edge}.link_facts IS NULL AND {level_rank(f'{edge}.tlp')} <= {level}"
+
+
+def served_dates(node: str, level: str = str(TLP_RANK["green"])) -> str:
+    """Cypher list of maps ``{f, l}``: the first and last seen date of each record of the indicator *node* within
+    *level* (a rank, never below green's: the open records by default), for a reader without the levels map (build spec
+    S5-11). A record is within it by its own level (at least amber when it is closed) and by the level of each report it
+    cites (amber when the feed has report nodes and none for it). An item edge without entries counts as one record at
+    the edge's level, with the dates of ``edge_first`` and ``edge_last``. Binds ``ENTRY_PARAMS``."""
+    dated = (
+        f"[_sd_m IN {_records('_sd_e')} WHERE {_record_within('_sd_m', level)} "
+        "| {f: datetime(_sd_m.fs), l: datetime(_sd_m.ls)}]"
+    )
+    bare = (
+        f"CASE WHEN {_bare_within('_sd_e', level)} "
+        f"THEN [{{f: {edge_first('_sd_e')}, l: {edge_last('_sd_e')}}}] ELSE [] END"
+    )
+    return (
+        f"reduce(_sd_a = [], _sd_e IN [({node})-[_sd_s:SOURCED_FROM]->(:Source) | _sd_s] | _sd_a + "
+        f"CASE WHEN _sd_e.{RECORD_TLPS} IS NOT NULL THEN {dated} ELSE {bare} END)"
+    )
+
+
+def whole_edge_within(edge: str, level: str) -> str:
+    """Cypher predicate: every record of the item edge *edge* counts within *level* (``served_dates`` leaves none out),
+    so the dates on the edge itself are those of these records. Binds ``ENTRY_PARAMS``."""
+    return (
+        f"CASE WHEN {edge}.{RECORD_TLPS} IS NULL THEN {_bare_within(edge, level)} "
+        f"ELSE size([_sd_m IN {_records(edge)} WHERE {_record_within('_sd_m', level)} | 1]) "
+        f"= size({edge}.{RECORD_TLPS}) END"
+    )
