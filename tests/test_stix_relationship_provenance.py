@@ -164,7 +164,7 @@ class TestMerge:
         merged = sx._merge_rel_props([{"sources": ["nvd"]}, {"match_type": "cve_tag", "sources": "misp"}])
         assert merged == {"sources": ["misp", "nvd"], "match_type": "cve_tag"}
 
-    @pytest.mark.parametrize("value, expected", [(None, {}), ([], {}), ([None, {}], {}), ([MITRE], MITRE)])
+    @pytest.mark.parametrize("value, expected", [(None, {}), ([], {}), ([None, {}], {}), ([None, MITRE], MITRE)])
     def test_single_or_empty(self, value, expected):
         assert sx._merge_rel_props(value) == expected
 
@@ -551,6 +551,7 @@ SAME_REPORT = {
     "updated_at": "2026-10-18T07:30:00+00:00",
 }
 OWN_CLAIM = {
+    "edgeguard_managed": True,
     "edge_type": "EXPLOITS",
     "match_type": "cve_tag",
     "confidence_score": 1.0,
@@ -695,6 +696,10 @@ class TestRelationshipTlp:
             ((stix2.TLP_WHITE, stix2.TLP_GREEN), None, stix2.TLP_GREEN),
             ((stix2.TLP_WHITE, stix2.TLP_WHITE), "clear", stix2.TLP_WHITE),
             ((stix2.TLP_WHITE, stix2.TLP_WHITE), "not-a-level", stix2.TLP_AMBER),
+            # The form of a MISP tag, which a partner may write.
+            ((stix2.TLP_WHITE, stix2.TLP_WHITE), "TLP:RED", stix2.TLP_RED),
+            ((stix2.TLP_WHITE, stix2.TLP_WHITE), "tlp:amber+strict", stix2.TLP_RED),
+            ((stix2.TLP_WHITE, stix2.TLP_WHITE), "tlp:green", stix2.TLP_GREEN),
         ],
     )
     def test_sro_takes_the_most_restrictive_of_its_ends_and_the_link(self, ends, rel_tlp, expected):
@@ -703,23 +708,118 @@ class TestRelationshipTlp:
         sro = exporter._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, rel)
         assert sro["object_marking_refs"] == [expected.id]
 
-    def test_merging_two_edges_keeps_the_more_restrictive_marking_in_either_order(self):
-        markings = []
-        for first, second in ((OTX_ATTRIBUTION, AMBER_CURATED), (AMBER_CURATED, OTX_ATTRIBUTION)):
+    def _one_sro(self, first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+        """The SRO of an actor's ``ATTRIBUTED_TO`` *first* and ``USES_MALWARE`` *second*, two graph edges that express
+        one STIX relationship; the same whichever comes first."""
+        merged = []
+        for swapped in (False, True):
             exporter = self._exporter_with_marked_ends()
             objects: Dict[str, Dict[str, Any]] = {}
-            # ATTRIBUTED_TO (a feed edge) and USES_MALWARE (a curated claim) are one SRO
-            exporter._add(objects, exporter._edge_to_sro("ATTRIBUTED_TO", self.MALWARE, self.ACTOR, first))
-            exporter._add(objects, exporter._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, second))
-            (merged,) = objects.values()
-            markings.append(merged["object_marking_refs"])
-        assert markings == [[stix2.TLP_AMBER.id], [stix2.TLP_AMBER.id]]
+            sros = [
+                exporter._edge_to_sro("ATTRIBUTED_TO", self.MALWARE, self.ACTOR, first),
+                exporter._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, second),
+            ]
+            for sro in reversed(sros) if swapped else sros:
+                exporter._add(objects, sro)
+            (one,) = objects.values()
+            merged.append(one)
+        assert merged[0] == merged[1]
+        return merged[0]
 
-    def test_edges_behind_one_sro_keep_the_most_restrictive_tlp(self):
-        assert sx._merge_rel_props([AMBER_CURATED, OTX_ATTRIBUTION])["tlp"] == "amber"
-        assert sx._merge_rel_props([OTX_ATTRIBUTION, AMBER_CURATED])["tlp"] == "amber"
-        assert sx._merge_rel_props([dict(CURATED, tlp="RED"), AMBER_CURATED])["tlp"] == "red"
+    def test_an_open_statement_stays_open_beside_a_restricted_one(self):
+        """The SRO of an open feed link and an amber claim is the open link's: marked white, and nothing of the amber
+        edge is on it."""
+        times = {"created_at": "2026-10-01T00:00:00+00:00", "updated_at": "2026-12-01T00:00:00+00:00"}
+        alone = self._exporter_with_marked_ends()._edge_to_sro(
+            "ATTRIBUTED_TO", self.MALWARE, self.ACTOR, OTX_ATTRIBUTION
+        )
+        for amber in (AMBER_CURATED, dict(AMBER_CURATED, confidence_score=1.0, **times), dict(CURATED, tlp="red")):
+            sro = self._one_sro(OTX_ATTRIBUTION, amber)
+            assert sro["object_marking_refs"] == [stix2.TLP_WHITE.id]
+            assert sro == alone
+
+    def test_a_white_and_a_green_statement_are_one_open_sro(self):
+        sro = self._one_sro(dict(OTX_ATTRIBUTION, tlp="white"), dict(CURATED, tlp="green"))
+        assert sro["object_marking_refs"] == [stix2.TLP_WHITE.id]
+        assert sro["x_edgeguard_sources"] == ["alienvault_otx", "coreideas"]
+
+    def test_restricted_statements_alone_take_the_least_restrictive_level(self):
+        sro = self._one_sro(dict(OTX_ATTRIBUTION, tlp="red"), AMBER_CURATED)
+        assert sro["object_marking_refs"] == [stix2.TLP_AMBER.id]
+        assert sro["x_edgeguard_sources"] == ["coreideas"], "nothing of the red edge on an amber object"
+
+    @pytest.mark.parametrize("partner_tlp", [None, "white", "amber"])
+    @pytest.mark.parametrize("own_tlp", ["white", "amber"])
+    def test_a_partner_s_link_is_never_folded_with_an_own_one(self, partner_tlp, own_tlp):
+        """A pair that holds both is the partner's link alone, with its level and lists."""
+        own = dict(OTX_ATTRIBUTION, tlp=own_tlp, edgeguard_managed=True)
+        partner = {"sources": ["partner"], "confidence_score": 0.3}
+        if partner_tlp:
+            partner.update(tlp=partner_tlp, edgeguard_managed=False)
+        assert sx._merge_rel_props([own, partner]) == sx._merge_rel_props([partner, own]) == partner
+        sro = self._one_sro(own, partner)
+        amber = partner_tlp == "amber"
+        assert sro["object_marking_refs"] == [(stix2.TLP_AMBER if amber else stix2.TLP_WHITE).id]
+        assert (sro["x_edgeguard_sources"], sro["confidence"]) == (["partner"], 30)
+        assert "external_references" not in sro
+
+    def test_a_partner_s_link_without_properties_counts_as_one(self):
+        own = dict(OTX_ATTRIBUTION, tlp="amber", edgeguard_managed=True)
+        assert sx._merge_rel_props([own, {}]) == sx._merge_rel_props([{}, own]) == {}
+
+    @pytest.mark.parametrize("pair_tlp, sources", [("amber", ["alienvault_otx"]), (None, ["alienvault_otx", "misp"])])
+    def test_two_own_links_merged_first_are_still_own_ones(self, pair_tlp, sources):
+        """The two ``EXPLOITS`` links of an indicator (to the ``CVE`` and to the ``Vulnerability`` of one id) become one
+        map first, which then meets the ``INDICATES`` link of the same SRO."""
+        tag = {"match_type": "cve_tag", "confidence_score": 0.5, "edgeguard_managed": True}
+        tag = {**tag, "tlp": pair_tlp} if pair_tlp else {**tag, "sources": ["misp"]}
+        both = sx._merge_rel_props([dict(tag), dict(tag)])
+        assert both["edgeguard_managed"] is True
+        merged = sx._merge_rel_props([both, dict(OTX_ATTRIBUTION, edgeguard_managed=True)])
+        assert "tlp" not in merged and merged["sources"] == sources
+        assert merged["match_type"] == OTX_ATTRIBUTION["match_type"]
+        partner = sx._merge_rel_props([{"sources": ["partner"]}, {"sources": ["partner"]}])
+        assert "edgeguard_managed" not in partner
+
+    @pytest.mark.parametrize("level", ["amber", "amber+strict", "red", "not-a-level"])
+    @pytest.mark.parametrize("label", ["coreideas_curated", "otx_pulse", "mitre_explicit"])
+    def test_a_restricted_link_names_no_kind_of_evidence(self, level, label):
+        """Some labels are a source's own (``coreideas_curated``), so a link only restricted records state has none."""
+        rel = {"match_type": label, "confidence_score": 0.85, "tlp": level, "edgeguard_managed": True}
+        sro = self._exporter_with_marked_ends()._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, rel)
+        assert "x_edgeguard_match_type" not in sro and sro["confidence"] == 85
+        assert not [word for word in ("coreideas", "otx", "mitre") if word in json.dumps(sro)]
+        for kept in (dict(rel, tlp="green"), dict(rel, edgeguard_managed=False), dict(rel, tlp=None)):
+            sro = self._exporter_with_marked_ends()._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, kept)
+            assert sro["x_edgeguard_match_type"] == label, "an open link's label, and a partner's own"
+        campaign = dict(rel, match_type="campaign_grouping")
+        sro = self._exporter_with_marked_ends()._edge_to_sro("USES_MALWARE", self.ACTOR, self.MALWARE, campaign)
+        assert sro["x_edgeguard_match_type"] == "campaign_grouping", "EdgeGuard's own derivation"
+
+    def test_a_second_export_reads_no_edge_of_the_first(self):
+        """One exporter serves many requests: an edge that is gone from the graph is on no later object."""
+
+        def row(*used):
+            nodes = {"seed": {"name": "apt29", "tlp": "white"}}
+            pairs = {"malware": [OTX_ATTRIBUTION], "uses_malware": list(used)}
+            lists = ("malware", "actor_tech", "mal_tech", "campaigns", "uses_malware", "tools", "exploits", "sectors")
+            malware = {"name": "cozycar", "tlp": "white"}
+            return {**nodes, **{name: [_pair(malware, rel) for rel in pairs.get(name, [])] for name in lists}}
+
+        exporter = _exporter(row(MITRE))
+        (first,) = _sros(exporter.export_threat_actor("apt29"))
+        assert first["x_edgeguard_sources"] == ["alienvault_otx", "mitre_attck"]
+        exporter._run = lambda *_a, **_k: [row(CURATED)]
+        (second,) = _sros(exporter.export_threat_actor("apt29"))
+        assert second["x_edgeguard_sources"] == ["alienvault_otx", "coreideas"]
+
+    def test_edges_behind_one_sro_give_the_least_restrictive_tlp(self):
+        assert sx._merge_rel_props([AMBER_CURATED, OTX_ATTRIBUTION]) == OTX_ATTRIBUTION
+        assert sx._merge_rel_props([OTX_ATTRIBUTION, AMBER_CURATED]) == OTX_ATTRIBUTION
+        assert sx._merge_rel_props([dict(CURATED, tlp="RED"), AMBER_CURATED])["tlp"] == "amber"
+        assert sx._merge_rel_props([dict(CURATED, tlp="no level"), dict(MITRE, tlp="red")])["tlp"] == "no level"
         assert "tlp" not in sx._merge_rel_props([CURATED, OTX_ATTRIBUTION])
+        assert "tlp" not in sx._merge_rel_props([dict(CURATED, tlp="green"), OTX_ATTRIBUTION]), "no level is white"
 
     def test_actor_bundle_marks_the_curated_link_amber(self):
         white = {"tlp": "white"}
@@ -741,7 +841,7 @@ class TestRelationshipTlp:
         assert marking == {"vulnerability": [stix2.TLP_AMBER.id], "attack-pattern": [stix2.TLP_WHITE.id]}
         assert stix2.TLP_AMBER.id in objects, "the bundle carries the marking definition it references"
 
-    def test_cve_bundle_marks_a_curated_edge_to_one_twin(self):
+    def test_a_curated_claim_about_one_cve_twin_does_not_restrict_the_feed_link_to_the_other(self):
         row = {
             "seed": {"cve_id": "CVE-2023-4966", "tlp": "white"},
             "indicators": [],
@@ -753,4 +853,5 @@ class TestRelationshipTlp:
         bundle = _exporter(row).export_cve("CVE-2023-4966")
         stix2.parse(json.dumps(bundle), allow_custom=True)
         (sro,) = _sros(bundle)
-        assert sro["object_marking_refs"] == [stix2.TLP_AMBER.id]
+        assert sro["object_marking_refs"] == [stix2.TLP_WHITE.id]
+        assert sro["x_edgeguard_sources"] == ["alienvault_otx"]

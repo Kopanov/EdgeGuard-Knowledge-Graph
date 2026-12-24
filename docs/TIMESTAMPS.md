@@ -333,7 +333,7 @@ gives byte-identical objects:
 | Every SDO (`_producer_created_modified`) | Concept 3 (`n.first_imported_at`), else `n.created_at` (a Campaign, or a Sector created by the sync) | The later of `created` and concept 4 (`n.last_updated`) |
 | Indicator SDO (`_indicator_created_modified`) | As every SDO | The latest of `created`, `n.last_recorded_at` and `n.aging_since` |
 | Relationship SRO (`_relationship_created_modified`) | `r.created_at`, else `r.imported_at` | The later of `created` and `r.updated_at` |
-| SRO behind several graph relationships (edges to the `CVE` and `Vulnerability` nodes of one CVE; `ATTRIBUTED_TO` and `USES_MALWARE`) | The earliest `created` of the edges | The latest `modified` of the edges |
+| SRO behind several graph relationships (edges to the `CVE` and `Vulnerability` nodes of one CVE; `ATTRIBUTED_TO` and `USES_MALWARE`) | The earliest `created` of the edges the object is built from (`_merge_rel_props`: a partner's edge alone, else the open ones, else those of the least restrictive level) | Their latest `modified` |
 | Any object without one of these times | `2026-10-11T00:00:00.000Z` (`_PROVENANCE_OBJECTS_CREATED`) | The later of `created` and the `modified` source above |
 | Producer identity, extension definition | Fixed constants in the code | Fixed constants, moved forward when the object's content changes |
 

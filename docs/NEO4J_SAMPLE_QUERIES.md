@@ -8,6 +8,15 @@ Run these in Neo4j Browser (e.g. `http://localhost:7474`).
 > `tests/test_cypher_query_catalog.py::_TI_GRAPHRAG` and runs against the
 > live graph via `scripts/run_cypher_catalog_http.py`.
 
+> **Restricted data.** Neo4j Browser passes no TLP gate: these queries also return
+> nodes and links that only amber or red records state. Before you pass a result on,
+> keep the open ones: `n.tlp IN ['white', 'clear', 'green']` on every node and
+> `coalesce(r.tlp, 'white') IN ['white', 'clear', 'green']` on every link (a link
+> without `tlp` is open). `sources`, `source_refs` and `misp_event_ids` on a link name
+> open records only, so they are empty on a link only restricted records state; never
+> pass on the lists that name the restricted ones
+> ([RESILMESH_INTEROPERABILITY.md § 3.3](RESILMESH_INTEROPERABILITY.md)).
+
 ---
 
 ## Basic Stats
@@ -495,10 +504,11 @@ RETURN a.record_id, r.affected_product_names, r.affected_product_count, r.affect
 
 *Save queries to test the prototype*
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — A note on restricted data: the open-node and open-link filters for results that are passed on.
 - 2026-12-23 — Technique links: no step number for the OTX-reported ones (the link compiler writes them).
 - 2026-11-30 — Technique and same-report samples: filter on `r.tlp` for open links; the `source_refs` of an OTX technique link are the reports that state the pair.
 - 2026-11-28 — Samples: exploit URLs of KEV CVEs, techniques and software by ATT&CK platform, revoked ids a technique replaces; a platform filter now works, and `detection` is absent.
