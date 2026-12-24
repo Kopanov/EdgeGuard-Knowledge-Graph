@@ -40,9 +40,11 @@ indicator that ``INDICATES`` no shared malware. The names of the shared malware 
 ``$shared_malware``; an empty list (setting 0) turns the rule off. The acceptance checks judge each
 campaign with the list the build recorded on it (``recorded_shared_malware``).
 
-Levels (2026-12-24). A campaign is as restricted as what it rests on: its level is the most restrictive one of its
-evidence links, and of their two nodes when one of those is restricted (``links_level``; a node only restricted records
-give is served nowhere, so a link to it cannot make an open campaign). A green node alone makes no campaign green: the
+Levels (2026-12-24). A campaign rests on the least restrictive of its actor's evidence links, and on those only
+(``campaign_links``): with one open link it is open and holds what its open links give, as if the restricted ones were
+not there; it is restricted only when every link is, and then rests on those of the least level. The level of a link is
+the most restrictive one of the link and its two nodes (``link_level``; a node only restricted records give is served
+nowhere, so a link to it cannot make an open campaign). A green node alone makes no campaign green: the
 record that states a white link names both nodes. A node without a ``tlp`` counts as white here, whatever
 ``EDGEGUARD_DEFAULT_TLP``; only one a partner created and no record of EdgeGuard's names has none. What a campaign counts is within its level, and never below what is open:
 
@@ -55,9 +57,13 @@ record that states a white link names both nodes. A node without a ``tlp`` count
 * an ``INDICATES`` link above the campaign's level does not mark the indicator as one of a shared malware;
 * only open links between open nodes count toward sharing (``open_tlp``), so a restricted record moves no list.
 
-A partner's campaign link (``edgeguard_managed`` not true) is never written, marked or deleted: a pair that holds
-one is left to the partner, and EdgeGuard's own link there goes (``partner_holds``). It goes only with a campaign of EdgeGuard's own
-that has no evidence left.
+A campaign whose evidence is less restricted than before is built anew, not changed, so nothing its restricted
+evidence gave stays on it, and none exists that open evidence alone does not give.
+
+A campaign a partner created is left as it is, whatever its name (``partner_campaign``), and EdgeGuard links nothing to
+it. A partner's campaign link (``edgeguard_managed`` not true) is never written, marked or deleted: a pair that holds
+one is left to the partner, and EdgeGuard's own link there goes (``partner_holds``). It goes only with a campaign of
+EdgeGuard's own that is deleted (no evidence left, or built anew).
 
 Standard library only: the acceptance script imports it without the driver or the configuration
 (``report_records``, for the open TLP levels, and ``source_registry``, for the curated sources, import the
@@ -79,7 +85,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 import indicator_seen_dates
 from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
 from link_tlp import CURATED_SOURCES  # noqa: F401  re-exported
-from relationship_provenance import entry_key, entry_level, level_rank, record_entry_rank
+from relationship_provenance import capped_event_ids, entry_key, entry_level, level_rank, record_entry_rank
 from report_records import PUBLIC_TLP, TLP_LEVELS, TLP_RANK
 
 # The relationship types a campaign rests on, between its actor and a malware.
@@ -116,7 +122,7 @@ SHARED = "$shared_malware"
 
 def recorded_shared_malware(campaign: str) -> str:
     """Cypher: the shared malware the build that last wrote ``campaign`` judged with (2026-11-06,
-    ``c.shared_malware``), else ``$shared_malware`` (a campaign a partner created, or one built before)."""
+    ``c.shared_malware``), else ``$shared_malware`` (a campaign built before)."""
     return f"coalesce({campaign}.shared_malware, $shared_malware)"
 
 
@@ -150,11 +156,15 @@ def level_of(node_or_link: str) -> str:
     return f"apoc.coll.max([{OPEN_RANK}, {rank(f'{node_or_link}.tlp')}])"
 
 
+def link_level(link: str) -> str:
+    """Cypher: the level (as ``level_of``) of an evidence link: the most restrictive one of ``link`` and its nodes."""
+    ranks = ", ".join(rank(f"{part}.tlp") for part in (link, f"startNode({link})", f"endNode({link})"))
+    return f"apoc.coll.max([{OPEN_RANK}, {ranks}])"
+
+
 def links_level(links: str) -> str:
-    """Cypher: the level (as ``level_of``) of what rests on the list of links ``links``: the most restrictive one of the
-    links and, when restricted, of their nodes."""
-    of_one = f"{rank('_ll.tlp')}, {rank('startNode(_ll).tlp')}, {rank('endNode(_ll).tlp')}"
-    return f"reduce(_lm = {OPEN_RANK}, _ll IN {links} | apoc.coll.max([_lm, {of_one}]))"
+    """Cypher: the level of what rests on every link of the list ``links``: the most restrictive ``link_level``."""
+    return f"reduce(_lm = {OPEN_RANK}, _ll IN {links} | apoc.coll.max([_lm, {link_level('_ll')}]))"
 
 
 def restricted_level_name(level: str) -> str:
@@ -163,24 +173,31 @@ def restricted_level_name(level: str) -> str:
     return f"CASE WHEN {level} > {OPEN_RANK} THEN [{names}][{level} - {OPEN_RANK + 1}] END"
 
 
+def links_tlp(links: str) -> str:
+    """Cypher: the ``tlp`` of what rests on the list of links ``links`` (a campaign, a campaign link): the name of
+    ``links_level`` when it is restricted, else green when one of the links is, white when one has a ``tlp``, and null
+    when none has. Read by the builder and check 18d; single quotes only (``apoc.periodic.iterate``)."""
+    green = f"any(_lg IN {links} WHERE {rank('_lg.tlp')} = {OPEN_RANK})"
+    open_name = f"CASE WHEN {green} THEN 'green' WHEN any(_lg IN {links} WHERE _lg.tlp IS NOT NULL) THEN 'white' END"
+    return f"[_ll_r IN [{links_level(links)}] | coalesce({restricted_level_name('_ll_r')}, {open_name})][0]"
+
+
 def partner_holds(start: str, rel_type: str, end: str) -> str:
     """Cypher predicate: a partner's ``rel_type`` link (``edgeguard_managed`` not true) joins ``start`` and ``end``."""
     return f"EXISTS {{ MATCH ({start})-[_ph:{rel_type}]->({end}) WHERE NOT coalesce(_ph.edgeguard_managed = true, false) }}"
 
 
 def own_campaign_of(actor: str, campaign: str) -> str:
-    """Cypher predicate: ``campaign`` is the one of ``actor``: by the actor's name on it, or, on a campaign a partner
-    created (it has no ``actor_name``), by the name the builder finds it with."""
-    named = f"{campaign}.actor_name IS NULL AND {campaign}.name = {actor}.name + ' Campaign'"
-    return f"coalesce({campaign}.actor_name = {actor}.name OR ({named}), false)"
+    """Cypher predicate: ``campaign`` is the one EdgeGuard built for ``actor``. One a partner created is no actor's,
+    whatever its name."""
+    return f"coalesce({campaign}.edgeguard_managed = true AND {campaign}.actor_name = {actor}.name, false)"
 
 
-def actor_name_of(campaign: str) -> str:
-    """Cypher: the name of the actor ``campaign`` is of, as ``own_campaign_of`` finds it, for a look-up by name."""
-    by_name = (
-        f"CASE WHEN {campaign}.name ENDS WITH ' Campaign' THEN left({campaign}.name, size({campaign}.name) - 9) END"
-    )
-    return f"coalesce({campaign}.actor_name, {by_name})"
+def partner_campaign(actor: str) -> str:
+    """Cypher predicate: a campaign a partner created has the name the builder gives the campaign of ``actor``. It is
+    left as it is, and the actor gets no other (the name is unique)."""
+    named = f"(_pc:Campaign {{name: {actor}.name + ' Campaign'}})"
+    return f"EXISTS {{ MATCH {named} WHERE NOT coalesce(_pc.edgeguard_managed = true, false) }}"
 
 
 def indicator_within(indicator: str, indicates: str, level: str) -> str:
@@ -236,62 +253,74 @@ def link_counts(link: str, malware: str, shared: str = SHARED) -> str:
     )
 
 
-def evidence_links(actor: str, malware: Optional[str] = None, shared: str = SHARED) -> str:
-    """Cypher list of the evidence links between ``actor`` and ``malware`` (a bound variable, or any
-    malware when None) that are campaign evidence (``link_counts``)."""
-    node, name = (malware, malware) if malware else ("_em:Malware", "_em")
+def campaign_links(actor: str, shared: str = SHARED) -> str:
+    """Cypher list of the links the campaign of ``actor`` rests on: of its evidence links to a malware (``link_counts``)
+    those of the least restrictive level among them (2026-12-24, module docstring), so ``links_level`` of the list is
+    the campaign's level. Empty when the actor has no evidence."""
+    links = (
+        f"[({actor})<-[_ev:ATTRIBUTED_TO]-(_em:Malware) WHERE {link_counts('_ev', '_em', shared)} | _ev] + "
+        f"[({actor})-[_ev:USES_MALWARE]->(_em:Malware) WHERE {link_counts('_ev', '_em', shared)} | _ev]"
+    )
+    least = f"apoc.coll.min([_ll IN _al | {link_level('_ll')}])"
+    kept = f"[_cl IN _al WHERE {link_level('_cl')} = _lv]"
+    return f"[_al IN [{links}] | [_lv IN [{least}] | {kept}][0]][0]"
+
+
+def malware_of(links: str) -> str:
+    """Cypher list of the malware at the ends of the evidence links ``links`` (``campaign_links``), each once: the
+    members of the campaign."""
+    end = "CASE type(_ml) WHEN 'USES_MALWARE' THEN endNode(_ml) ELSE startNode(_ml) END"
+    return f"apoc.coll.toSet([_ml IN {links} | {end}])"
+
+
+def links_of(links: str, malware: str) -> str:
+    """Cypher list of those of the evidence links ``links`` that join ``malware``."""
+    return f"[_ol IN {links} WHERE {malware} IN [startNode(_ol), endNode(_ol)]]"
+
+
+def has_evidence(actor: str, shared: str = SHARED) -> str:
+    """Cypher predicate: ``actor`` has an evidence link to a malware, at any level (``link_counts``): it has a campaign."""
     return (
-        f"[({actor})<-[_ev:ATTRIBUTED_TO]-({node}) WHERE {link_counts('_ev', name, shared)} | _ev] + "
-        f"[({actor})-[_ev:USES_MALWARE]->({node}) WHERE {link_counts('_ev', name, shared)} | _ev]"
+        f"(EXISTS {{ MATCH ({actor})<-[_hv:ATTRIBUTED_TO]-(_hm:Malware) WHERE {link_counts('_hv', '_hm', shared)} }} OR "
+        f"EXISTS {{ MATCH ({actor})-[_hv:USES_MALWARE]->(_hm:Malware) WHERE {link_counts('_hv', '_hm', shared)} }})"
     )
 
 
-def member_malware(actor: str, shared: str = SHARED) -> str:
-    """Cypher list of the malware with an evidence link to ``actor`` that is campaign evidence, each once."""
-    return (
-        f"apoc.coll.toSet([({actor})<-[_mv:ATTRIBUTED_TO]-(_mm:Malware) WHERE {link_counts('_mv', '_mm', shared)} "
-        f"| _mm] + [({actor})-[_mv:USES_MALWARE]->(_mm:Malware) WHERE {link_counts('_mv', '_mm', shared)} | _mm])"
-    )
+def indicator_joins(indicator: str, malware: str, links: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
+    """Cypher predicate: ``indicator``, which ``INDICATES`` the member ``malware``, joins the campaign that rests on the
+    evidence links ``links`` (``campaign_links``) through it: the indicator ``INDICATES`` no shared malware, or one of
+    those links to the member counts for it (``counts_for``)."""
+    joined = f"{malware} IN [startNode(_jv), endNode(_jv)] AND {report_scoped('_jv', indicator)}"
+    return f"(NOT {indicates_shared(indicator, shared, level)} OR any(_jv IN {links} WHERE {joined}))"
 
 
-def has_evidence(actor: str, malware: Optional[str] = None, shared: str = SHARED) -> str:
-    """Cypher predicate: ``actor`` has an evidence link to ``malware`` (a bound variable, or any malware
-    when None) that is campaign evidence (``link_counts``)."""
-    node, name = (malware, malware) if malware else ("_hm:Malware", "_hm")
-    return (
-        f"(EXISTS {{ MATCH ({actor})<-[_hv:ATTRIBUTED_TO]-({node}) WHERE {link_counts('_hv', name, shared)} }} OR "
-        f"EXISTS {{ MATCH ({actor})-[_hv:USES_MALWARE]->({node}) WHERE {link_counts('_hv', name, shared)} }})"
-    )
-
-
-def indicator_joins(indicator: str, malware: str, actor: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
-    """Cypher predicate: ``indicator``, which ``INDICATES`` the member ``malware``, joins ``actor``'s
-    campaign through it: the indicator ``INDICATES`` no shared malware, or an evidence link between the
-    actor and the member counts for it (``counts_for``)."""
-    return (
-        f"(NOT {indicates_shared(indicator, shared, level)} OR "
-        f"EXISTS {{ MATCH ({malware})-[_jv:ATTRIBUTED_TO]->({actor}) WHERE {report_scoped('_jv', indicator)} }} OR "
-        f"EXISTS {{ MATCH ({actor})-[_jv:USES_MALWARE]->({malware}) WHERE {report_scoped('_jv', indicator)} }})"
-    )
-
-
-def indicator_paths(indicator: str, actor: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
+def indicator_paths(indicator: str, actor: str, links: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
     """Cypher list of the paths from ``indicator`` to ``actor`` through a member malware, each as
-    ``[INDICATES link, evidence link]``, through an evidence link that counts for the indicator and an ``INDICATES``
-    link within the campaign level ``level``."""
-    where = f"{rank('_xi.tlp')} <= {level} AND {counts_for('_xa', indicator, shared, level)}"
+    ``[INDICATES link, evidence link]``: the first within the campaign level ``level``, the second one of the evidence
+    links ``links`` the campaign rests on (``campaign_links``) that counts for the indicator."""
+    where = f"{rank('_xi.tlp')} <= {level} AND _xa IN {links} AND {counts_for('_xa', indicator, shared, level)}"
     return (
         f"[({indicator})-[_xi:INDICATES]->(_xm:Malware)-[_xa:ATTRIBUTED_TO]->({actor}) WHERE {where} | [_xi, _xa]] + "
         f"[({indicator})-[_xi:INDICATES]->(_xm:Malware)<-[_xa:USES_MALWARE]-({actor}) WHERE {where} | [_xi, _xa]]"
     )
 
 
-def candidates(members: str, actor: str, level: str, shared: str = SHARED) -> str:
-    """Cypher clauses: one row per malware of the list ``members`` and indicator ``i`` that counts for the campaign of
-    ``actor`` through it, active or not (``i`` null for a member without one). The builder and check 18d read them."""
+def has_active_candidate(members: str, links: str, level: str, shared: str = SHARED) -> str:
+    """Cypher predicate: an active indicator counts for the campaign that rests on the evidence links ``links``, through
+    one of its members ``members`` (``malware_of``): the builder builds the campaign, and one that exists is active."""
+    return (
+        f"any(_am IN {members} WHERE EXISTS {{ MATCH (_am)<-[_cx:INDICATES]-(_ci:Indicator) WHERE _ci.active = true "
+        f"AND {indicator_within('_ci', '_cx', level)} AND {indicator_joins('_ci', '_am', links, shared, level)} }})"
+    )
+
+
+def candidates(members: str, links: str, level: str, shared: str = SHARED) -> str:
+    """Cypher clauses: one row per malware of the list ``members`` and indicator ``i`` that counts for the campaign that
+    rests on the evidence links ``links`` through it, active or not (``i`` null for a member without one). The builder and
+    check 18d read them."""
     return (
         f"UNWIND {members} AS _member OPTIONAL MATCH (_member)<-[_ix:INDICATES]-(i:Indicator) "
-        f"WHERE {indicator_within('i', '_ix', level)} AND {indicator_joins('i', '_member', actor, shared, level)} "
+        f"WHERE {indicator_within('i', '_ix', level)} AND {indicator_joins('i', '_member', links, shared, level)} "
     )
 
 
@@ -307,26 +336,48 @@ def edge_within(edge: str, level: str) -> str:
     return single_quoted(indicator_seen_dates.whole_edge_within(edge, level))
 
 
-def dated(keep: str, level: str) -> str:
+def is_date(value: str) -> str:
+    """Cypher predicate: ``value`` is a date with a time zone, as every EdgeGuard writer stores one."""
+    return f"{value} IS :: ZONED DATETIME NOT NULL"
+
+
+def dated(keep: str, level: str, campaign: str) -> str:
     """Cypher clauses: ``i_first`` and ``i_last``, the first and last seen date of the indicator ``i`` of each row
-    (``indicator_seen_dates``; over its records first, then the fallback on the node), beside the variables ``keep``."""
+    (``indicator_seen_dates``; over its records first, then the fallback on the node), beside the variables ``keep``.
+    Null for an indicator that never counted for ``campaign``: it is not active, and no ``retired_at`` says that it expired
+    since the campaign was built. A value that is no date with a time zone is left out: a partner may store a text on
+    its own indicator or link, which no comparison and no ``truncate`` takes."""
     first, last = indicator_seen_dates.first_seen("_rf", "i"), indicator_seen_dates.last_seen("_rl", "i")
     return (
         f"WITH {keep}, i, CASE WHEN i IS NULL THEN [] ELSE {seen_dates('i', level)} END AS _dates "
-        f"WITH {keep}, i, apoc.coll.min([_d IN _dates | _d.f]) AS _rf, apoc.coll.max([_d IN _dates | _d.l]) AS _rl "
-        f"WITH {keep}, i, {first} AS i_first, {last} AS i_last "
+        f"WITH {keep}, i, apoc.coll.min([_d IN _dates WHERE {is_date('_d.f')} | _d.f]) AS _rf, "
+        f"apoc.coll.max([_d IN _dates WHERE {is_date('_d.l')} | _d.l]) AS _rl "
+        f"WITH {keep}, i, {first} AS _first, {last} AS _last, "
+        f"coalesce(i.active = true, false) OR coalesce(i.retired_at >= {campaign}.created_at, false) AS _counted "
+        f"WITH {keep}, i, CASE WHEN _counted AND {is_date('_first')} THEN _first END AS i_first, "
+        f"CASE WHEN _counted AND {is_date('_last')} THEN _last END AS i_last "
     )
 
 
 def date_given(campaign: str, prop: str, value: str) -> str:
     """Cypher aggregate, a boolean: whether some row's date ``value`` (``i_first`` or ``i_last`` of ``dated``) is, to the
-    second, the date ``prop`` stored on ``campaign``; never for a campaign EdgeGuard did not create. A stored date that
+    second, the date ``prop`` stored on ``campaign``. A stored date that
     no indicator of the campaign gives any more came from evidence that is gone or above the campaign's level."""
     stored = f"{campaign}.{prop}"
-    both = f"{campaign}.edgeguard_managed = true AND {value} IS NOT NULL AND {stored} IS NOT NULL"
+    both = f"{value} IS NOT NULL AND {is_date(stored)}"
     same = f"datetime.truncate('second', {value}) = datetime.truncate('second', {stored})"
-    # A CASE in a CASE: ``truncate`` raises on a null, and AND does not stop at its first false operand.
+    # A CASE in a CASE: ``truncate`` raises on a null or a text, and AND does not stop at its first false operand.
     return f"coalesce(max(CASE WHEN {both} THEN CASE WHEN {same} THEN 1 END END) = 1, false)"
+
+
+def date_left(campaign: str, prop: str, value: str, active: str = "false") -> str:
+    """Cypher aggregate: the date that replaces one no indicator gives any more (``date_given``): the earliest
+    (``first_seen``) or latest ``value`` of the indicators that are ``active``, and of the expired ones whose date lies
+    within the stored one. An expired indicator outside it joined after it expired (the dates only widen), so its date
+    would be one the campaign never had; it is taken only when no other indicator is left. Null when none is left that
+    has a date (``dated``)."""
+    pick, beyond = ("min", "<") if prop == "first_seen" else ("max", ">")
+    return f"coalesce({pick}(CASE WHEN {active} OR NOT {value} {beyond} {campaign}.{prop} THEN {value} END), {pick}({value}))"
 
 
 def evidence_types(links: str) -> str:
@@ -414,22 +465,24 @@ SHARED_LINKS_QUERY = (
     "sum(CASE WHEN scoped THEN 1 ELSE 0 END) AS report_scoped_links ORDER BY link_type"
 )
 
-# The actors ``build_campaign_nodes`` builds a campaign for: an evidence link to a malware that an
-# active indicator indicates, counting for that indicator (2026-11-06: for an indicator of a shared
-# malware only when the link's record reported it; 2026-12-24: an indicator within the level of the actor's
-# evidence). The baseline postcheck counts them (INV-1: such
-# actors and no campaign mean the builder failed). Parameters: ``params``.
+# The actors ``build_campaign_nodes`` builds a campaign for: those with evidence for which an active indicator counts
+# (``has_active_candidate``, which the builder reads too), but not one whose campaign a partner created. The baseline
+# postcheck counts them (INV-1: such actors and no campaign of EdgeGuard's mean the builder failed). Parameters:
+# ``params``.
 QUALIFYING_ACTORS_QUERY = (
-    "MATCH (a:ThreatActor) WITH a, " + links_level("(" + evidence_links("a") + ")") + " AS _ql_l "
-    "WHERE EXISTS { MATCH (a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-    + indicator_within("i", "_qi", "_ql_l")
+    "MATCH (a:ThreatActor) WHERE NOT "
+    + partner_campaign("a")
     + " AND "
-    + counts_for("_ql", "i", level="_ql_l")
-    + " } OR EXISTS { MATCH (a)-[_ql:USES_MALWARE]->(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-    + indicator_within("i", "_qi", "_ql_l")
-    + " AND "
-    + counts_for("_ql", "i", level="_ql_l")
-    + " } RETURN count(a) AS qualifying_actors"
+    + has_evidence("a")
+    + " WITH a, "
+    + campaign_links("a")
+    + " AS _links WITH a, _links, "
+    + malware_of("_links")
+    + " AS _members, "
+    + links_level("_links")
+    + " AS _level WHERE "
+    + has_active_candidate("_members", "_links", "_level")
+    + " RETURN count(a) AS qualifying_actors"
 )
 
 # 2026-11-06: the shared-malware rule each EdgeGuard campaign was built with (``build_campaign_nodes``
@@ -441,37 +494,44 @@ RECORDED_SHARED_MALWARE_QUERY = (
     "RETURN min_actors, names, campaigns ORDER BY campaigns DESC"
 )
 
-# Acceptance (``scripts/verify_fresh_baseline.py``): every malware EdgeGuard linked to a campaign has an
-# evidence link to the campaign's actor (``build_campaign_nodes`` Step 2b removes the others).
+# Acceptance (``scripts/verify_fresh_baseline.py``): every malware EdgeGuard linked to a campaign has one of the
+# links the campaign rests on (``campaign_links``; ``build_campaign_nodes`` Step 0c removes the others).
 # 2026-11-06: judged with the shared malware the campaign's build recorded (``$shared_malware``, the
-# list when the check runs, for a campaign without one).
+# list when the check runs, for a campaign without one). One EdgeGuard linked to a campaign it did not create has no
+# evidence, here and in the next check.
 MALWARE_MEMBERSHIP_CHECK_QUERY = (
     "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c:Campaign) WHERE r.edgeguard_managed = true "
-    "RETURN count(r) AS malware_links, "
-    "sum(CASE WHEN NOT EXISTS { MATCH (a:ThreatActor {name: c.actor_name}) WHERE "
-    + has_evidence("a", "m", recorded_shared_malware("c"))
-    + " } THEN 1 ELSE 0 END) AS without_evidence"
+    "WITH c, collect(m) AS linked OPTIONAL MATCH (a:ThreatActor {name: c.actor_name}) WHERE c.edgeguard_managed = true "
+    "WITH linked, CASE WHEN a IS NULL THEN [] ELSE "
+    + malware_of(campaign_links("a", recorded_shared_malware("c")))
+    + " END AS members "
+    "RETURN sum(size(linked)) AS malware_links, "
+    "sum(size([m IN linked WHERE NOT m IN members])) AS without_evidence"
 )
 
 # Acceptance (2026-11-06): every indicator EdgeGuard linked to a campaign has a path to the campaign's actor
-# through an evidence link that counts for it (``indicator_paths``; ``build_campaign_nodes`` Step 3a
-# links only such indicators, Step 3b removes the rest), judged as the malware members are. 2026-12-24:
+# through one of the links the campaign rests on that counts for it (``indicator_paths``; ``build_campaign_nodes``
+# Step 3a links only such indicators, Step 0c removes the rest), judged as the malware members are. 2026-12-24:
 # ``above_level``: the members whose own level is above the campaign's, or that no ``INDICATES`` link within it joins.
 INDICATOR_MEMBERSHIP_CHECK_QUERY = (
     "MATCH (i:Indicator)-[r:PART_OF_CAMPAIGN]->(c:Campaign) WHERE r.edgeguard_managed = true "
-    "WITH i, c, " + level_of("c") + " AS _cl "
+    "WITH c, collect(i) AS _linked, " + level_of("c") + " AS _cl "
+    "OPTIONAL MATCH (a:ThreatActor {name: c.actor_name}) WHERE c.edgeguard_managed = true "
+    "WITH c, a, _linked, _cl, CASE WHEN a IS NULL THEN [] ELSE "
+    + campaign_links("a", recorded_shared_malware("c"))
+    + " END AS _links UNWIND _linked AS i "
     "RETURN count(*) AS indicator_links, "
-    "sum(CASE WHEN NOT EXISTS { MATCH (a:ThreatActor {name: c.actor_name}) WHERE size("
-    + indicator_paths("i", "a", recorded_shared_malware("c"), "_cl")
-    + ") > 0 } THEN 1 ELSE 0 END) AS without_evidence, "
+    "sum(CASE WHEN a IS NULL THEN 1 WHEN size("
+    + indicator_paths("i", "a", "_links", recorded_shared_malware("c"), "_cl")
+    + ") = 0 THEN 1 ELSE 0 END) AS without_evidence, "
     "sum(CASE WHEN NOT EXISTS { MATCH (i)-[_ai:INDICATES]->(:Malware) WHERE "
     + indicator_within("i", "_ai", "_cl")
     + " } THEN 1 ELSE 0 END) AS above_level"
 )
 
 # Acceptance: no campaign EdgeGuard built exists without evidence (its actor gone, or without a link
-# that is campaign evidence; Step 1b deletes such campaigns), each has the RUNS of its actor, and no
-# RUNS EdgeGuard wrote comes from an actor that is not the campaign's or has no evidence (Step 2c removes them), judged
+# that is campaign evidence; Step 0 deletes such campaigns), each has the RUNS of its actor, and no
+# RUNS EdgeGuard wrote comes from an actor that is not the campaign's or has no evidence (Step 0b removes them), judged
 # as the malware members are (the RUNS by the list of the campaign it ends at).
 CAMPAIGN_EVIDENCE_CHECK_QUERY = (
     "MATCH (c:Campaign) WHERE c.edgeguard_managed = true "
@@ -489,36 +549,73 @@ CAMPAIGN_EVIDENCE_CHECK_QUERY = (
     + ") } AS runs_without_evidence"
 )
 
-# Acceptance (2026-12-24, check 18d): each campaign EdgeGuard built has the level its evidence gives, the count and the
-# zones of the active indicators that count for it, and dates that one of its indicators, expired or not, gives, from
-# records within its level (they only widen). ``changed_since``: campaigns with an indicator written after the build stamped them, which
-# are not judged.
+
+def _states_its_links(campaign_link: str, links: str) -> str:
+    """Cypher predicate: ``campaign_link`` has the ``tlp`` that ``links`` give (``links_tlp``), and none of its ``sources``,
+    ``source_refs`` and ``misp_event_ids`` is one that no link of ``links`` names, in the form the builder writes
+    them (text, and the event ids of ``capped_event_ids``)."""
+    lists = " AND ".join(
+        f"all(_sv IN coalesce({campaign_link}.{prop}, []) WHERE any(_sl IN {links} WHERE _sv IN "
+        f"[_so IN [] + coalesce(_sl.{prop}, []) | toString(_so)]))"
+        for prop in ("sources", "source_refs")
+    )
+    named = capped_event_ids(f"reduce(_su = [], _sl IN {links} | _su + coalesce(_sl.misp_event_ids, []))")
+    events = f"any(_se IN [{named}] WHERE all(_sv IN coalesce({campaign_link}.misp_event_ids, []) WHERE _sv IN _se))"
+    return f"(coalesce({campaign_link}.tlp, '') = coalesce({links_tlp(links)}, '') AND {lists} AND {events})"
+
+
+# Acceptance (2026-12-24, check 18d): each campaign EdgeGuard built has the ``tlp`` its evidence gives, the count and the
+# zones of the active indicators that count for it (``active`` while there is one), the count of its malware, the tags and
+# aliases of its actor, and dates that one of its indicators gives, active or expired since the campaign was built, from
+# records within its level, and no narrower than those of the active ones. Each malware that is evidence is linked to it,
+# and so is an indicator when one counts; its RUNS and malware links have the ``tlp`` of the links they rest on and name
+# no source, report or event that those do not (``links``). ``changed_since``: campaigns with an indicator written after
+# the build stamped them, which are not judged. A link, a name or tag of the actor, or an indicator that a sync changed or
+# removed since the build reads as a difference, so the check is for a graph whose enrichment ran after its last sync.
 CAMPAIGN_AGGREGATES_CHECK_QUERY = (
     "MATCH (c:Campaign) WHERE c.edgeguard_managed = true MATCH (a:ThreatActor {name: c.actor_name}) WHERE "
     + has_evidence("a", shared=recorded_shared_malware("c"))
     + " WITH DISTINCT c, a "
     "WITH c, a, "
-    + links_level("(" + evidence_links("a", shared=recorded_shared_malware("c")) + ")")
+    + campaign_links("a", recorded_shared_malware("c"))
+    + " AS _links WITH c, a, _links, "
+    + malware_of("_links")
+    + " AS _members, "
+    + links_level("_links")
     + " AS _level "
-    + candidates(member_malware("a", recorded_shared_malware("c")), "a", "_level", recorded_shared_malware("c"))
-    + "WITH DISTINCT c, _level, i "
-    + dated("c, _level", "_level")
-    + "WITH c, _level, i, i_first, i_last, coalesce(i.active = true, false) AS _on "
-    "WITH c, _level, count(CASE WHEN _on THEN i END) AS n, "
+    "WITH c, _links, _members, _level, coalesce(c.tlp, '') <> coalesce("
+    + links_tlp("_links")
+    + ", '') AS level, NOT coalesce(c.malware_count = size(_members), false) AS members, "
+    "NOT coalesce(c.tags = coalesce(a.tags, []) AND c.aliases = apoc.coll.toSet([] + coalesce(a.aliases, [])), false) AS named, "
+    "any(_m IN _members WHERE NOT EXISTS { MATCH (_m)-[:PART_OF_CAMPAIGN]->(c) }) "
+    "OR EXISTS { MATCH (a)-[_cr:RUNS]->(c) WHERE _cr.edgeguard_managed = true AND NOT "
+    + _states_its_links("_cr", "_links")
+    + " } OR EXISTS { MATCH (_cm:Malware)-[_cr:PART_OF_CAMPAIGN]->(c) WHERE _cr.edgeguard_managed = true AND NOT "
+    + _states_its_links("_cr", links_of("_links", "_cm"))
+    + " } AS linked "
+    + candidates("_members", "_links", "_level", recorded_shared_malware("c"))
+    + "WITH DISTINCT c, _level, level, members, named, linked, i "
+    + dated("c, _level, level, members, named, linked", "_level", "c")
+    + "WITH c, level, members, named, linked, i, i_first, i_last, coalesce(i.active = true, false) AS _on "
+    "WITH c, level, members, named, linked, count(CASE WHEN _on THEN i END) AS n, "
     "apoc.coll.sort(apoc.coll.toSet(apoc.coll.flatten(collect(CASE WHEN _on THEN coalesce(i.zone, []) END)))) AS zones, "
     "min(CASE WHEN _on THEN i_first END) AS first, max(CASE WHEN _on THEN i_last END) AS last, "
     + date_given("c", "first_seen", "i_first")
     + " AS first_given, "
     + date_given("c", "last_seen", "i_last")
-    + " AS last_given, count(i) AS counting, max(i.last_updated) AS touched "
-    "WITH c, coalesce(touched > c.last_updated, false) AS changed, "
-    + level_of("c")
-    + " <> _level AS level, NOT coalesce(c.indicator_count = n, false) AS counted, "
-    "NOT coalesce(c.zone = zones, false) AS zoned, "
-    "CASE WHEN counting = 0 THEN c.first_seen IS NOT NULL OR c.last_seen IS NOT NULL "
-    "ELSE NOT (first_given AND last_given) OR coalesce(c.first_seen > first OR c.last_seen < last, false) END AS dated "
+    + " AS last_given, count(i_first) AS firsts, count(i_last) AS lasts, "
+    "max(CASE WHEN " + is_date("i.last_updated") + " THEN i.last_updated END) AS touched "
+    "WITH c, level, members, named, linked OR (n > 0 AND NOT EXISTS { MATCH (:Indicator)-[:PART_OF_CAMPAIGN]->(c) }) "
+    "AS linked, coalesce(touched > c.last_updated, false) AS changed, "
+    "NOT coalesce(c.indicator_count = n, false) AS counted, "
+    "NOT coalesce(c.zone = zones, false) AS zoned, NOT coalesce(c.active = (n > 0), false) AS activity, "
+    "CASE WHEN firsts = 0 THEN c.first_seen IS NOT NULL "
+    "ELSE NOT first_given OR coalesce(c.first_seen > first, false) END "
+    "OR CASE WHEN lasts = 0 THEN c.last_seen IS NOT NULL "
+    "ELSE NOT last_given OR coalesce(c.last_seen < last, false) END AS dated "
     "WITH c, changed, CASE WHEN changed THEN [] ELSE [_x IN [[level, 'level'], [counted, 'indicator_count'], "
-    "[zoned, 'zone'], [dated, 'dates']] WHERE _x[0] | _x[1]] END AS wrong "
+    "[members, 'malware_count'], [zoned, 'zone'], [activity, 'active'], [dated, 'dates'], [named, 'names'], "
+    "[linked, 'links']] WHERE _x[0] | _x[1]] END AS wrong "
     "ORDER BY c.name "
     "RETURN count(c) AS campaigns, sum(CASE WHEN changed THEN 1 ELSE 0 END) AS changed_since, "
     "sum(CASE WHEN size(wrong) > 0 THEN 1 ELSE 0 END) AS differing, "

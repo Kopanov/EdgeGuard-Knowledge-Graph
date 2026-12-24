@@ -255,10 +255,10 @@ class TestOneDefinitionWithoutOwnership:
             f"WITH n, {ia.aging_map('n', enrichment_jobs.AGING_JOB_TIME, policy)} AS aged "
             f"WHERE {ia.changed_predicate('n', 'aged')}"
         )
-        # 2026-12-24 (S5): a node no surface serves (restricted-only) is not aged.
+        # 2026-12-24 (S5): a node no surface serves is not aged, unless it holds aging values still.
         select = (
             "MATCH (n:Indicator) WHERE coalesce(n.last_reported_at, n.first_imported_at) IS NOT NULL "
-            f"AND {link_tlp.node_open('n')} {changed}"
+            f"AND ({link_tlp.node_open('n')} OR n.aging_evaluated_at IS NOT NULL) {changed}"
         )
         assert outer == f"{select} RETURN n"
         assert count == f"{select} RETURN count(n) AS changed"

@@ -7,9 +7,9 @@ Campaign links (2026-10-15, 2026-10-16) state their evidence: ``campaign_groupin
 the links they rest on and the relationship types of those links (``r.evidence_types``). A campaign
 rests on ATTRIBUTED_TO or USES_MALWARE links between its actor and a malware (``campaign_evidence``);
 one without either is deleted, one with evidence whose indicators expired stays inactive, and the
-baseline postcheck and the acceptance checks read the same definition. A campaign and its links
-carry the most restrictive TLP of the links they rest on (2026-10: a curated claim's level), and the
-STIX export marks them with it.
+baseline postcheck and the acceptance checks read the same definition. A campaign rests
+on the least restrictive of the links between its actor and its malware (2026-12-24), it and its links carry
+the most restrictive TLP of what they rest on, and the STIX export marks them with it.
 """
 
 from __future__ import annotations
@@ -332,15 +332,26 @@ def _tlp_levels(raw_driver) -> dict:
 
 
 def test_a_campaign_resting_on_a_curated_claim_carries_its_tlp(client, raw_driver, monkeypatch):
-    """The campaign and its RUNS take the most restrictive level of the links they rest on (amber over
-    white and none), each campaign link that of its own links (white over none on ``otxmal`` and on both
-    paths of its indicator; none where no link has one), the STIX export marks the Campaign SDO amber
-    (and so every SRO to it), and when the amber claim is withdrawn the campaign takes the level of the
-    links that remain (white, not none)."""
+    """Beside a white claim and two attributions without a level, the amber claim gives the campaign nothing: it and
+    its RUNS are white (white over none), each campaign link has the level of its own links (white over none on
+    ``otxmal`` and on both paths of its indicator; none where no link has one), and the STIX export names neither the
+    claim's malware nor its indicator. With the open links withdrawn, the campaign rests on the amber claim: it and
+    its links are amber, and the export marks the Campaign SDO amber (and so every SRO to it)."""
     import stix2
 
     import enrichment_jobs
     from stix_exporter import StixExporter
+
+    def exported() -> tuple:
+        bundle = StixExporter(client).export_threat_actor("apt-amber")
+        (campaign,) = [o for o in bundle["objects"] if o["type"] == "campaign"]
+        runs = [
+            o
+            for o in bundle["objects"]
+            if o["type"] == "relationship" and campaign["id"] in (o["source_ref"], o["target_ref"])
+        ]
+        assert runs
+        return campaign, runs
 
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
     with raw_driver.session() as session:
@@ -348,41 +359,34 @@ def test_a_campaign_resting_on_a_curated_claim_carries_its_tlp(client, raw_drive
     for _ in range(2):  # recomputed on every run: the same answer
         _build(client, raw_driver)
         assert _tlp_levels(raw_driver) == {
-            ("apt-amber", "Campaign"): "amber",
-            ("apt-amber", "apt-amber", "RUNS"): "amber",
-            ("apt-amber", "curmal", "PART_OF_CAMPAIGN"): "amber",
+            ("apt-amber", "Campaign"): "white",
+            ("apt-amber", "apt-amber", "RUNS"): "white",
             ("apt-amber", "otxmal", "PART_OF_CAMPAIGN"): "white",
             ("apt-amber", "plainmal", "PART_OF_CAMPAIGN"): None,
-            ("apt-amber", "cur.example", "PART_OF_CAMPAIGN"): "amber",
             ("apt-amber", "otx.example", "PART_OF_CAMPAIGN"): "white",
             ("apt-amber", "plain.example", "PART_OF_CAMPAIGN"): None,
         }
-    bundle = StixExporter(client).export_threat_actor("apt-amber")
-    (campaign,) = [o for o in bundle["objects"] if o["type"] == "campaign"]
-    assert campaign["object_marking_refs"] == [stix2.TLP_AMBER.id]
-    runs = [
-        o
-        for o in bundle["objects"]
-        if o["type"] == "relationship" and campaign["id"] in (o["source_ref"], o["target_ref"])
-    ]
-    assert runs and all(o["object_marking_refs"] == [stix2.TLP_AMBER.id] for o in runs)
-    # The amber claim is withdrawn: the campaign rests on the white claim and the two attributions, and
-    # the malware and indicator that joined through the amber claim alone leave it.
+    campaign, runs = exported()
+    assert stix2.TLP_AMBER.id not in str([campaign, *runs])
+    assert "curmal" not in str(campaign) and "cur.example" not in str(campaign)
+    # The open links are withdrawn: the campaign rests on the amber claim alone, and what joined through the
+    # others leaves it.
     with raw_driver.session() as session:
-        session.run("MATCH (:ThreatActor {name: 'apt-amber'})-[r:USES_MALWARE]->(:Malware {name: 'curmal'}) DELETE r")
+        session.run("MATCH (:ThreatActor {name: 'apt-amber'})-[r]-(m:Malware) WHERE m.name <> 'curmal' DELETE r")
     _build(client, raw_driver)
     assert _tlp_levels(raw_driver) == {
-        ("apt-amber", "Campaign"): "white",
-        ("apt-amber", "apt-amber", "RUNS"): "white",
-        ("apt-amber", "otxmal", "PART_OF_CAMPAIGN"): "white",
-        ("apt-amber", "plainmal", "PART_OF_CAMPAIGN"): None,
-        ("apt-amber", "otx.example", "PART_OF_CAMPAIGN"): "white",
-        ("apt-amber", "plain.example", "PART_OF_CAMPAIGN"): None,
+        ("apt-amber", "Campaign"): "amber",
+        ("apt-amber", "apt-amber", "RUNS"): "amber",
+        ("apt-amber", "curmal", "PART_OF_CAMPAIGN"): "amber",
+        ("apt-amber", "cur.example", "PART_OF_CAMPAIGN"): "amber",
     }
+    campaign, runs = exported()
+    assert campaign["object_marking_refs"] == [stix2.TLP_AMBER.id]
+    assert all(o["object_marking_refs"] == [stix2.TLP_AMBER.id] for o in runs)
 
 
 # 2026-10: ``apt-quiet`` has a campaign whose only indicator expires before a claim arrives (Step 1 no
-# longer reaches it, Step 2c does).
+# longer reaches it, Step 0b does).
 TLP_QUIET_FIXTURE = f"""
 CREATE (quiet:ThreatActor:{LABEL} {{name: 'apt-quiet', uuid: 'u-apt-quiet', edgeguard_managed: true}})
 CREATE (qmal:Malware:{LABEL} {{name: 'qmal', uuid: 'u-qmal', edgeguard_managed: true}})
@@ -408,9 +412,10 @@ def _quiet_campaign(raw_driver) -> dict:
 def test_a_campaign_without_an_active_indicator_takes_the_level_and_a_change_is_stamped(
     client, raw_driver, monkeypatch
 ):
-    """Step 2c sets the level of a campaign Step 1 does not reach (its indicators expired) and stamps
-    ``c.last_updated`` and the RUNS ``updated_at`` when it changes the level, up when a claim arrives and
-    down when it is withdrawn; a run that changes no level leaves both stamps as they are."""
+    """Step 0b sets the level of a campaign Step 1 does not reach (its indicators expired) and stamps
+    ``c.last_updated`` and the RUNS ``updated_at`` when only a restricted claim is left; a run that changes no level
+    leaves both stamps as they are. When an open link is back the campaign goes (Step 0): it has no active indicator, so
+    a fresh build gives none."""
     import enrichment_jobs
 
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
@@ -419,7 +424,8 @@ def test_a_campaign_without_an_active_indicator_takes_the_level_and_a_change_is_
     _build(client, raw_driver)
     first = _quiet_campaign(raw_driver)
     assert (first["tlp"], first["rtlp"], first["active"]) == (None, None, True)
-    # apt-quiet's only indicator expires, then an amber claim arrives on a malware without indicators.
+    # apt-quiet's only indicator expires, then an amber claim arrives on a malware without indicators and,
+    # a run later, MITRE's "uses" is withdrawn.
     with raw_driver.session() as session:
         session.run("MATCH (i:Indicator {value: 'quiet.example'}) SET i.active = false")
         session.run(
@@ -428,20 +434,27 @@ def test_a_campaign_without_an_active_indicator_takes_the_level_and_a_change_is_
             "tlp: 'amber', edgeguard_managed: true}]->(m)"
         )
     _build(client, raw_driver)
+    beside = _quiet_campaign(raw_driver)  # beside an open link the claim changes no level
+    assert (beside["tlp"], beside["rtlp"], beside["active"]) == (None, None, False)
+    with raw_driver.session() as session:
+        session.run("MATCH ()-[r:USES_MALWARE {match_type: 'mitre_explicit'}]->(:Malware) DELETE r")
+    _build(client, raw_driver)
     raised = _quiet_campaign(raw_driver)
     assert (raised["tlp"], raised["rtlp"], raised["active"]) == ("amber", "amber", False)
-    assert raised["c"] > first["c"] and raised["r"] > first["r"]  # the change is stamped
-    # The claim is withdrawn: the campaign rests on MITRE's "uses" alone and has no level; the change
-    # from amber to none is stamped too.
-    with raw_driver.session() as session:
-        session.run("MATCH ()-[r:USES_MALWARE {match_type: 'coreideas_curated'}]->(:Malware) DELETE r")
-    _build(client, raw_driver)
-    lowered = _quiet_campaign(raw_driver)
-    assert (lowered["tlp"], lowered["rtlp"], lowered["active"]) == (None, None, False)
-    assert lowered["c"] > raised["c"] and lowered["r"] > raised["r"]
+    assert raised["c"] > beside["c"] and raised["r"] > beside["r"]  # the change is stamped
     # A run that changes no level stamps nothing (the delta exports would send the campaign again).
     _build(client, raw_driver)
-    assert _quiet_campaign(raw_driver) == lowered
+    assert _quiet_campaign(raw_driver) == raised
+    with raw_driver.session() as session:
+        session.run(
+            "MATCH (a:ThreatActor {name: 'apt-quiet'}), (m:Malware {name: 'qmal'}) "
+            "CREATE (a)-[:USES_MALWARE {match_type: 'mitre_explicit', confidence_score: 0.95, sources: ['mitre_attck'], "
+            "edgeguard_managed: true}]->(m)"
+        )
+    _build(client, raw_driver)
+    with raw_driver.session() as session:
+        left = session.run("MATCH (c:Campaign {actor_name: 'apt-quiet'}) RETURN count(c) AS n").single()["n"]
+    assert left == 0
 
 
 def test_a_campaign_takes_its_newest_100_indicators_once_each(client, raw_driver, monkeypatch):
@@ -538,7 +551,7 @@ def test_a_campaign_without_evidence_is_deleted_and_one_without_active_indicator
     }
     assert _one(raw_driver, campaign_evidence.MALWARE_MEMBERSHIP_CHECK_QUERY)["without_evidence"] == 0
 
-    # A RUNS from an actor that is not the campaign's is removed (Step 2c).
+    # A RUNS from an actor that is not the campaign's is removed (Step 0b).
     with raw_driver.session() as session:
         session.run(
             "MATCH (a:ThreatActor {name: 'apt-both'}), (c:Campaign {actor_name: 'apt-uses'}) "
@@ -627,7 +640,7 @@ def test_campaign_link_provenance_does_not_depend_on_the_order_links_were_create
 
 
 def test_step5_counts_the_active_campaigns_stamped_since_the_run_started(client, raw_driver):
-    """2026-10-16: Step 5 of ``build_campaign_nodes`` counts the active campaigns whose ``last_updated``
+    """2026-10-16: Step 4 of ``build_campaign_nodes`` counts the active campaigns whose ``last_updated``
     (Step 1 stamps it with the database's clock) is at or after the run's start, read from that clock.
     The statement was ``duration.between(c.last_updated, datetime()).minutes < 5``: ``.minutes`` is a
     component of the duration, so it counted the campaigns stamped days before (0 minutes) and missed

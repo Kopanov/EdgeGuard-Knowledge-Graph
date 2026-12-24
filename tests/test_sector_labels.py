@@ -33,16 +33,15 @@ def test_apply_sector_labels_labels_the_shared_node_kinds():
     client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
     client.driver = MagicMock()
     client.driver.session.return_value = session
-    assert client.apply_sector_labels() == len(sector_labels.SECTOR_LABELLED_NODE_LABELS)
-    assert [q.split("MATCH (n:", 1)[1].split(")", 1)[0] for q in statements] == list(
-        sector_labels.SECTOR_LABELLED_NODE_LABELS
-    )
-    assert "Campaign" in sector_labels.SECTOR_LABELLED_NODE_LABELS
+    # 2026-12-24: not the campaigns. Their builder labels EdgeGuard's own, and another system's is left as it is.
+    labelled = [label for label in sector_labels.SECTOR_LABELLED_NODE_LABELS if label != "Campaign"]
+    assert client.apply_sector_labels() == len(labelled) == len(sector_labels.SECTOR_LABELLED_NODE_LABELS) - 1
+    assert [q.split("MATCH (n:", 1)[1].split(")", 1)[0] for q in statements] == labelled
 
 
-def test_campaign_statement_removes_stale_labels_only_from_edgeguard_campaigns():
+def test_campaign_statement_reads_edgeguard_campaigns_only():
     statement = sector_labels.CAMPAIGN_SECTOR_LABELS_CYPHER
-    assert "CASE WHEN c.edgeguard_managed = true" in statement
+    assert "MATCH (c:Campaign) WHERE c.edgeguard_managed = true" in statement
     assert "apoc.create.removeLabels(c, stale)" in statement and "apoc.create.addLabels(kept, missing)" in statement
     assert "'global'" in sector_labels.wanted_labels("c")
 

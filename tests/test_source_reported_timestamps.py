@@ -403,17 +403,18 @@ def test_campaign_builder_aggregates_per_source_edges_via_traversal():
     # without a date never replaces another one's), THEN per campaign with the node-level DB-local fallback. A single
     # stage polluted the MAX with ``i.last_updated``, the wall clock. The dates themselves are tested in
     # tests/test_indicator_seen_dates.py, tests/test_campaign_seen_dates_neo4j.py and tests/test_campaign_levels_neo4j.py.
-    assert '{campaign_evidence.dated("a, malware_list, _sc", "_level")}' in pre_merge
-    stage = campaign_evidence.dated("a, malware_list, _sc", "_level")
+    assert '{campaign_evidence.dated("a, malware_list, _sc", "_level", "_sc")}' in pre_merge
+    stage = campaign_evidence.dated("a, malware_list, _sc", "_level", "_sc")
     assert "SOURCED_FROM" in stage, (
         "Campaign builder MUST aggregate via SOURCED_FROM edges to preserve "
         "per-source provenance — regressing to node-level reads loses the "
         "per-source detail we built the edge architecture to capture"
     )
-    records = stage.index("apoc.coll.min([_d IN _dates | _d.f]) AS _rf, apoc.coll.max([_d IN _dates | _d.l]) AS _rl")
+    dates = "{fn}([_d IN _dates WHERE _d.{key} IS :: ZONED DATETIME NOT NULL | _d.{key}]) AS _r{key}"
+    records = stage.index(dates.format(fn="apoc.coll.min", key="f") + ", " + dates.format(fn="apoc.coll.max", key="l"))
     # The node-level fallback applies to the PER-INDICATOR aggregate, not to a record's value.
-    first = stage.index(f"{indicator_seen_dates.first_seen('_rf', 'i')} AS i_first")
-    last = stage.index(f"{indicator_seen_dates.last_seen('_rl', 'i')} AS i_last")
+    first = stage.index(f"{indicator_seen_dates.first_seen('_rf', 'i')} AS _first")
+    last = stage.index(f"{indicator_seen_dates.last_seen('_rl', 'i')} AS _last")
     assert records < first < last
     assert "min(CASE WHEN _active THEN i_first END) AS first_seen" in pre_merge
     assert "max(CASE WHEN _active THEN i_last END)  AS last_seen" in pre_merge

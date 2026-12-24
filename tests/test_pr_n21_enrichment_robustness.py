@@ -140,9 +140,9 @@ class TestFix5LinkIndicatorsBatched:
 
     def test_link_indicators_outer_iterates_campaigns(self):
         """The outer query of apoc.periodic.iterate must be ``MATCH (c:Campaign)``
-        — one batch per Campaign, not one batch per Indicator."""
+        — one batch per Campaign, not one batch per Indicator. 2026-12-24: of those EdgeGuard created."""
         body = self._campaigns_body()
-        assert '"MATCH (c:Campaign) RETURN c"' in body or "MATCH (c:Campaign) RETURN c" in body, (
+        assert '"MATCH (c:Campaign) WHERE c.edgeguard_managed = true RETURN c"' in body, (
             "apoc.periodic.iterate outer must iterate Campaigns (the small "
             "side, ~156 rows in cloud) not Indicators (146K)."
         )
@@ -488,11 +488,13 @@ class TestBugbotRound1Fixes:
         # through a shared malware only for an indicator the link's record reported).
         assert "session.run(QUALIFYING_ACTORS_QUERY, **campaign_params(shared_malware))" in post_body
         # Positive: must reference INDICATES + active filter (qualifying-actor logic)
-        assert QUALIFYING_ACTORS_QUERY.count("<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true") == 2, (
-            "INV-1 must include INDICATES traversal and the i.active filter of build_campaign_nodes, for both links"
+        assert "<-[_cx:INDICATES]-(_ci:Indicator) WHERE _ci.active = true" in QUALIFYING_ACTORS_QUERY, (
+            "INV-1 must include INDICATES traversal and the i.active filter of build_campaign_nodes"
         )
-        assert "(a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)" in QUALIFYING_ACTORS_QUERY
-        assert "(a)-[_ql:USES_MALWARE]->(m:Malware)" in QUALIFYING_ACTORS_QUERY
+        assert "(a)<-[_ev:ATTRIBUTED_TO]-(_em:Malware)" in QUALIFYING_ACTORS_QUERY
+        assert "(a)-[_ev:USES_MALWARE]->(_em:Malware)" in QUALIFYING_ACTORS_QUERY
+        # 2026-12-24: only campaigns EdgeGuard created count; another system's would hide a builder that wrote none.
+        assert "MATCH (c:Campaign) WHERE c.edgeguard_managed = true RETURN count(c) AS campaigns" in post_body
         # Negative: the naive ATTRIBUTED_TO-only count must NOT appear
         assert "MATCH (m:Malware)-[:ATTRIBUTED_TO]->(:ThreatActor) RETURN count(*)" not in post_body, (
             "INV-1 must not use the naive ATTRIBUTED_TO-only count — that's the Bugbot round 2 false-positive shape"

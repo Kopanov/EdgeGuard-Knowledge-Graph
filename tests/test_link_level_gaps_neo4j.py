@@ -229,18 +229,47 @@ def test_a_campaign_that_rested_on_the_deleted_report_alone_shows_nothing_of_it(
     assert links(raw_driver, "RUNS", "PART_OF_CAMPAIGN") == {}, "no evidence is left"
 
 
-@pytest.mark.parametrize("level", CLOSED)
-def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client, raw_driver, monkeypatch, level):
-    """ATT&CK states the pair openly and R stated it too; R is restricted, then deleted. The links are at R's level, its
-    entry kept, until the campaign builder of the deletion's run, which no longer finds R, sets them open; no later
-    settle closes them again."""
+def _open_evidence_world() -> World:
+    """``campaign_world`` of R alone, with ATT&CK stating the pair openly and ThreatFox the indicator."""
     world = campaign_world([], [R])
     world.report(W, "white", [EVENTS[W]])
     world.nodes["i1"].edges.append(Edge("threatfox", records=[record("77", "white", [], mf="quietloader")]))
     actor = world.nodes["a1"]
     actor.props = {**(actor.props or {}), "uses_malware": ["quietloader"]}
     actor.edges.append(Edge(MITRE, records=[record("90", "white", [])]))
-    write(raw_driver, world)
+    return world
+
+
+@pytest.mark.parametrize("level", CLOSED)
+def test_a_restricted_report_beside_open_evidence_leaves_the_campaign_links_open(
+    client, raw_driver, monkeypatch, level
+):
+    """ATT&CK states the pair openly and R stated it too; R is restricted, then deleted. The campaign rests on the open
+    link alone from the run that restricts R (2026-12-24): its links are open and R is no open ref or event of them; only
+    the indicator's, which R states too, holds it as a restricted entry. From the run of the deletion on, nothing of R is
+    on them."""
+    write(raw_driver, _open_evidence_world())
+    day(client)
+    day(client, levels={R: level})
+    for run in range(3):
+        for where, link in campaign_links(raw_driver).items():
+            if run == 0 and where == "PART_OF_CAMPAIGN Indicator":
+                assert_kept(link, R, level, where)
+            else:
+                assert_gone(link, R, (run, where))
+            assert link["sources"] and link.get("tlp") is None, (run, where, link)
+        assert [name for name, c in _checks(raw_driver, monkeypatch).items() if c["ok"] is False] == [], run
+        day(client, delete=[R] if run == 0 else ())
+
+
+@pytest.mark.parametrize("level", CLOSED)
+def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client, raw_driver, monkeypatch, level):
+    """R alone states the pair; it is restricted, then deleted, and the same run brings ATT&CK's open statement. The
+    links are at R's level, its entry kept, until the campaign builder of that run, which no longer finds R, sets them
+    open; no later settle closes them again."""
+    write(raw_driver, _open_evidence_world())
+    named = f"MATCH (a:ThreatActor:{LABEL}) SET a.uses_malware = $names"
+    _run(client.driver, named, names=[])
     day(client)
     day(client, levels={R: level})
     for run in range(3):
@@ -250,7 +279,9 @@ def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client,
                 assert_kept(link, R, level, (run, where))
             else:
                 assert_gone(link, R, (run, where))
-            assert link["sources"] and link.get("tlp") == (level if run == 0 else None), (run, where, link)
+            assert link.get("tlp") == (level if run == 0 else None), (run, where, link)
+            assert run == 0 or link["sources"], (run, where, link)  # R's source is no open one
+        _run(client.driver, named, names=["quietloader"])
         build()
         campaigns(client)
         for where, link in campaign_links(raw_driver).items():

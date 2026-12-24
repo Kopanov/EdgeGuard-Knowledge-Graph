@@ -90,16 +90,17 @@ class _Session:
                 "count": 0,
                 "linked": 0,
                 "c": 0,
-                # 2026-10-16: Step 1b, the campaigns deleted for want of evidence
+                # 2026-10-16: Step 0, the campaigns deleted for want of evidence
                 "deleted": 0,
                 "runs_removed": 0,
                 "members_removed": 0,
                 "names": [],
-                # 2026-11-02: Step 6, the campaigns' sector labels
+                # 2026-11-02: Step 1b, the campaigns' sector labels
                 "added": 0,
-                # 2026-11-06: the shared malware, and Step 3c
+                # 2026-11-06: the shared malware, and Step 0d
                 "malware": [],
                 "changed": 0,
+                "deactivated": 0,
             }
         return result
 

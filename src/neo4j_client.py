@@ -4751,9 +4751,8 @@ class Neo4jClient:
         list property and are applied with APOC so the label name is dynamic.
 
         This must be called *after* nodes have been merged so that the ``zone``
-        property is already present. The sync calls it at its end; campaigns, which
-        ``build_campaign_nodes`` creates after the sync, get theirs from that builder
-        (``sector_labels``).
+        property is already present. The sync calls it at its end. Not for campaigns: ``build_campaign_nodes``
+        sets the labels of those EdgeGuard created (``sector_labels``), and one a partner created is left as it is.
 
         Returns:
             Number of nodes with a sector zone (a zone other than ``global``) whose sector labels were
@@ -4767,7 +4766,7 @@ class Neo4jClient:
         # Scope to EdgeGuard-managed node labels only — avoids a full-graph scan
         # (`MATCH (n)`) and prevents accidentally labelling nodes from other
         # applications that share the same Neo4j instance.
-        edgeguard_labels = SECTOR_LABELLED_NODE_LABELS
+        edgeguard_labels = [label for label in SECTOR_LABELLED_NODE_LABELS if label != "Campaign"]
         per_label_query = """
         MATCH (n:{label})
         WHERE n.zone IS NOT NULL AND size(n.zone) > 0

@@ -368,7 +368,7 @@ ThreatActor  -[:USES_MALWARE]-> Malware <-[:INDICATES]- Indicator
 
 A malware that at least `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (default 7) actors are linked to by an open link (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim; a link only restricted claims assert does not count), the spellings of one name together, is shared (Cobalt Strike, PlugX): an indicator of it counts for a campaign only through a link that a record reporting it cites, so an ATT&CK `uses` or a curated claim of such a malware adds nothing to a campaign. Every campaign link carries `match_type = 'campaign_grouping'`, the confidence of the links it rests on and their relationship types (`evidence_types`). A campaign whose actor has no campaign evidence left (or whose actor name no longer exists after the actor alias merge) is deleted with its links in the same run; one with evidence and no active indicator that counts stays, `active = false`, with `indicator_count` 0 and no zone. Its `uuid` comes from the actor's name, so a campaign built again keeps it.
 
-Campaign properties: `name`, `actor_name`, `first_seen`, `last_seen`, `zone`, `indicator_count`, `malware_count`, `tlp` (the most restrictive level of the links it rests on; the campaign links carry theirs the same way), `shared_malware_actors` and `shared_malware` (the shared-malware rule the run judged with, which the acceptance checks judge the campaign with).
+Campaign properties: `name`, `actor_name`, `first_seen`, `last_seen`, `zone`, `indicator_count`, `malware_count`, `tlp` (the level of the links it rests on, the least restricted ones of its actor; the campaign links carry theirs the same way), `shared_malware_actors` and `shared_malware` (the shared-malware rule the run judged with, which the acceptance checks judge the campaign with).
 
 ## Data Quality Targets
 
@@ -523,6 +523,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — Technique edge types: `EMPLOYS_TECHNIQUE` starts at an actor only (no writer gives a campaign one).
 - 2026-12-23 — Five enrichment jobs: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The link compiler's settle also writes the links to the sectors (`TARGETS`, `AFFECTS`); the relationship table lists them.

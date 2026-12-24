@@ -284,11 +284,11 @@ _CUTOFF = "WHERE r.updated_at <= m.updated_at AND r.updated_at <= c.last_updated
 # The last date per edge in check 13e (2026-11-02), and the one before: the latest report, which is the
 # MISP record time for a feed that sends no last-seen date.
 _MEMBER_LAST = (
-    "max(coalesce(r.source_reported_last_at, "
+    "coalesce(r.source_reported_last_at, "
     "CASE WHEN r.last_reported_at < r.last_recorded_at THEN r.last_reported_at END, "
-    "r.source_reported_first_at, r.last_reported_at)) AS member_last "
+    "r.source_reported_first_at, r.last_reported_at) AS edge_last "
 )
-_MEMBER_LAST_BY_RECORD_TIME = "max(coalesce(r.source_reported_last_at, r.last_reported_at)) AS member_last "
+_MEMBER_LAST_BY_RECORD_TIME = "coalesce(r.source_reported_last_at, r.last_reported_at) AS edge_last "
 
 
 def _acceptance(raw_driver, without_cutoff: bool = False, by_record_time: bool = False) -> dict:

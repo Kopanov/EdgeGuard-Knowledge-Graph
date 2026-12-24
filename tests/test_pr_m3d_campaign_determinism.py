@@ -143,27 +143,31 @@ class TestPartOfEdgesDeterministic:
         # 2026-11-02: newest by the sources' own dates, the latest last date of the indicator's
         # SOURCED_FROM edges (``indicator_seen_dates.edge_last``), else when EdgeGuard created the node
         # (``sample_date``); tests/test_indicator_seen_dates.py checks the rendered statement.
-        assert "ORDER BY _sample_date DESC, i.value ASC" in link_block, (
+        # 2026-12-24: an indicator without a date comes last (a null sorts first in a descending order).
+        assert "ORDER BY _sample_date IS NULL, _sample_date DESC, i.value ASC" in link_block, (
             "Step 3 must sort deterministically before the 100-slice"
         )
         # 2026-12-24: over the indicator's records within the campaign's level (``campaign_evidence.seen_dates``).
-        assert "WITH c, a, _level, i, apoc.coll.max([_d IN __SEEN_DATES__ | _d.l]) AS _records_last" in link_block
-        assert "WITH c, a, _level, i, __SAMPLE_DATE__ AS _sample_date" in link_block
+        assert (
+            "WITH c, a, _links, _level, i, "
+            "apoc.coll.max([_d IN __SEEN_DATES__ WHERE __IS_DATE__ | _d.l]) AS _records_last"
+        ) in link_block
+        assert "WITH c, a, _links, _level, i, __SAMPLE_DATE__ AS _sample_date" in link_block
         assert 'campaign_evidence.seen_dates("i", "_level")' in body
-        assert 'indicator_seen_dates.sample_date("_records_last", "i")' in body
+        assert "indicator_seen_dates.sample_date('_records_last', 'i')" in body
         # Ensure the ORDER BY comes BEFORE the collect
         order_idx = link_block.find("ORDER BY _sample_date")
         # 2026-10-16: the slice takes 100 distinct indicators (it took 100 paths, so an indicator
         # reached through two member malware took two places); the provenance and evidence are read
         # from every path of each indicator afterwards.
-        distinct_idx = link_block.find("WITH DISTINCT c, a, _level, i")
+        distinct_idx = link_block.find("WITH DISTINCT c, a, _links, _level, i")
         dates_idx = link_block.find("__SEEN_DATES__")
         collect_idx = link_block.find("collect(i)[0..100]")
         assert 0 <= distinct_idx < dates_idx < order_idx < collect_idx, (
             "DISTINCT, then the dates per indicator, then ORDER BY, then the 100-indicator slice"
         )
         # The indicator key is (type, value): the type breaks a tie of date and value, so the order is total.
-        assert "ORDER BY _sample_date DESC, i.value ASC, i.indicator_type ASC" in link_block
+        assert "_sample_date DESC, i.value ASC, i.indicator_type ASC" in link_block
 
     def test_step3a_stamps_r_updated_at(self, source: str) -> None:
         """Every PART_OF MERGE MUST stamp ``r.updated_at = datetime()``
@@ -206,8 +210,8 @@ class TestPartOfEdgesDeterministic:
             "Without the datetime() wrap, DateTime < String returns NULL → only the IS NULL "
             "branch fires → post-fix stale edges are never pruned."
         )
-        # DELETE keyword
-        assert "DELETE r" in prune_block
+        # DELETE keyword, with the stamp of the campaign that lost the link (2026-12-24)
+        assert "{_DELETE_AND_STAMP}" in prune_block and "DELETE _r)" in source
 
     def test_step3b_does_not_use_bare_string_run_start_at(self, source: str) -> None:
         """Negative pin for Bugbot finding (commit 27965ebf). The
@@ -237,35 +241,19 @@ class TestPartOfEdgesDeterministic:
                     f"Use ``< datetime($run_start_at)`` instead."
                 )
 
-    def test_step4_uses_optional_match_to_catch_zombie_campaigns(self, source: str) -> None:
-        """Regression pin (Bugbot commit 27965ebf, finding 2): after
-        Step 3b prunes stale edges, a campaign whose indicators have
-        ALL gone inactive ends up with ZERO ``PART_OF`` edges (Step 3a
-        only (re)creates edges for active indicators).
-
-        The old Step 4 used ``MATCH (c:Campaign)<-[:PART_OF]-(i:Indicator)``
-        which would find zero rows for such campaigns → they stayed
-        ``active = true`` as zombies forever.
-
-        Step 4 MUST use ``OPTIONAL MATCH`` with an explicit
-        ``c.active = true`` gate so campaigns with zero linked active
-        indicators still get deactivated."""
+    def test_a_campaign_without_a_counting_indicator_is_set_inactive_with_its_count(self, source: str) -> None:
+        """Regression pin (Bugbot commit 27965ebf, finding 2): a campaign whose indicators have ALL gone
+        inactive must not stay ``active = true`` as a zombie, although no ``PART_OF_CAMPAIGN`` link is left
+        that could show it. 2026-12-24: Step 0d, which reads the evidence and not the links (a partner's link
+        to an active indicator kept such a campaign active), sets it with the count of 0."""
         start = source.find("def build_campaign_nodes")
         end = source.find("\ndef ", start + 1)
         body = source[start:end]
-        assert "cleanup_query = " in body, "Step 4 cleanup query must exist"
-        cq_idx = body.find("cleanup_query = ")
-        cleanup_block = body[cq_idx : cq_idx + 1000]
-        assert "OPTIONAL MATCH" in cleanup_block, (
-            "Step 4 must use OPTIONAL MATCH — inner MATCH misses campaigns with "
-            "zero PART_OF edges post-prune (all-retired → zombie campaigns)"
-        )
-        # Must filter on active campaigns to avoid re-setting already-inactive
-        assert "c.active IS NULL OR c.active = true" in cleanup_block, (
-            "Step 4 must scope to currently-active campaigns (c.active = true OR NULL) "
-            "to avoid re-setting already-retired campaigns"
-        )
-        assert "SET c.active = false" in cleanup_block
+        assert "cleanup_query" not in body, "no second step judges the activity"
+        settle = body[body.index("settle_without_candidates = ") : body.index("settle_record = ")]
+        assert "NOT {campaign_evidence.has_active_candidate(" in settle
+        assert "c.active = false,\n                c.indicator_count = 0," in settle
+        assert "PART_OF_CAMPAIGN" not in settle
 
     def test_function_captures_run_start_at(self, source: str) -> None:
         """The Python function MUST capture ``run_start_at`` before
@@ -318,11 +306,12 @@ class TestPruneQueryReceivesRunStartAt:
                 "count": 0,
                 "campaigns": 0,
                 "removed": 0,
-                "deleted": 0,  # 2026-10-16: Step 1b
+                "deleted": 0,  # 2026-10-16: Step 0
                 "names": [],
-                "added": 0,  # 2026-11-02: Step 6, the campaigns' sector labels
+                "added": 0,  # 2026-11-02: Step 1b, the campaigns' sector labels
                 "malware": [],  # 2026-11-06: the shared malware
-                "changed": 0,  # 2026-11-06: Step 3c
+                "changed": 0,  # 2026-11-06: Step 0d
+                "deactivated": 0,
             }
             # For queries that return iterable results (qualifying_actors_query)
             result.__iter__ = lambda s: iter([])
@@ -342,12 +331,12 @@ class TestPruneQueryReceivesRunStartAt:
 
         enrichment_jobs.build_campaign_nodes(fake_client)
 
-        # Find the indicator prune query in captured calls (2026-10-16: Step 2b, the malware
+        # Find the indicator prune query in captured calls (2026-10-16: Step 0c, the
         # membership prune, judges the evidence and takes no run_start_at).
         prune_calls = [
             (query, kwargs)
             for query, kwargs in queries_captured
-            if "DELETE r" in query and "(i:Indicator)-[r:PART_OF_CAMPAIGN]->" in query
+            if "DELETE _r)" in query and "(i:Indicator)-[r:PART_OF_CAMPAIGN]->" in query
         ]
         assert prune_calls, (
             f"expected a prune query (MATCH PART_OF + DELETE r); got queries: {[q[:80] for q, _ in queries_captured]}"

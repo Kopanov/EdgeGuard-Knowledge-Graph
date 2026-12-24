@@ -194,7 +194,9 @@ database-local time like concept 4), lifted to this one when it is later, and st
 with the aging values; real time only moves forward, so a cleared or re-run task evaluates at the
 time it runs, and the lift keeps two overlapping transactions or a clock set back from moving the
 node's aging backwards. No DAG run passes a time. It is no source claim and is not read for
-`modified`.
+`modified`. An indicator without a record that is open at its own level has no aging values and does
+not age; one that only its restricted report keeps from view goes on aging, so its values are right
+when the report opens and an expired one does not keep a restricted campaign active.
 
 #### Edge properties (concepts 1 and 2 — source-truthful per-source)
 
@@ -264,7 +266,13 @@ report then reads as a source date (rare).
   `first_seen` moves earlier and `last_seen` later, so a campaign keeps the dates of an indicator that
   expired, but only while an indicator of the campaign, active or expired, gives them: a date whose
   record was deleted or is restricted now, or whose malware is no evidence any more, goes at the next
-  build (check 18d, `campaigns_state_what_they_rest_on`).
+  build (check 18d, `campaigns_state_what_they_rest_on`). The date that replaces it is the next one inside
+  the campaign's old dates. An indicator that had expired before the campaign was built (`retired_at`
+  before `created_at`), or was never active, gives no date; one that expired since and whose date lies
+  outside the old dates gives one only when no other indicator is left. `retired_at` is the day the
+  indicator's age reached `EDGEGUARD_AGING_RETIRE_DAYS`, so a lower setting also takes the dates of
+  indicators whose day then lies before the build. A fresh build reads the active indicators only, so its
+  dates can be narrower.
   The acceptance script checks the dates after a baseline: no campaign is first seen after an
   indicator member's first date or last seen before a member's latest dated report
   (`campaign_seen_dates_cover_members`, [BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)).
@@ -532,7 +540,8 @@ _Last updated: 2026-12-24_
 
 ## History
 
-- 2026-12-24 — Campaign dates come from records within the campaign's TLP level, and a date no indicator of the campaign gives any more goes (they only widened).
+- 2026-12-24 — Campaign dates come from records within the campaign's TLP level, and a date no indicator of the campaign gives any more goes (they only widened); one that expired before the campaign was built, or was never active, gives none.
+- 2026-12-24 — An indicator that only its restricted report keeps from view goes on aging (its aging stopped, so it never expired).
 - 2026-12-19 — Layer 3: each record entry of an item edge (`record_tlps`) carries its record's first and last seen dates (`fs`, `ls`), composed by the per-edge rules, in UTC to the second (`YYYY-MM-DDTHH:MM:SSZ`); a date that does not parse is left out and counted (`record_dates_unparsed`); the edge's own date fields are unchanged.
 - 2026-11-28 — STIX dates: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.

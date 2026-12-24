@@ -126,8 +126,6 @@ The dependency of an item is one of:
 These items need the graph of the next fresh baseline to be checked or changed. None depends on anything outside the repository, and none has an issue.
 
 - **TLP on the read paths.** The REST actor summary (`/actors/{name}/summary`), `/graph/explore`, `/search/indicator` and the alert enrichment leave out restricted links (amber, amber+strict, red) and restricted campaigns, and the node lists that read campaigns (`/zone/{zone}`, the natural-language `/query`, the GraphQL `campaigns` list) list open ones only; the Cypher catalog runner (`scripts/run_cypher_catalog_http.py`) filters nothing. The STIX export marks each relationship with its TLP; no other answer carries a link's `tlp`, and GraphQL returns the nodes' `tlp` only. Missing: the links' `tlp` in those answers, and a TLP filter in the catalog runner.
-- **A campaign's TLP and its actor.** The campaign builder sets the `tlp` of a campaign and of its `RUNS` and `PART_OF_CAMPAIGN` links to the most restrictive level of the evidence links it rests on; the actor node's own `tlp` is not included.
-- **Campaign stamps.** Step 2c of the campaign builder stamps `updated_at` on `RUNS` and `last_updated` on the campaign only when the TLP level changes, so a change of the provenance alone is not selected by an export filtered on those times.
 - **DragonForce.** The `dragonforce` entry of the canonical threat-actor reference is the hacktivist group based in Malaysia; the operators of the DragonForce ransomware have no actor of their own in the reference.
 - **Curated packages.**
   - A fresh-baseline wipe deletes the package's MISP event, whose title contains `EdgeGuard`, so a package is imported after the baseline, and again after every wipe ([RUNBOOK.md § Importing a curated package](RUNBOOK.md#importing-a-curated-package)).
@@ -223,6 +221,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — The items on a campaign's TLP level and on its stamps are done.
 - 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.
 - 2026-12-24 — The finding links run on a real Neo4j in CI; the CVE bridge is gone from the open test item.
 - 2026-12-19 — Curated packages: the item on the claim level is done (the sync takes the most restrictive `tlp:` tag of the package attribute and its event, S1b). Aligned with the code: GraphQL serves `ThreatReport` and `VulnerabilityAdvisory`; the files that call `apoc.coll.toSet`/`apoc.coll.sort` and the APOC procedures and functions a managed Neo4j must offer are complete; TLP on the read paths: the API answers and the alert enrichment leave out restricted links and campaigns since 2026-11-29 (the item said only STIX marked TLP and a filtering decision was missing); VirusTotal looks up open-TLP hashes only; the `install.sh` defect is removed (its pip hint already printed `~=3.3.2`, and its Airflow port hint no longer prints a pull-request number).

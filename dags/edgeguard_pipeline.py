@@ -4214,7 +4214,10 @@ def assert_baseline_postconditions(**context):
             row = session.run(QUALIFYING_ACTORS_QUERY, **campaign_params(shared_malware)).single()
             qualifying = int((row["qualifying_actors"] if row else 0) or 0)
 
-            row = session.run("MATCH (c:Campaign) RETURN count(c) AS campaigns").single()
+            # 2026-12-24: only EdgeGuard's own; one another system created says nothing of the builder.
+            row = session.run(
+                "MATCH (c:Campaign) WHERE c.edgeguard_managed = true RETURN count(c) AS campaigns"
+            ).single()
             camps = int((row["campaigns"] if row else 0) or 0)
 
             if qualifying > 0 and camps == 0:

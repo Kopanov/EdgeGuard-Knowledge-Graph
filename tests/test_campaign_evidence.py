@@ -28,51 +28,52 @@ import campaign_evidence as ce  # noqa: E402
 
 def test_both_links_in_the_direction_of_their_claim():
     assert ce.CAMPAIGN_EVIDENCE_TYPES == ("ATTRIBUTED_TO", "USES_MALWARE")
-    links = ce.evidence_links("a", "m")
-    assert links == (
-        f"[(a)<-[_ev:ATTRIBUTED_TO]-(m) WHERE {ce.link_counts('_ev', 'm')} | _ev] + "
-        f"[(a)-[_ev:USES_MALWARE]->(m) WHERE {ce.link_counts('_ev', 'm')} | _ev]"
-    )
-    assert ce.evidence_links("a") == (
+    links = ce.campaign_links("a")
+    assert (
         f"[(a)<-[_ev:ATTRIBUTED_TO]-(_em:Malware) WHERE {ce.link_counts('_ev', '_em')} | _ev] + "
         f"[(a)-[_ev:USES_MALWARE]->(_em:Malware) WHERE {ce.link_counts('_ev', '_em')} | _ev]"
+    ) in links
+    # 2026-12-24: of these, the ones of the least restrictive level.
+    assert f"apoc.coll.min([_ll IN _al | {ce.link_level('_ll')}])" in links
+    assert f"[_cl IN _al WHERE {ce.link_level('_cl')} = _lv]" in links
+    assert ce.has_evidence("a") == (
+        f"(EXISTS {{ MATCH (a)<-[_hv:ATTRIBUTED_TO]-(_hm:Malware) WHERE {ce.link_counts('_hv', '_hm')} }} OR "
+        f"EXISTS {{ MATCH (a)-[_hv:USES_MALWARE]->(_hm:Malware) WHERE {ce.link_counts('_hv', '_hm')} }})"
     )
-    assert ce.has_evidence("a", "m") == (
-        f"(EXISTS {{ MATCH (a)<-[_hv:ATTRIBUTED_TO]-(m) WHERE {ce.link_counts('_hv', 'm')} }} OR "
-        f"EXISTS {{ MATCH (a)-[_hv:USES_MALWARE]->(m) WHERE {ce.link_counts('_hv', 'm')} }})"
-    )
-    members = ce.member_malware("a")
-    assert members.startswith("apoc.coll.toSet(") and "(a)<-[_mv:ATTRIBUTED_TO]-(_mm:Malware) WHERE " in members
-    assert "(a)-[_mv:USES_MALWARE]->(_mm:Malware) WHERE " in members
-    paths = ce.indicator_paths("i", "a")
+    paths = ce.indicator_paths("i", "a", "links")
     assert "(i)-[_xi:INDICATES]->(_xm:Malware)-[_xa:ATTRIBUTED_TO]->(a) WHERE " in paths
     assert "(i)-[_xi:INDICATES]->(_xm:Malware)<-[_xa:USES_MALWARE]-(a) WHERE " in paths
-    assert paths.count(" | [_xi, _xa]]") == 2
+    assert paths.count(" | [_xi, _xa]]") == 2 == paths.count(" AND _xa IN links AND ")
 
 
 def test_fragments_carry_no_double_quote():
     """2026-12-24: the levels are string literals, in single quotes (``single_quoted``); the names of the shared malware
     stay parameters."""
     for fragment in (
-        ce.evidence_links("a"),
-        ce.evidence_links("a", "m"),
-        ce.member_malware("a"),
+        ce.campaign_links("a"),
+        ce.malware_of("links"),
+        ce.links_of("links", "m"),
+        ce.link_level("l"),
         ce.has_evidence("a"),
-        ce.indicator_paths("i", "a"),
-        ce.indicator_joins("i", "m", "a"),
+        ce.indicator_paths("i", "a", "links"),
+        ce.indicator_joins("i", "m", "links"),
+        ce.has_active_candidate("ms", "links", "_l"),
+        ce.date_left("c", "first_seen", "i_first", "_active"),
+        ce.date_left("c", "last_seen", "i_last"),
         ce.indicates_shared("i"),
         ce.counts_for("l", "i"),
         ce.evidence_types("links"),
         ce.recorded_shared_malware("c"),
-        ce.links_level(ce.evidence_links("a")),
+        ce.links_level("links"),
         ce.level_of("c"),
         ce.restricted_level_name("_l"),
         ce.partner_holds("i", "PART_OF_CAMPAIGN", "c"),
         ce.own_campaign_of("a", "c"),
+        ce.partner_campaign("a"),
         ce.indicator_within("i", "_ix", "_l"),
         ce.report_scoped("l", "i"),
-        ce.candidates("ms", "a", "_l"),
-        ce.dated("c", "_l"),
+        ce.candidates("ms", "links", "_l"),
+        ce.dated("c", "_l", "c"),
         ce.edge_within("r", "_l"),
         ce.open_tlp("l"),
         ce.SHARED_MALWARE_QUERY,
@@ -95,36 +96,36 @@ def test_fragments_carry_no_double_quote():
 def test_the_checks_and_the_postcheck_read_the_same_definition():
     # 2026-11-06: the checks judge a campaign with the shared malware its build recorded.
     recorded = ce.recorded_shared_malware("c")
-    assert ce.has_evidence("a", "m", recorded) in ce.MALWARE_MEMBERSHIP_CHECK_QUERY
-    assert ce.MALWARE_MEMBERSHIP_CHECK_QUERY.count("AS ") == 2  # malware_links, without_evidence
+    assert ce.malware_of(ce.campaign_links("a", recorded)) + " END AS members" in ce.MALWARE_MEMBERSHIP_CHECK_QUERY
+    for name in ("malware_links", "without_evidence"):
+        assert f"AS {name}" in ce.MALWARE_MEMBERSHIP_CHECK_QUERY
     assert ce.CAMPAIGN_EVIDENCE_CHECK_QUERY.count(ce.has_evidence("a", shared=recorded)) == 1  # campaigns
     assert ce.CAMPAIGN_EVIDENCE_CHECK_QUERY.count(ce.has_evidence("a", shared=ce.recorded_shared_malware("rc"))) == 1
     for name in ("campaigns", "without_evidence", "without_runs", "runs_without_evidence"):
         assert f"AS {name}" in ce.CAMPAIGN_EVIDENCE_CHECK_QUERY
-    # INV-1: either link, to a malware an active indicator indicates, counting for that indicator, within the level of
-    # the actor's evidence (2026-12-24).
+    # INV-1: the actors an active indicator counts for, by the links their campaign rests on (2026-12-24: read from the
+    # builder's own definition), and none whose campaign a partner created.
     query = ce.QUALIFYING_ACTORS_QUERY
-    assert ce.links_level("(" + ce.evidence_links("a") + ")") + " AS _ql_l " in query
-    assert (
-        "MATCH (a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-        + ce.indicator_within("i", "_qi", "_ql_l")
-        + " AND "
-        + ce.counts_for("_ql", "i", level="_ql_l")
-    ) in query
-    assert (
-        "MATCH (a)-[_ql:USES_MALWARE]->(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-        + ce.indicator_within("i", "_qi", "_ql_l")
-        + " AND "
-        + ce.counts_for("_ql", "i", level="_ql_l")
-    ) in query
+    assert query.startswith(f"MATCH (a:ThreatActor) WHERE NOT {ce.partner_campaign('a')} AND {ce.has_evidence('a')} ")
+    assert ce.campaign_links("a") + " AS _links " in query
+    assert ce.malware_of("_links") + " AS _members, " + ce.links_level("_links") + " AS _level " in query
+    assert f"WHERE {ce.has_active_candidate('_members', '_links', '_level')} RETURN count(a)" in query
+    counting = ce.indicator_joins("_ci", "_am", "_links", level="_level")
+    assert ce.has_active_candidate("_members", "_links", "_level") == (
+        "any(_am IN _members WHERE EXISTS { MATCH (_am)<-[_cx:INDICATES]-(_ci:Indicator) WHERE _ci.active = true AND "
+        f"{ce.indicator_within('_ci', '_cx', '_level')} AND {counting} }})"
+    )
     # 2026-11-06: the indicator membership check reads the builder's paths.
-    assert ce.indicator_paths("i", "a", recorded, "_cl") in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
+    assert ce.indicator_paths("i", "a", "_links", recorded, "_cl") in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
     for name in ("indicator_links", "without_evidence", "above_level"):
         assert f"AS {name}" in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
     # 2026-12-24: check 18d reads the builder's candidates and dates, with the campaign's recorded list.
     aggregates = ce.CAMPAIGN_AGGREGATES_CHECK_QUERY
-    assert ce.candidates(ce.member_malware("a", recorded), "a", "_level", recorded) in aggregates
-    assert ce.dated("c, _level", "_level") in aggregates
+    assert ce.campaign_links("a", recorded) + " AS _links " in aggregates
+    assert ce.malware_of("_links") + " AS _members, " + ce.links_level("_links") + " AS _level " in aggregates
+    assert "NOT coalesce(c.active = (n > 0), false) AS activity" in aggregates
+    assert ce.candidates("_members", "_links", "_level", recorded) in aggregates
+    assert ce.dated("c, _level, level, members, named, linked", "_level", "c") in aggregates
     for name in ("campaigns", "changed_since", "differing", "examples"):
         assert f"AS {name}" in aggregates
 
