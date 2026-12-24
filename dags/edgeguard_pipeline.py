@@ -1461,9 +1461,35 @@ SYNC_STATE_REPORT_NODES_KEY = "report_nodes"
 SYNC_STATE_REPORT_NODES = 3
 
 
-def sync_state_payload(sync_started_at: datetime) -> dict:
-    """What a successful sync writes to the state file: its start time and the report node marker."""
-    return {"last_sync": sync_started_at.isoformat(), SYNC_STATE_REPORT_NODES_KEY: SYNC_STATE_REPORT_NODES}
+# 2026-12-24: per MISP event the digest of its tags at the last sync (``run_misp_to_neo4j.event_tag_digest``), so the next
+# incremental sync finds an event whose own tags changed. A file without it: each event is read in full once.
+SYNC_STATE_EVENT_TAGS_KEY = "event_tags"
+# 2026-12-24: how many events that sync read and how many of them incompletely; read by the acceptance script only.
+SYNC_STATE_EVENT_READS_KEY = "event_reads"
+
+
+def sync_state_payload(sync_started_at: datetime, sync=None) -> dict:
+    """What a successful sync writes to the state file: its start time, the report node marker and, from *sync*, the
+    tag digests of the events and how completely they were read."""
+    payload: dict = {"last_sync": sync_started_at.isoformat(), SYNC_STATE_REPORT_NODES_KEY: SYNC_STATE_REPORT_NODES}
+    stats = getattr(sync, "stats", None)
+    if isinstance(stats, dict) and "events_index_total" in stats:
+        payload[SYNC_STATE_EVENT_READS_KEY] = {
+            "read": int(stats.get("events_index_total") or 0),
+            "incomplete": int(stats.get("events_incomplete") or 0),
+        }
+    tags = getattr(sync, "event_tags_after", None)
+    digests = tags() if callable(tags) else None
+    if isinstance(digests, dict):
+        payload[SYNC_STATE_EVENT_TAGS_KEY] = digests
+    return payload
+
+
+def known_event_tags(state_file: str) -> dict:
+    """The event tag digests of the state file; ``{}`` when it holds none or cannot be read."""
+    from sync_state import event_tags
+
+    return event_tags(state_file)
 
 
 def state_predates_report_nodes(state_file: str) -> bool:
@@ -1927,6 +1953,10 @@ def run_neo4j_sync(**context):
                 )
 
         sync = MISPToNeo4jSync()
+        # 2026-12-24: a full sync reads every event and starts the digests anew.
+        sync.known_event_tags = known_event_tags(state_file) if incremental else {}
+        # Every mode: a run that fails must leave no digest there that the graph does not match (``sync_state``).
+        sync.sync_state_file = state_file
         success = sync.run(incremental=incremental, since=since)
 
         if success:
@@ -1943,7 +1973,7 @@ def run_neo4j_sync(**context):
                     # derived incremental window anchored at the moment the data
                     # fetch began, so nothing modified mid-run is ever skipped.
                     # 2026-11-28: with the report node marker (``sync_state_payload``).
-                    json.dump(sync_state_payload(sync_started_at), f)
+                    json.dump(sync_state_payload(sync_started_at, sync), f)
                 logger.info("Neo4j sync state persisted to %s", state_file)
             except OSError as e:
                 logger.error(
@@ -3359,6 +3389,7 @@ def run_baseline_full_sync(**context):
     logger.info("[BASELINE] Starting full MISP→Neo4j sync (all history)")
     sync_started_at = datetime.now(timezone.utc)
     sync = MISPToNeo4jSync()
+    sync.sync_state_file = get_state_file()
     success = sync.run(incremental=False)
     if not success:
         detail = (
@@ -3381,7 +3412,7 @@ def run_baseline_full_sync(**context):
     state_file = get_state_file()
     try:
         with open(state_file, "w") as f:
-            json.dump(sync_state_payload(sync_started_at), f)
+            json.dump(sync_state_payload(sync_started_at, sync), f)
         logger.info("[BASELINE] Neo4j sync state persisted to %s", state_file)
     except OSError as e:
         logger.error(

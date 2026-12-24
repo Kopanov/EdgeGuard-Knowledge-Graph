@@ -220,3 +220,57 @@ def test_the_script_imports_without_secrets():
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[] True"
+
+
+# ---- 18f's warning, the events of the entries (2026-12-24)
+
+
+def test_the_entries_are_counted_per_event(vfb):
+    by_event: Dict[str, int] = {}
+    rows = [node("u-i", item(record_tlps=[rec(U1)], link_facts=[fact(), fact(k="other", e="77")]))]
+    ok, _ = vfb.link_inputs_verdict(count_of(rows), rows, by_event)
+    assert ok is not None and by_event == {"52": 2, "77": 1}
+
+
+def test_an_entry_of_an_event_misp_no_longer_lists_is_a_warning(vfb):
+    ok, detail = vfb.entries_of_gone_events_verdict({"52": 2, "77": 1}, frozenset({"52", "90"}))
+    assert (ok, detail["gone_events"], detail["entries_of_gone_events"], detail["examples"]) == (False, 1, 1, ["77"])
+    assert vfb.entries_of_gone_events_verdict({"52": 2}, frozenset({"52"}))[0] is True
+
+
+def test_the_event_check_is_not_run_without_misp_and_not_exercised_without_entries(vfb):
+    assert vfb.entries_of_gone_events_verdict({"52": 2}, None)[0] is None
+    assert vfb.entries_of_gone_events_verdict({}, frozenset({"52"}))[0] is None
+
+
+def test_an_empty_event_listing_is_a_listing(vfb):
+    """An empty MISP is no "not run": every entry's event is gone."""
+    assert vfb.entries_of_gone_events_verdict({"52": 2}, frozenset())[0] is False
+
+
+# ---- 20, how completely the last sync read MISP (2026-12-24)
+
+
+@pytest.mark.parametrize(
+    "reads, ok",
+    [
+        (None, None),
+        ({"read": 0, "incomplete": 0}, None),
+        ({"read": 148, "incomplete": 0}, True),
+        ({"read": 200, "incomplete": 2}, True),
+        ({"read": 200, "incomplete": 3}, False),
+        ({"read": "200", "incomplete": 3}, False),
+        ({"read": 200}, False),
+    ],
+)
+def test_incomplete_reads_above_one_percent_are_a_warning(vfb, reads, ok):
+    assert vfb.event_reads_verdict(reads)[0] is ok
+
+
+def test_the_event_reads_come_from_the_state_file(vfb, tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"last_sync": "2026-12-24T03:00:00+00:00", "event_reads": {"read": 9, "incomplete": 1}}))
+    assert vfb.load_sync_event_reads(str(path)) == {"read": 9, "incomplete": 1}
+    path.write_text(json.dumps({"last_sync": "2026-12-24T03:00:00+00:00"}))
+    assert vfb.load_sync_event_reads(str(path)) is None
+    assert vfb.load_sync_event_reads(str(tmp_path / "missing.json")) is None

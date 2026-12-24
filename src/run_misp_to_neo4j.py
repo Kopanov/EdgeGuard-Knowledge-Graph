@@ -16,6 +16,7 @@ Production-ready features:
 """
 
 import gc
+import hashlib
 import json
 import logging
 import math
@@ -42,9 +43,11 @@ import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``r
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
 import neo4j_client as neo4j_client_module
+import record_retraction  # 2026-12-24 (S4): the record entries MISP no longer holds
 import report_links
 import report_nodes
 import report_records
+import sync_state  # 2026-12-24 (S4): the event tag digests of the state file
 from actor_name_hygiene import clean_actor_names
 from attack_platforms import canonical_attack_platforms
 from attack_revoked import load_revoked_ids
@@ -67,6 +70,7 @@ from config import (
     apply_misp_http_host_header,
     get_sector_cutoff_date,
     misp_http_headers_for_pymisp,
+    record_retraction_max,
 )
 from cvss_selection import CVSS_VERSIONS, cvss_attack_vector, select_cvss
 from feed_facts import fold as feed_facts_fold
@@ -88,6 +92,7 @@ from neo4j_client import (
 )
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from query_pause import query_pause
+from record_retraction import EventRead
 from relationship_provenance import CURATED_CLAIM_CONFIDENCE, CURATED_CLAIMS_PREFIX, CURATED_PREDICATES
 from resilience import check_service_health, get_circuit_breaker, record_collection_failure, record_collection_success
 from sector_evidence import industry_zones as sector_industry_zones
@@ -116,6 +121,7 @@ try:
         record_sync_event_accounting,
         record_sync_link_tlp,
         record_sync_report_records,
+        record_sync_retraction,
     )
 
     _METRICS_AVAILABLE = True
@@ -477,6 +483,32 @@ def _row_item_levels(*items: Dict[str, Any]) -> List[Any]:
 def _event_tags_of(event: Any) -> List[str]:
     """The tag names of a MISP event answer (``_event_tag_names``); [] when it is not an event (2026-11-29)."""
     return _event_tag_names(event) if isinstance(event, dict) else []
+
+
+def event_tag_digest(event: Any) -> str:
+    """One hash over an event's tag names (2026-12-24, S4). An attribute takes its level, feed and sectors from its event
+    as well, and MISP moves no attribute timestamp when an event's tag changes: a digest other than the one of the last
+    read (``MISPToNeo4jSync.known_event_tags``) makes an incremental run read the whole event again."""
+    names = sorted(set(_event_tags_of(event)))
+    return hashlib.sha256(json.dumps(names, ensure_ascii=True).encode("ascii")).hexdigest()[:16]
+
+
+# 2026-12-24 (S4): how many object attributes a paged read of an event received (it lists its objects by id only).
+OBJECT_ROWS_KEY = "_object_attribute_rows"
+# 2026-12-24 (S4): set on an event that changed in MISP while its pages were read (``fetch_event_details_paged``).
+CHANGED_WHILE_READ_KEY = "_changed_while_read"
+
+
+def _index_attribute_count(row: Any) -> Optional[int]:
+    """The attribute count of an event index row, or None when the row has none (``_event_sort_key`` reads 0 then)."""
+    if not isinstance(row, dict):
+        return None
+    for key in ("attribute_count", "Attribute_count", "num_attributes"):
+        try:
+            return int(row[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
 
 
 def attribute_record_key(attr: Dict[str, Any], event_id: Any) -> Tuple[str, bool]:
@@ -2423,6 +2455,16 @@ class MISPToNeo4jSync:
             # index lists ([PAGED-FETCH-INCOMPLETE]), each event once per run however often it is
             # fetched (``_paged_incomplete_ids``); reported in the run summary, not an error.
             "events_paged_incomplete": 0,
+            # 2026-12-24 (S4): the entries taken off the graph because MISP no longer holds them (``_retract_records``)
+            "events_incomplete": 0,
+            "events_reread_for_tags": 0,
+            "events_unread_kept": 0,
+            "records_retracted": 0,
+            "facts_retracted": 0,
+            "records_closed": 0,
+            "records_moved_unconfirmed": 0,
+            "records_retraction_refused": 0,
+            "record_retraction_errors": 0,
             # 2026-11: CVE batches written one CVE at a time after their batched write failed
             # ([CVE-BATCH-FALLBACK]), and the CVEs they held; reported in the run summary, not errors.
             "cve_batch_fallbacks": 0,
@@ -3340,6 +3382,14 @@ class MISPToNeo4jSync:
         states = neo4j.report_node_states()
         return states if isinstance(states, list) else None
 
+    def _event_metadata(self, event_id: str) -> Optional[Dict]:
+        """The event's fields and tags without its attributes (``/events/restSearch``); None when MISP lists none."""
+        body = self._misp_post_json(
+            "/events/restSearch", {"eventid": event_id, "metadata": True, "returnFormat": "json"}
+        )
+        rows = (body.get("response") or []) if isinstance(body, dict) else []
+        return misp_event_object_to_event_dict(rows[0]) if rows else None
+
     def fetch_event_details_paged(self, event_id: str, attribute_count: int = 0) -> Optional[Dict]:
         """Fetch an event as ``fetch_event_details`` does, without one ``/events/view`` (2026-10).
 
@@ -3359,13 +3409,14 @@ class MISPToNeo4jSync:
         warning names the event and both counts and ``stats["events_paged_incomplete"]`` counts the
         event once per run for the run summary (the deferred and retry passes fetch an event again).
         The rows received are synced and the run does not fail for it.
+
+        The metadata is read again after the last page (2026-12-24, S4): offset paging skips a live row for each row
+        deleted from an earlier page, and rows added meanwhile make up the count. When the event's timestamp or its
+        attribute count is another one, ``CHANGED_WHILE_READ_KEY`` marks the event, and nothing it did not list counts
+        as deleted (``_note_event_read``).
         Returns None when MISP lists no such event.
         """
-        body = self._misp_post_json(
-            "/events/restSearch", {"eventid": event_id, "metadata": True, "returnFormat": "json"}
-        )
-        rows = (body.get("response") or []) if isinstance(body, dict) else []
-        event = misp_event_object_to_event_dict(rows[0]) if rows else None
+        event = self._event_metadata(event_id)
         if event is None:
             logger.error("Event %s: /events/restSearch metadata returned no event", event_id)
             return None
@@ -3399,7 +3450,15 @@ class MISPToNeo4jSync:
             if not page_rows or not new:
                 break
             page += 1
+        state = ("timestamp", "attribute_count")
+        after = self._event_metadata(event_id) or {}
+        if any(str(after.get(k)) != str(event.get(k)) for k in state):
+            logger.warning(
+                "Event %s changed in MISP while its pages were read: it counts as read incompletely", event_id
+            )
+            event[CHANGED_WHILE_READ_KEY] = True
         event["Attribute"] = attributes
+        event[OBJECT_ROWS_KEY] = len(seen) - len(attributes)
         if object_ids:
             event["Object"] = [{"id": oid} for oid in object_ids]
         received = len(seen)
@@ -5371,6 +5430,7 @@ class MISPToNeo4jSync:
                     # could fail the entire baseline sync (cascading to
                     # upstream_failed on every downstream task).
                     if is_placeholder_name(raw_name):
+                        self._note_refused_item(malware)
                         m_name = (raw_name or "?")[:30]
                         # Single info-level log at the SYNC boundary; the
                         # underlying merge_malware also logs WARN +
@@ -5442,6 +5502,7 @@ class MISPToNeo4jSync:
                     # ThreatActor placeholders ("unknown", "N/A") were the OTHER
                     # PR-N10 reject site flagged in Bravo's post-mortem.
                     if is_placeholder_name(raw_name):
+                        self._note_refused_item(actor)
                         a_name = (raw_name or "?")[:30]
                         logger.info(
                             "[MERGE-PLACEHOLDER-REJECTED] ThreatActor name=%s source=%s — "
@@ -5806,6 +5867,7 @@ class MISPToNeo4jSync:
                     self.stats.setdefault("tactics_synced", 0)
                     self.stats["tactics_synced"] += 1
             else:
+                self._note_refused_item(item)
                 return False
 
             # Now create relationships for this item
@@ -6443,6 +6505,7 @@ class MISPToNeo4jSync:
         incremental run only the attributes changed since the window start."""
         attributes = coerce_misp_attribute_list(full_event.get("Attribute"))
         attr_count = len(attributes)
+        read = self._note_event_read(event_id, full_event, attributes)
 
         # MISP Object diagnostic for both fetch paths: ``/events/view`` lists the objects, and
         # ``fetch_event_details_paged`` lists the objects of its object rows by id.
@@ -6465,6 +6528,14 @@ class MISPToNeo4jSync:
         # long as a full sync. 2026-12-19 (S2c): the unchanged attributes are not parsed (they were the report
         # context of the links the link compiler now writes from the graph).
         since = self._attribute_filter_since()
+        digest = event_tag_digest(full_event)
+        self._forget_saved_tags(event_id, digest, read)
+        known_tags = getattr(self, "known_event_tags", None)
+        if since is not None and known_tags is not None and known_tags.get(str(event_id)) != digest:
+            # 2026-12-24 (S4): the event's own tags changed (or are not known yet): every attribute is written again.
+            self.stats["events_reread_for_tags"] = int(self.stats.get("events_reread_for_tags", 0) or 0) + 1
+            logger.info("Event %s: its tags changed since the last read, or were not recorded: read in full", event_id)
+            since = None
         if since is not None:
             changed: List = [attr for attr in attributes if _attribute_changed_since(attr, since)]
             logger.info(
@@ -6476,10 +6547,52 @@ class MISPToNeo4jSync:
             )
             if not changed:
                 self.stats["events_processed"] += 1
+                self._note_event_tags(event_id, digest, read)
                 return 0, 0, 0
             attributes = changed
             attr_count = len(changed)
 
+        # 2026-12-24 (S4): until the writes below have all succeeded, nothing of this event is taken off the graph.
+        read.written = False
+        result = self._write_event_attributes(event_id, full_event, attributes)
+        read.written = result[2] == 0
+        self._note_event_tags(event_id, digest, read)
+        return result
+
+    def _forget_saved_tags(self, event_id: str, digest: str, read: EventRead) -> None:
+        """Before the run writes the event: take its digest out of the state file (``sync_state_file``) when the graph is
+        about to differ from it, because the event's tags are others now or it was read incompletely (2026-12-24, S4;
+        ``sync_state``). A run that fails later then leaves no digest the graph does not match. A file that cannot be
+        written raises, so the event counts as failed and nothing of it is written."""
+        path = getattr(self, "sync_state_file", None)
+        if not path:
+            return
+        if self.__dict__.get("_saved_event_tags") is None:
+            self._saved_event_tags = sync_state.event_tags(path)
+        key = str(event_id)
+        saved = self._saved_event_tags.get(key)
+        if saved is not None and (saved != digest or not read.complete):
+            sync_state.forget_event_tags(path, key)
+            del self._saved_event_tags[key]
+
+    def _note_event_tags(self, event_id: str, digest: str, read: EventRead) -> None:
+        """Record the event's tag digest for the next run (``event_tag_digests``), only of an event read completely and
+        written without an error: any other is read in full the next time MISP lists it, which also opens the entries
+        an incomplete read closed."""
+        digests: Dict[str, Optional[str]] = self.__dict__.setdefault("event_tag_digests", {})
+        digests[str(event_id)] = digest if read.complete and read.written else None
+
+    def event_tags_after(self) -> Dict[str, str]:
+        """The digests to keep for the next run: the known ones with this run's in their place."""
+        merged: Dict[str, Optional[str]] = {**(getattr(self, "known_event_tags", None) or {})}
+        merged.update(self.__dict__.get("event_tag_digests") or {})
+        return {event_id: digest for event_id, digest in sorted(merged.items()) if digest}
+
+    def _write_event_attributes(
+        self, event_id: str, full_event: Dict[str, Any], attributes: List
+    ) -> Tuple[int, int, int]:
+        """Parse and write the *attributes* of an event, a large list in pages (``_process_fetched_event``)."""
+        attr_count = len(attributes)
         # For large events: stream attributes in pages to avoid OOM
         if attr_count > self._ATTR_PAGE_SIZE:
             logger.info(
@@ -6493,12 +6606,206 @@ class MISPToNeo4jSync:
         # Normal path: process all attributes in memory (small/medium events)
         return self._process_event_attributes(event_id, full_event, attributes)
 
+    def _note_event_read(self, event_id: str, full_event: Dict[str, Any], attributes: List) -> EventRead:
+        """Keep what this run read of an event for the retraction (2026-12-24, S4, ``_retract_records``): the record
+        keys of its live attributes and whether the listing was complete. It is not when fewer rows arrived (attributes
+        and object attributes) than the event index counts, or when the index gave no count; such an event is counted
+        once per run (``events_incomplete``). Nor is an event that changed while its pages were read
+        (``CHANGED_WHILE_READ_KEY``): a deletion shifts the pages, so a live attribute may be missing although the
+        count fits. A later read of the event in the run replaces the earlier one."""
+        reads: Dict[str, EventRead] = self.__dict__.setdefault("_event_reads", {})
+        key = str(event_id)
+        rows = len(attributes) + int(full_event.get(OBJECT_ROWS_KEY, 0) or 0)
+        for obj in full_event.get("Object") or []:
+            if isinstance(obj, dict):
+                rows += len(coerce_misp_attribute_list(obj.get("Attribute")))
+        listed = _index_attribute_count((getattr(self, "_event_index_rows", None) or {}).get(key))
+        live = {attribute_record_key(attr, event_id)[0] for attr in attributes}
+        complete = listed is not None and rows >= listed and not full_event.get(CHANGED_WHILE_READ_KEY)
+        read = EventRead(live=live - {""}, complete=complete)
+        incomplete: set = self.__dict__.setdefault("_events_incomplete_ids", set())
+        (incomplete.discard if read.complete else incomplete.add)(key)
+        self.stats["events_incomplete"] = len(incomplete)
+        reads[key] = read
+        return read
+
+    def _note_parsed_attribute(self, event_id: str, attr: Dict, item: Optional[Dict]) -> None:
+        """Note that the run parsed an attribute, and whether it gave an item (``_note_event_read``)."""
+        read = (self.__dict__.get("_event_reads") or {}).get(str(event_id))
+        if read is None:
+            return
+        key = attribute_record_key(attr, event_id)[0]
+        if key:
+            read.parsed.add(key)
+            if not item:
+                read.empty.add(key)
+
+    def _note_refused_item(self, item: Dict) -> None:
+        """Note that an item the graph takes on no node (a placeholder name, a type without a merge path) was dealt with
+        (2026-12-24, S4): what its attribute stated before it was edited to this then goes (``_retract_records``)."""
+        writes = self.__dict__.get("_record_writes")
+        key = item.get("misp_attribute_id")
+        if isinstance(writes, dict) and link_records.is_record_key(key):
+            writes.setdefault(str(key), set())
+
+    def _retract_records(self, mode: str) -> None:
+        """Take off the graph what MISP no longer holds (2026-12-24, S4; the rules are ``record_retraction.plan``'s): the
+        entries of attributes deleted from the events this run read, of attributes that moved to another node or feed,
+        and, on a full sync, of events MISP confirms gone. The settle after it removes the links nothing states any more.
+
+        Skipped in a sector sync (*mode* ``listed``: it writes part of each event). Above
+        ``EDGEGUARD_RECORD_RETRACTION_MAX`` nothing is removed: the entries are closed and the run fails
+        (``[RECORD-RETRACT-REFUSED]``), so ``last_sync`` stays and the next run finds them again. With 0 they are closed
+        and the run goes on. A failed read or write counts ``record_retraction_errors`` and fails the run."""
+        reads: Dict[str, EventRead] = self.__dict__.get("_event_reads") or {}
+        neo4j = getattr(self, "neo4j", None)
+        if mode == "listed" or neo4j is None or not (reads or mode == "full"):
+            return
+        stats = self.stats
+        try:
+            owners = neo4j.record_entry_owners(None if mode == "full" else sorted(reads))
+            edges = [
+                record_retraction.EdgeEntries(
+                    str(row["edge"]),
+                    str(row["node"]),
+                    str(row["source"]),
+                    tuple((a, e) for a, e in row["pairs"]),
+                    row.get("name"),
+                    frozenset(row.get("merged_from") or ()),
+                )
+                for row in owners
+            ]
+            gone = (
+                self._events_gone({e for edge in edges for _a, e in edge.entries} - set(reads))
+                if mode == "full"
+                else set()
+            )
+            plan = record_retraction.plan(edges, reads, self.__dict__.get("_record_writes") or {}, gone)
+            limit = record_retraction_max()
+            found = plan.removals
+            refused = found > limit
+            if refused:
+                plan.refuse()
+                stats["records_retraction_refused"] = found
+                feeds = ", ".join(f"{feed} {n}" for feed, n in sorted(plan.by_feed.items()))
+                if limit:
+                    stats["record_retraction_errors"] = int(stats.get("record_retraction_errors", 0) or 0) + 1
+                    logger.error(
+                        "[RECORD-RETRACT-REFUSED] MISP no longer holds %d entries of the graph (%s), limit %d: nothing "
+                        "removed, they are closed (restricted) and the run fails. If the feeds explain it, raise "
+                        "EDGEGUARD_RECORD_RETRACTION_MAX for one run",
+                        found,
+                        feeds,
+                        limit,
+                    )
+                else:
+                    logger.warning(
+                        "[RECORD-RETRACT] removal is off (EDGEGUARD_RECORD_RETRACTION_MAX=0): %d entries closed (%s)",
+                        found,
+                        feeds,
+                    )
+            by_edge = {edge.edge: edge for edge in edges}
+            removed = self._write_retraction(neo4j, by_edge, plan.removed_keys(), close=False)
+            closed = self._write_retraction(neo4j, by_edge, plan.close, close=True)
+        except Exception as exc:  # noqa: BLE001 - counted, and the run fails; the type only, never a value
+            stats["record_retraction_errors"] = int(stats.get("record_retraction_errors", 0) or 0) + 1
+            logger.error("[RECORD-RETRACT-FAILED] %s: what is left is retracted by the next run", type(exc).__name__)
+            return
+        stats["records_retracted"] = removed["records"]
+        stats["facts_retracted"] = removed["facts"]
+        stats["records_closed"] = sum(len(keys) for keys in plan.close.values())
+        stats["records_moved_unconfirmed"] = plan.moved_unconfirmed
+        failed = removed["failed"] + closed["failed"]
+        if failed:
+            stats["record_retraction_errors"] = int(stats.get("record_retraction_errors", 0) or 0) + failed
+        incomplete = int(stats.get("events_incomplete", 0) or 0)
+        logger.log(
+            logging.WARNING if (incomplete or plan.moved_unconfirmed or failed) else logging.INFO,
+            "[RECORD-RETRACT] %d record(s), %d fact(s) retracted over %d event(s) (%d deleted, %d moved, %d of gone "
+            "events); %d back on a duplicate the enrichment had merged; %d closed; %d edge(s) deleted; %d event(s) read "
+            "incompletely; %d moved but not found where written (kept)",
+            removed["records"],
+            removed["facts"],
+            0 if refused else len(plan.events),
+            0 if refused else plan.deleted,
+            0 if refused else plan.moved,
+            0 if refused else plan.gone,
+            plan.unmerged,
+            stats["records_closed"],
+            removed["deleted"],
+            incomplete,
+            plan.moved_unconfirmed,
+        )
+        if incomplete * 100 > len(reads):
+            logger.warning(
+                "[RECORD-RETRACT-INCOMPLETE] %d of %d events brought fewer attributes than the MISP index counts, or "
+                "changed while they were read: what was deleted from them is closed, not removed",
+                incomplete,
+                len(reads),
+            )
+
+    def _write_retraction(
+        self, neo4j: Any, edges: Dict[str, record_retraction.EdgeEntries], keys: Dict[str, set], *, close: bool
+    ) -> Dict[str, int]:
+        """Remove, or with *close* close, the entries of *keys* (per edge id) and give the counts of
+        ``Neo4jClient.replace_record_entries``. An entry closed before is not written again."""
+        texts = neo4j.record_entry_texts(sorted(keys)) if close and keys else {}
+        rows = []
+        for edge in sorted(keys):
+            recs: List[str] = []
+            facts: List[str] = []
+            if close:
+                stored = texts.get(edge)
+                if stored is None:
+                    continue
+                recs, facts = record_retraction.close_lists(stored[0], stored[1], keys[edge])
+                if set(recs) <= set(stored[0]) and set(facts) <= set(stored[1]):
+                    continue
+            rows.append(
+                {
+                    "edge": edge,
+                    "node": edges[edge].node,
+                    "source": edges[edge].source,
+                    "prefixes": [link_records.record_prefix(a) for a in sorted(keys[edge])],
+                    "recs": recs,
+                    "facts": facts,
+                }
+            )
+        if not rows:
+            return {"edges": 0, "records": 0, "facts": 0, "deleted": 0, "failed": 0}
+        return neo4j.replace_record_entries(rows)
+
+    def _events_gone(self, unread: set) -> set:
+        """Those of the events *unread* (entries in the graph, not read by this full sync) that MISP confirms gone
+        (``fetch_event_meta``), and those whose creator organisation the allowlist no longer holds
+        (``_untrusted_events``). None when the listing was cut or an event failed: absence then says nothing. An event the
+        index listed, that MISP still holds or that could not be asked about keeps its entries; each is counted in
+        ``events_unread_kept``."""
+        stats = self.stats
+        listed = set(getattr(self, "_event_index_rows", None) or {})
+        if stats.get("events_index_truncated") or int(stats.get("events_failed", 0) or 0):
+            return set()
+        gone = unread & self._untrusted_events
+        for event_id in sorted(unread - listed - gone, key=_numeric_key):
+            meta = self.fetch_event_meta(event_id, relink=True)
+            if meta is not None and not meta:
+                gone.add(event_id)
+        kept = len(unread) - len(gone)
+        stats["events_unread_kept"] = kept
+        if kept:
+            logger.warning(
+                "[RECORD-RETRACT] %d event(s) with entries in the graph were not read by this full sync and are not "
+                "confirmed gone: their entries are kept",
+                kept,
+            )
+        return gone
+
     def _attribute_filter_since(self) -> Optional[datetime]:
         """Window start for the per-attribute filter, or None for whole-event processing.
 
         None on a full sync, on a sector sync, and when ``EDGEGUARD_SYNC_ATTRIBUTE_FILTER``
-        is false. Limitation: an edit that changes only event-level tags bumps no attribute
-        timestamp, so it is not re-synced incrementally; ``NEO4J_FULL_SYNC=true`` covers it.
+        is false. An edit of the event's own tags bumps no attribute timestamp:
+        ``_process_fetched_event`` finds it by ``event_tag_digest`` and reads the event in full.
         """
         since = getattr(self, "_attr_since", None)
         if since is None:
@@ -6517,6 +6824,7 @@ class MISPToNeo4jSync:
 
         for attr in attributes:
             item, rels = self.parse_attribute(attr, full_event)
+            self._note_parsed_attribute(event_id, attr, item)
             if item:
                 event_items.append(item)
                 if rels:
@@ -6597,6 +6905,7 @@ class MISPToNeo4jSync:
 
             for attr in page_attrs:
                 item, rels = self.parse_attribute(attr, full_event)
+                self._note_parsed_attribute(event_id, attr, item)
                 if item:
                     page_items.append(item)
                     if rels:
@@ -8027,7 +8336,8 @@ class MISPToNeo4jSync:
     def _export_report_metrics(self) -> None:
         """Export the run's report counters (``metrics_server.record_sync_report_records``): every (source, outcome),
         (source, reason) and (source, kind) pair, 0 included, and the rejected rows to their counter; and
-        (2026-11-29) the feed-link level counters (``metrics_server.record_sync_link_tlp``)."""
+        (2026-11-29) the feed-link level counters (``metrics_server.record_sync_link_tlp``); and (2026-12-24) the
+        retraction's (``metrics_server.record_sync_retraction``)."""
         if not _METRICS_AVAILABLE:
             return
         stats = self.stats
@@ -8055,6 +8365,20 @@ class MISPToNeo4jSync:
             )
         except Exception:
             logger.debug("Feed-link level metrics export failed", exc_info=True)
+        # 2026-12-24: what the run took off the graph (``_retract_records``)
+        try:
+            record_sync_retraction(
+                {
+                    "retracted": int(stats.get("records_retracted", 0) or 0),
+                    "closed": int(stats.get("records_closed", 0) or 0),
+                    "moved_unconfirmed": int(stats.get("records_moved_unconfirmed", 0) or 0),
+                    "refused": int(stats.get("records_retraction_refused", 0) or 0),
+                },
+                int(stats.get("record_retraction_errors", 0) or 0),
+                int(stats.get("events_incomplete", 0) or 0),
+            )
+        except Exception:
+            logger.debug("Retraction metrics export failed", exc_info=True)
 
     def _is_curated_package_event(self, event: Dict[str, Any]) -> bool:
         """True when a row of the event listing is a curated package's event (2026-11-28).
@@ -8495,6 +8819,13 @@ class MISPToNeo4jSync:
         # 2026-11-28: the run's report inbox, index rows and report counters start empty.
         self._report_inbox = {}
         self._event_index_rows = {}
+        # 2026-12-24 (S4): what the run read of each event and the entries it wrote (``_retract_records``)
+        self._event_reads: Dict[str, EventRead] = {}
+        self._saved_event_tags: Optional[Dict[str, str]] = None  # read once per run (``_forget_saved_tags``)
+        self._events_incomplete_ids: set = set()
+        self.event_tag_digests: Dict[str, Optional[str]] = {}
+        note_writes = getattr(getattr(self, "neo4j", None), "note_record_writes", None)
+        self._record_writes = note_writes() if callable(note_writes) else {}
         self._otx_gate_notes = {}
         self._writer_org_failure = None
         self._report_unbound = []
@@ -8750,6 +9081,8 @@ class MISPToNeo4jSync:
             # listed, their links, and the reconcile of records deleted or gone (build spec PR4-4).
             report_mode = "listed" if sector else ("full" if since is None else "incremental")
             self._run_report_phase(report_mode)
+            # 2026-12-24 (S4): what MISP no longer holds leaves the nodes' source edges, before the settle reads them.
+            self._retract_records(report_mode)
             # 2026-11-29 (``link_tlp``): the settler, after the report phase and before the sector labels: each report
             # record's current level reaches the feed links that cite it (build spec L1-6).
             self._settle_link_tlp()
@@ -8952,6 +9285,8 @@ class MISPToNeo4jSync:
             link_tlp_errors = int(self.stats.get("link_tlp_errors", 0) or 0)
             # 2026-12-23: curated facts that were not written fail the run too (``curated_facts_failed``).
             curated_facts_failed = int(self.stats.get("curated_facts_failed", 0) or 0)
+            # 2026-12-24 (S4): so do entries MISP no longer holds that are still in the graph.
+            retraction_errors = int(self.stats.get("record_retraction_errors", 0) or 0)
             run_ok = (
                 total_errors == 0
                 and relationships_failed == 0
@@ -8959,6 +9294,7 @@ class MISPToNeo4jSync:
                 and report_errors == 0
                 and link_tlp_errors == 0
                 and curated_facts_failed == 0
+                and retraction_errors == 0
             )
             if run_ok:
                 record_collection_success("misp_to_neo4j")
@@ -9013,6 +9349,11 @@ class MISPToNeo4jSync:
                     reasons.append(
                         f"the facts of {curated_facts_failed} curated attribute(s) were not written "
                         "(grep -F -e '[CURATED-FACTS]' -e '[BATCH-PERMANENT-FAILURE]')"
+                    )
+                if retraction_errors:
+                    reasons.append(
+                        "what MISP no longer holds was not taken off the graph "
+                        "(grep -F -e '[RECORD-RETRACT-REFUSED]' -e '[RECORD-RETRACT-FAILED]')"
                     )
                 self._last_sync_failure_reason = "; ".join(reasons)
                 record_collection_failure("misp_to_neo4j", self._last_sync_failure_reason)
@@ -9093,6 +9434,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     sync = MISPToNeo4jSync()
+    sync.sync_state_file = sync_state.state_file_path()
     success = sync.run(incremental=not args.full, sector=args.sector)
 
     sys.exit(0 if success else 1)

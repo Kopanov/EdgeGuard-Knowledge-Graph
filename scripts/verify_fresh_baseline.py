@@ -206,6 +206,11 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
       --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --misp --json
 
+Since 2026-12-24 two warnings follow the sync's removal of what MISP no longer holds: 18f's (``link_input_events_in_misp``,
+with ``--misp``) counts the entries whose MISP event is not in MISP's event listing (a full sync removes them), and 20
+(``sync_read_events_completely``, with ``--sync-state``) is hit when the last sync read more than 1% of its events
+incompletely, so that what they no longer list was restricted, not removed.
+
 Another instance: source its credentials and name its address on the same line:
   set -a; . ./.env.edgeguard; set +a
   NEO4J_HTTP_URL=<instance HTTP address> python scripts/verify_fresh_baseline.py
@@ -228,7 +233,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
@@ -2375,7 +2380,9 @@ LINK_INPUT_DEFECTS: Tuple[str, ...] = (
 
 
 def link_inputs_verdict(
-    count: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+    count: Optional[Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]],
+    entries_by_event: Optional[Dict[str, int]] = None,
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
     """18f ``link_inputs_well_formed``. *count*: ``link_tlp.LINK_INPUTS_COUNT_QUERY``'s row; *rows*: the rows of every
     page of ``link_tlp.LINK_INPUTS_PAGE_QUERY`` (one per node, its edges that carry ``record_tlps`` or ``link_facts``).
@@ -2392,7 +2399,8 @@ def link_inputs_verdict(
     an unknown level (it reads as amber), a closed entry (an ``x`` present and not ``false``,
     ``link_records.is_closed_entry``; 2026-12-20), a list above 512 entries (``link_inputs_large``).
     Fails on a defect, a missing count or pages that do not hold the counted edges; informational ("not exercised")
-    when no edge carries either list. Counts and node uuids only."""
+    when no edge carries either list. Counts and node uuids only. The entries per MISP event are added to
+    *entries_by_event* when it is given (``entries_of_gone_events_verdict``; 2026-12-24)."""
     edges = _count(count, "edges")
     per_defect: Dict[str, int] = {name: 0 for name in LINK_INPUT_DEFECTS}
     examples: List[Any] = []
@@ -2417,6 +2425,9 @@ def link_inputs_verdict(
                 large += 1 if result["large"] else 0
                 unknown_levels += result["unknown_levels"]
                 closed_entries += result["closed_entries"]
+                if entries_by_event is not None:
+                    for event, n in result["events"].items():
+                        entries_by_event[event] = entries_by_event.get(event, 0) + n
                 if name == link_records.RECORD_TLPS and place == "item":
                     item_record_keys.append(list(result["record_keys"]))
         several = link_records.records_on_several_edges(item_record_keys)
@@ -2467,11 +2478,39 @@ def _link_input_rows() -> List[Dict[str, Any]]:
         after = last
 
 
-def _link_input_checks(rep: Report) -> None:
-    """Check 18f (2026-12-11, build spec S1-10): the count, then every page of nodes."""
+def entries_of_gone_events_verdict(
+    entries_by_event: Mapping[str, int], misp_events: Optional[Collection[str]]
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Check 18f's warning on events (2026-12-24, build spec S4): no record or fact entry names a MISP event that MISP no
+    longer lists. *misp_events*: the ids of MISP's complete event listing (``--misp``; None without it: informational).
+    Entries of a deleted event stay until the next full sync, so a hit asks for one and fails nothing."""
+    if misp_events is None:
+        return None, {"note": "not run: pass --misp (MISP_URL, MISP_API_KEY) to compare the entries' events with MISP"}
+    gone = {event: n for event, n in entries_by_event.items() if event not in misp_events}
+    detail: Dict[str, Any] = {
+        "judged_entries": sum(entries_by_event.values()),
+        "events_named": len(entries_by_event),
+        "events_in_misp": len(misp_events),
+        "gone_events": len(gone),
+        "entries_of_gone_events": sum(gone.values()),
+        "examples": sorted(gone)[:5],
+    }
+    if not entries_by_event:
+        detail["note"] = "not exercised: no SOURCED_FROM entry names an event"
+        return None, detail
+    if gone:
+        detail["note"] = "a full sync (NEO4J_FULL_SYNC=true) removes them once MISP confirms the events are gone"
+    return not gone, detail
+
+
+def _link_input_checks(rep: Report) -> Dict[str, int]:
+    """Check 18f (2026-12-11, build spec S1-10): the count, then every page of nodes. Gives the entries per MISP event
+    (2026-12-24, ``entries_of_gone_events_verdict``)."""
     count = _one(link_tlp.LINK_INPUTS_COUNT_QUERY)
     rows = _link_input_rows() if _count(count, "edges") else []
-    rep.add("link_inputs_well_formed", *link_inputs_verdict(count, rows))
+    by_event: Dict[str, int] = {}
+    rep.add("link_inputs_well_formed", *link_inputs_verdict(count, rows, by_event))
+    return by_event
 
 
 # Check 18e (2026-12-19, build spec S2-10, slice S2b): the links of the compiled kinds equal what their records state.
@@ -2601,19 +2640,21 @@ def _links_match_records_check(rep: Report, levels: Any) -> None:
     rep.add("links_match_their_records", ok, detail)
 
 
-def _link_level_checks(rep: Report) -> None:
+def _link_level_checks(rep: Report, misp_events: Optional[Collection[str]] = None) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
     (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
     (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``),
     check 19c of the OTX node lists (``_otx_node_list_checks``), (2026-12-11) check 18f of the record inputs
-    (``_link_input_checks``) and (2026-12-19) check 18e of the compiled kinds (``_links_match_records_check``)."""
+    (``_link_input_checks``) with (2026-12-24) the check of their events (*misp_events*: the event ids MISP lists) and
+    (2026-12-19) check 18e of the compiled kinds (``_links_match_records_check``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
         rep.add(name, ok, detail)
     _otx_technique_checks(rep, levels)
     _otx_node_list_checks(rep, levels)
-    _link_input_checks(rep)
+    by_event = _link_input_checks(rep)
+    rep.add("link_input_events_in_misp", *entries_of_gone_events_verdict(by_event, misp_events), mandatory=False)
     _links_match_records_check(rep, levels)
 
 
@@ -2800,6 +2841,7 @@ def run_checks(
     report_state: Optional[Dict[str, Dict[str, Any]]] = None,
     sync_cutoff: Optional[str] = None,
     misp: Any = None,
+    sync_event_reads: Optional[Mapping[str, Any]] = None,
 ) -> Report:
     rep = Report()
 
@@ -3668,7 +3710,10 @@ def run_checks(
 
     # 17z1, 17z2, 18a, 18b. The levels of the links built from records (2026-11-29, ``link_tlp``). 19a, 19b and 18c for
     # the two OTX technique kinds (2026-11-30). 19c: the OTX node lists (2026-11-30, build spec L4).
-    _link_level_checks(rep)
+    _link_level_checks(rep, getattr(misp, "event_ids", None))
+
+    # 20. How completely the last sync read MISP's events (2026-12-24, build spec S4).
+    rep.add("sync_read_events_completely", *event_reads_verdict(sync_event_reads), mandatory=False)
 
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
     _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])
@@ -3712,6 +3757,38 @@ def load_sync_cutoff(path: str) -> str:
     if stamp.tzinfo is None:
         raise StateFileError(f"{path}: last_sync has no time zone")
     return stamp.isoformat()
+
+
+# The share of events a sync may read incompletely before the acceptance output warns (build spec S4; the alert
+# EdgeGuardSyncEventsIncomplete has the same limit).
+EVENTS_INCOMPLETE_MAX_SHARE = 0.01
+
+
+def load_sync_event_reads(path: str) -> Optional[Dict[str, Any]]:
+    """The ``event_reads`` of a sync state file (``--sync-state``; 2026-12-24): how many events the stamping sync read and
+    how many of them incompletely. None when the file has none (``load_sync_cutoff`` reports an unreadable one)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    reads = data.get("event_reads") if isinstance(data, dict) else None
+    return dict(reads) if isinstance(reads, dict) else None
+
+
+def event_reads_verdict(reads: Optional[Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Check 20 (2026-12-24), a warning: at most 1% of the events of the last sync brought fewer attributes than MISP's
+    index counts. What such an event no longer lists is restricted, not removed."""
+    if reads is None:
+        return None, {"note": "not run: --sync-state not given, or its file has no event_reads"}
+    read, incomplete = _count(reads, "read"), _count(reads, "incomplete")
+    detail: Dict[str, Any] = {"judged_events": read, "incomplete": incomplete}
+    if read is None or incomplete is None:
+        return False, {**detail, "note": "event_reads holds no whole numbers"}
+    if not read:
+        return None, {**detail, "note": "not exercised: the last sync read no event"}
+    detail["incomplete_share"] = round(incomplete / read, 4)
+    return incomplete <= EVENTS_INCOMPLETE_MAX_SHARE * read, detail
 
 
 def read_misp_reports() -> Any:
@@ -3767,13 +3844,14 @@ def main() -> int:
         "--sync-state",
         metavar="PATH",
         help="the sync state file: its last_sync is the time up to which MISP's records are synced (17b; 17o and "
-        "17p judge only the records MISP holds up to it)",
+        "17p judge only the records MISP holds up to it), its event_reads how completely that sync read MISP (20)",
     )
     ap.add_argument(
         "--misp",
         action="store_true",
-        help="read MISP's report records (MISP_URL, MISP_API_KEY; read-only) and compare them with the report nodes "
-        "(17o) and a sample of their links (17p); without it both are informational",
+        help="read MISP's report records and event list (MISP_URL, MISP_API_KEY; read-only) and compare them with the "
+        "report nodes (17o), a sample of their links (17p) and the events the link inputs name (18f); without it they "
+        "are informational",
     )
     args = ap.parse_args()
 
@@ -3785,6 +3863,7 @@ def main() -> int:
     try:
         report_state = load_report_state(args.report_state) if args.report_state else None
         sync_cutoff = load_sync_cutoff(args.sync_state) if args.sync_state else None
+        sync_event_reads = load_sync_event_reads(args.sync_state) if args.sync_state else None
     except StateFileError as exc:
         print(f"ERROR: cannot read {exc}", file=sys.stderr)
         return 2
@@ -3806,6 +3885,7 @@ def main() -> int:
             report_state=report_state,
             sync_cutoff=sync_cutoff,
             misp=misp,
+            sync_event_reads=sync_event_reads,
         )
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
         print(f"ERROR: cannot query {url}: {exc}", file=sys.stderr)

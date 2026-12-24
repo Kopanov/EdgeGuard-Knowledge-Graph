@@ -17,12 +17,12 @@ settles and builds, partner links added at random points, and the failure classe
 (a failed batch, a refused deletion, a raising generator, a failed settle; and a failed per-run read and a failed
 settle lookup, 0.8). Each scenario aims at one class (a refusal twice as often, with changes that take inputs away, so
 that its passes have lost links to refuse). A drawn fault counts for G1 only when it made its pass fail
-(``link_compiler_history.fired``), and a fault that fired always fails its pass. The input classes of GAP-13 that
-reach K5-K7 (an attribute deleted in MISP, which the sync does not retract before S4, and an event tag edited) are
-drawn too and counted; a scenario with a deleted attribute asserts 18e = 0 and incremental equals the fresh value of
-the graph's records, not hard equality with a rewrite of the final MISP inputs (GAP-13; S4 moves it to hard
-equality). The node-list class of GAP-13 reaches the kinds that read one (``hist.NODE_LIST_KINDS``: a claim ATT&CK
-withdrew stays on the node), is drawn for them and judged the same way.
+(``link_compiler_history.fired``), and a fault that fired always fails its pass. The input classes of GAP-13
+(an attribute deleted in MISP, an attribute's value edited to another node's, and an event tag edited) are drawn too
+and counted: the sync takes the records MISP no longer holds off the graph (2026-12-24, S4: S4-T6), so incremental
+equals a rewrite of the final MISP inputs there too. The node-list
+class of GAP-13 reaches the kinds that read one (``hist.NODE_LIST_KINDS``: a claim ATT&CK withdrew stays on the node),
+is drawn for them and judged by 18e = 0 alone.
 
 2026-12-23 (slice S3): K13 ``EMPLOYS_TECHNIQUE`` ThreatActor->Technique and K15 ``IMPLEMENTS_TECHNIQUE``
 Malware->Technique draw each of their inputs: ATT&CK's list of the node, reports that name the node and techniques
@@ -117,7 +117,7 @@ import random
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -159,7 +159,8 @@ LET_GO_LEVELS: Dict[str, Dict[int, Set[str]]] = {}
 # The scenarios in which a finding came, or named another CVE, between the settle and the build (``FINDING_KINDS``;
 # 2026-12-23), per scenario set.
 FOUND: Dict[str, Set[int]] = {}
-GAP13_CLASSES = ("attribute deleted", "event tag edited")
+EDITED = "attribute value edited"
+GAP13_CLASSES = ("attribute deleted", "event tag edited", EDITED)
 WITHDRAWN = "node list claim withdrawn"  # the third class: the kinds that read a node list (``hist.NODE_LIST_KINDS``)
 KINDS = hist.named("K5", "K6", "K7")  # the kinds of the tests with a world of their own (below the scenarios)
 K5, K6, K7 = KINDS
@@ -634,6 +635,8 @@ class Change:
     pulses: Set[str] = field(default_factory=set)
     deleted: Set[str] = field(default_factory=set)
     gap13: Set[str] = field(default_factory=set)  # the GAP-13 input classes of this change
+    placed: Set[str] = field(default_factory=set)  # ATT&CK attributes with new tags (domain, short name)
+    events: Set[str] = field(default_factory=set)  # the events of attributes deleted in MISP: the sync reads them
     let_go: List[str] = field(default_factory=list)  # K7, K12: the pulses that dropped an indicator citing them
 
 
@@ -647,7 +650,8 @@ def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
         pulse.indicators, pulse.cves, pulse.malware, pulse.adversary, pulse.techniques = [], [], [], "", []
         change.pulses.add(pid)
         return
-    attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
+    # Not one with new tags in this change: the node would keep what ATT&CK gave it (as in ``_mutate``, op "source").
+    attr = inputs.attrs[rng.choice(sorted(set(inputs.attrs) - change.placed) or sorted(inputs.attrs))]
     change.attrs.add(attr.uuid)
     if attr.of_attack:
         attr.kind = "mis" + attr.kind[3:]
@@ -730,14 +734,33 @@ def _let_go(rng: random.Random, inputs: Inputs, change: Change) -> bool:
     return True
 
 
+def _edit_value(rng: random.Random, inputs: Inputs, change: Change) -> bool:
+    """2026-12-24 (S4): an attribute's value edited in MISP to that of another attribute of its kind. It writes the other
+    node from then on, and its record leaves the node it wrote before. False when no other value of the kind exists."""
+    values: Dict[str, Set[str]] = {}
+    for attr in inputs.attrs.values():
+        if not attr.of_attack:
+            values.setdefault(attr.kind, set()).add(attr.value)
+    movable = [a for _, a in sorted(inputs.attrs.items()) if len(values.get(a.kind, ())) > 1]
+    if not movable:
+        return False
+    attr = rng.choice(movable)
+    attr.value = rng.choice(sorted(values[attr.kind] - {attr.value}))
+    change.attrs.add(attr.uuid)
+    change.gap13.add(EDITED)
+    return True
+
+
 def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Change) -> None:
     if rng.random() < 0.08 and len(inputs.attrs) > 1:
-        # GAP-13: an attribute deleted in MISP. The sync does not retract its record before S4, so the graph keeps
-        # it: the change writes nothing.
+        # GAP-13: an attribute deleted in MISP. The sync reads its event, which no longer lists it, and takes its record
+        # off the graph (2026-12-24, S4).
         uuid = rng.choice(sorted(inputs.attrs))
-        del inputs.attrs[uuid]
+        change.events.add(inputs.attrs.pop(uuid).event)
         change.attrs.discard(uuid)
         change.gap13.add("attribute deleted")
+        return
+    if rng.random() < 0.06 and _edit_value(rng, inputs, change):
         return
     if rng.random() < 0.08:
         # GAP-13: the event's tlp tag edited by hand (the attribute's own tag dropped half the time); the sync reads
@@ -809,6 +832,10 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
     if op == "retag":
         attr.level = rng.choice(LEVELS)
         return
+    if op == "source" and attr.uuid in change.placed:
+        # New tags and a lost source tag in one sync: the node keeps what ATT&CK gave it, by design (see below).
+        attr.level = rng.choice(LEVELS)
+        return
     if op == "source" and attr.of_attack:
         attr.kind = ("mis" if attr.kind.startswith("mit") else "mit") + attr.kind[3:]
         return
@@ -825,6 +852,8 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         attr.meta = fresh.meta
     else:
         attr.tags = fresh.tags
+        if attr.of_attack:
+            change.placed.add(attr.uuid)
 
 
 # --------------------------------------------------------------------------- #
@@ -892,11 +921,15 @@ def _sync(client) -> rm.MISPToNeo4jSync:
 REPORT_EVENT = "290"  # the MISP event of every fuzz report
 
 
-def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], deleted: List[str]) -> None:
+def _write(
+    sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], deleted: List[str], events: Collection[str] = ()
+) -> None:
     """The sync's writes: the attributes' items (one ``sync_to_neo4j``), the changed pulses' report nodes, the report
     phase's link pass over them (``_run_report_link_pass``) and its reconcile (``_reconcile_reports``: the event lists
-    every pulse but the deleted ones). The phase notes the refs it relinked or deleted itself."""
+    every pulse but the deleted ones), then the retraction (``_retract_records``) over the events of *attrs* and
+    *events*. The phase notes the refs it relinked or deleted itself."""
     client = sync.neo4j
+    sync._record_writes = client.note_record_writes()
     _write_findings(driver, inputs)
     _write_advisories(driver, inputs)
     # A claim names a node and never creates it: the curated attributes come after the nodes' own.
@@ -940,6 +973,36 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
         _label_all(driver)
     if deleted:
         _reconcile(sync, client, {f"alienvault_otx:{p}" for p in deleted})
+    _retract(sync, inputs, attrs, {*events, *(inputs.attrs[uuid].event for uuid in attrs)})
+
+
+def _retract(sync, inputs: Inputs, attrs: List[str], events: Set[str]) -> None:
+    """The sync's retraction (2026-12-24, S4) after a complete read of *events*, each listing what *inputs* holds of it."""
+    sync._event_reads = {}
+    sync._event_index_rows = {}
+    for event in sorted(events):
+        listed = [inputs.attrs[uuid].misp() for uuid in sorted(inputs.attrs) if inputs.attrs[uuid].event == event]
+        sync._event_index_rows[event] = {"id": event, "attribute_count": len(listed)}
+        sync._note_event_read(event, {"id": event}, listed)
+    for uuid in attrs:
+        sync._note_parsed_attribute(inputs.attrs[uuid].event, inputs.attrs[uuid].misp(), {"parsed": True})
+    sync._retract_records("incremental")
+    assert not sync.stats.get("record_retraction_errors") and not sync.stats.get("records_moved_unconfirmed"), (
+        sync.stats
+    )
+
+
+def _nodes(driver) -> Dict[str, bool]:
+    """Per node uuid whether a record gives it (an entry on a ``SOURCED_FROM`` edge): a node left with a curated claim
+    alone is not one a sync of the final MISP writes, as the claim needs a node of its own feed. A scanner's finding has
+    none and counts as one that has."""
+    rows = _cypher(
+        driver,
+        f"MATCH (n:{LABEL}) WHERE n.uuid IS NOT NULL AND NOT n:Source AND NOT n:Sector "
+        "RETURN n.uuid AS u, n:Vulnerability OR EXISTS { MATCH (n)-[r:SOURCED_FROM]->(:Source) "
+        "WHERE size(coalesce(r.record_tlps, [])) > 0 } AS sourced",
+    )
+    return {str(r["u"]): bool(r["sourced"]) for r in rows}
 
 
 def _write_findings(driver, inputs: Inputs) -> None:
@@ -1210,7 +1273,9 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         if drawn[0] in CITING_KINDS:
             LET_GO.setdefault(name, {}).setdefault(n, []).extend(change.let_go)
         sync = _sync(client)
-        _write(sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted))
+        _write(
+            sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted), change.events
+        )
         pre, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
         visit = _visit(sync, client, raw_driver, kinds)
         written = hist.written_starts(raw_driver, sync._run_start, kinds)
@@ -1313,11 +1378,11 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     held = hist.partner_pairs(raw_driver, kinds)
     for k, s, e in inputs.partners:
         assert (s, e) in held[k] and (s, e) not in incremental[k], "the pair holds the partner link only"
-    if gap13 & {"attribute deleted", WITHDRAWN}:
-        # GAP-13: the graph keeps a deleted attribute's record, and on a node's list a claim its attribute no longer
-        # makes (no retraction before S4), so a rewrite of the final MISP inputs differs by design; 18e = 0 above is
-        # the class's assertion.
+    if WITHDRAWN in gap13:
+        # GAP-13: a node's list keeps a claim its attribute no longer makes, so a rewrite of the final MISP inputs
+        # differs by design; 18e = 0 above is the class's assertion.
         return
+    nodes = _nodes(raw_driver)
     # Incremental equals fresh: the final inputs written once (attributes in a shuffled order), the kinds built once
     # in a shuffled order.
     _reset(raw_driver)
@@ -1329,7 +1394,11 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     order = list(kinds)
     rng.shuffle(order)
     assert all(r.ok for r in hist.build(client, order)), "the fresh build"
-    assert hist.differing(hist.own_links(raw_driver, kinds), incremental) == {}, "incremental equals fresh"
+    # 2026-12-24 (S4): a node whose last record was deleted stays in the graph without a source; a fresh one never has it.
+    left = set(nodes) - set(_nodes(raw_driver))
+    assert not any(nodes[u] for u in left), "a node a fresh build does not write has no source left"
+    kept = {k: {pair: p for pair, p in links.items() if not left & set(pair)} for k, links in incremental.items()}
+    assert hist.differing(hist.own_links(raw_driver, kinds), kept) == {}, "incremental equals fresh"
 
 
 @pytest.mark.parametrize("n", range(SCENARIOS))

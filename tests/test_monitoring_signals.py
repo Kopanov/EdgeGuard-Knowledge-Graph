@@ -2003,3 +2003,53 @@ class TestReportRecordAlerts:
         metrics_server.record_sync_report_records({"cisa_ics": {"written": 0}}, {}, 0, {})
         assert sample("edgeguard_sync_report_records", source="cisa_ics", outcome="written") == 0, "reset each run"
         assert sample("edgeguard_sync_report_errors") == 0
+
+
+class TestRetractionSignals:
+    """The gauges and alerts of what the sync takes off the graph (2026-12-24)."""
+
+    def test_the_alerts(self):
+        failed, incomplete = _rule("EdgeGuardSyncRetractionFailed"), _rule("EdgeGuardSyncEventsIncomplete")
+        assert _norm(failed["expr"]) == "edgeguard_sync_record_retraction_errors > 0"
+        assert (
+            _norm(incomplete["expr"]) == "edgeguard_sync_events_incomplete > 0.01 * edgeguard_sync_events_index_total"
+        )
+        for rule in (failed, incomplete):
+            assert rule["for"] == "10m" and rule["labels"] == {"severity": "warning", "component": "sync"}
+
+    def test_the_docs_name_them(self):
+        setup = (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]
+        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
+        severity = runbook.split("## Prometheus alert → paging severity", 1)[1].split("\n## ", 1)[0]
+        for name in ("EdgeGuardSyncRetractionFailed", "EdgeGuardSyncEventsIncomplete"):
+            assert f"| `{name}` |" in setup and f"| `{name}` | warning |" in severity, name
+        section = runbook.split("## What MISP no longer holds", 1)[1].split("\n## ", 1)[0]
+        metrics = (
+            "edgeguard_sync_record_entries",
+            "edgeguard_sync_record_retraction_errors",
+            "edgeguard_sync_events_incomplete",
+        )
+        for metric in metrics:
+            assert f"| `{metric}` |" in setup and metric in section, metric
+        source = (_ROOT / "src" / "run_misp_to_neo4j.py").read_text()
+        for token in (
+            "[RECORD-RETRACT]",
+            "[RECORD-RETRACT-REFUSED]",
+            "[RECORD-RETRACT-FAILED]",
+            "[RECORD-RETRACT-INCOMPLETE]",
+        ):
+            assert token in section and token in source, token
+        assert "EDGEGUARD_RECORD_RETRACTION_MAX" in section
+
+    def test_every_outcome_is_set_and_reset(self):
+        def sample(name, **labels):
+            return REGISTRY.get_sample_value(name, labels)
+
+        metrics_server.record_sync_retraction({"retracted": 4, "closed": 2}, 1, 3)
+        got = {o: sample("edgeguard_sync_record_entries", outcome=o) for o in metrics_server.RETRACTION_OUTCOMES}
+        assert got == {"retracted": 4, "closed": 2, "moved_unconfirmed": 0, "refused": 0}
+        assert sample("edgeguard_sync_record_retraction_errors") == 1
+        assert sample("edgeguard_sync_events_incomplete") == 3
+        metrics_server.record_sync_retraction({}, 0, 0)
+        assert all(sample("edgeguard_sync_record_entries", outcome=o) == 0 for o in metrics_server.RETRACTION_OUTCOMES)
+        assert sample("edgeguard_sync_record_retraction_errors") == 0

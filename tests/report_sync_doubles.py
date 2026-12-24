@@ -225,6 +225,10 @@ class ReportGraph:
         if self.on_call:
             self.on_call(name)
 
+    def record_entry_owners(self, events):
+        """No node of this double holds a record entry: the retraction finds nothing to remove."""
+        return []
+
     def report_node_states(self) -> Optional[List[Dict[str, Any]]]:
         self._note("report_node_states")
         if self.fail_states:

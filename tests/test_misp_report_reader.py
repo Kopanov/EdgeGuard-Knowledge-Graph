@@ -202,7 +202,13 @@ def test_only_the_report_events_are_read_each_by_its_named_index(monkeypatch):
             "/events/index/limit:2/page:3": page3,
         }
     )
-    events = mrr.MispReportReader(_settings(), opener=fake).report_events()
+    reader = mrr.MispReportReader(_settings(), opener=fake)
+    assert reader.listed_event_ids is None
+    events = reader.report_events()
+    assert reader.listed_event_ids == {
+        str(row["Event"]["id"]) if "Event" in row else str(row["id"]) for row in (*page1, *page2, *page3)
+    }
+    assert len(reader.listed_event_ids) > len({e.id for e in events}), "events of other sources are listed too"
     assert [(e.id, e.source) for e in events] == [
         ("137", "alienvault_otx"),
         ("152", "cisa_ics"),

@@ -505,7 +505,7 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
     ``LARGE_LIST_ENTRIES`` entries (counted, not a defect). ``unknown_levels`` (an ``l`` of no known level as
     ``link_tlp.level_of`` reads it, case and a ``tlp:`` prefix ignored: it reads as amber) and ``closed_entries``
     (an entry that reads as closed, ``is_closed_entry``: an ``x`` present and not ``false``; 2026-12-20) are counted,
-    not defects."""
+    not defects. ``events``: the entries per MISP event (``e``; 2026-12-24)."""
     out: Dict[str, Any] = {
         "defects": {},
         "entries": 0,
@@ -513,6 +513,7 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
         "large": False,
         "unknown_levels": 0,
         "closed_entries": 0,
+        "events": {},
     }
     defects: Dict[str, int] = out["defects"]
 
@@ -548,6 +549,9 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
             out["unknown_levels"] += 1
         if is_closed_entry(obj):
             out["closed_entries"] += 1
+        event = obj.get("e")
+        if isinstance(event, str):
+            out["events"][event] = out["events"].get(event, 0) + 1
         key = obj.get("a") if list_name == RECORD_TLPS else fact_identity(obj)
         try:
             seen[key] = seen.get(key, 0) + 1
