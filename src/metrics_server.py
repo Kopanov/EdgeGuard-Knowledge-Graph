@@ -441,6 +441,14 @@ SYNC_EVENTS_PAGED_INCOMPLETE = Gauge(
     multiprocess_mode="mostrecent",
 )
 
+# 2026-12-24: listed EdgeGuard events the run did not read, because their creator organisation is not on the allowlist.
+SYNC_EVENTS_UNTRUSTED_CREATOR = Gauge(
+    "edgeguard_sync_events_untrusted_creator",
+    "Events with an EdgeGuard title that the most recent MISP->Neo4j sync run did not read: their creator organisation "
+    "is not on the allowlist (EDGEGUARD_TRUSTED_MISP_ORG_UUIDS / _NAMES)",
+    multiprocess_mode="mostrecent",
+)
+
 # 2026-11-28: report records in the MISP -> Neo4j sync (``MISPToNeo4jSync._run_report_phase``). Per run, every
 # (source, outcome) pair is set, 0 when absent: the rows MISP listed (``listed``) and what became of each (written,
 # unchanged, duplicate, deleted_in_misp, rejected, invalid, not_record, failed; they sum to ``listed``; an item of a
@@ -1472,6 +1480,7 @@ def record_sync_event_accounting(
     events_processed: int,
     events_failed: int,
     events_paged_incomplete: int = 0,
+    events_untrusted_creator: int = 0,
 ) -> None:
     """Export the per-run event accounting so alerts can catch silent skips.
 
@@ -1481,11 +1490,14 @@ def record_sync_event_accounting(
     gap stayed hidden because nothing exported the numbers).
     ``events_paged_incomplete`` counts the events whose paged fetch brought fewer attribute
     rows than the MISP index lists; each run sets it, so it clears with the next complete run.
+    ``events_untrusted_creator`` counts the events left out for their creator organisation; they are
+    not part of ``events_index_total``.
     """
     SYNC_EVENTS_INDEX_TOTAL.set(max(events_index_total, 0))
     SYNC_EVENTS_PROCESSED.set(max(events_processed, 0))
     SYNC_EVENTS_FAILED.set(max(events_failed, 0))
     SYNC_EVENTS_PAGED_INCOMPLETE.set(max(events_paged_incomplete, 0))
+    SYNC_EVENTS_UNTRUSTED_CREATOR.set(max(events_untrusted_creator, 0))
 
 
 def report_rejection_reasons() -> Tuple[str, ...]:

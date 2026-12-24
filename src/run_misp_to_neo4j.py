@@ -2383,11 +2383,14 @@ class MISPToNeo4jSync:
         )
         apply_misp_http_host_header(self.session)
 
+        self._untrusted_events: Set[str] = set()
         self.stats = {
             "events_processed": 0,
             "events_failed": 0,
             # Subset of events_failed: the event details could not be fetched from MISP.
             "events_unfetchable": 0,
+            # 2026-12-24: listed events left out for their creator organisation (``_of_trusted_creators``).
+            "events_untrusted_creator": 0,
             "indicators_synced": 0,
             "vulnerabilities_synced": 0,
             "malware_synced": 0,
@@ -2660,7 +2663,7 @@ class MISPToNeo4jSync:
                     logger.info(f"[FETCH] Normalized {len(normalized)} MISP event(s) for processing")
                 elif indexed:
                     logger.warning("[FETCH] Index returned rows but normalized to 0 events — check payload shape")
-                return normalized
+                return self._of_trusted_creators(normalized)
 
             # PR-N29 (Holistic H3, pre-baseline audit 2026-04-23): pre-N29
             # this fallback used ``limit: 1000`` with NO pagination. For
@@ -3007,7 +3010,30 @@ class MISPToNeo4jSync:
             logger.info(f"[FETCH] Normalized {len(normalized)} MISP event(s) for processing")
         elif events:
             logger.warning("[FETCH] Had raw MISP payload but normalized to 0 events — check API response shape")
-        return normalized
+        return self._of_trusted_creators(normalized)
+
+    def _of_trusted_creators(self, events: List[Dict]) -> List[Dict]:
+        """Those of the listed *events* whose creator organisation is trusted (2026-12-24), by the rule of the report
+        records (``source_trust.is_attribute_creator_trusted``; without an allowlist every creator is).
+
+        An event is listed by its title, which any organisation that can write to this MISP is free to choose.
+        """
+        kept = []
+        for event in events:
+            if is_attribute_creator_trusted(event)[0]:
+                kept.append(event)
+            else:
+                self._untrusted_events.add(str(event.get("id")))
+        self.stats["events_untrusted_creator"] = len(self._untrusted_events)
+        if len(kept) < len(events):
+            logger.warning(
+                "[FETCH] %d of %d listed event(s) not read: their creator organisation is not in "
+                "EDGEGUARD_TRUSTED_MISP_ORG_UUIDS / EDGEGUARD_TRUSTED_MISP_ORG_NAMES (event ids: %s)",
+                len(events) - len(kept),
+                len(events),
+                ", ".join(sorted(self._untrusted_events, key=lambda e: (len(e), e))[:20]),
+            )
+        return kept
 
     def _fetch_event_view_without_galaxies(self, event_id: str) -> Optional[Dict]:
         """The event as ``GET /events/view/<id>/excludeGalaxy:1`` answers it, or None (2026-11).
@@ -9188,6 +9214,7 @@ class MISPToNeo4jSync:
                         events_failed=int(self.stats.get("events_failed", 0) or 0),
                         # Read by EdgeGuardSyncPagedFetchIncomplete: the run stays green for these events.
                         events_paged_incomplete=int(self.stats.get("events_paged_incomplete", 0) or 0),
+                        events_untrusted_creator=int(self.stats.get("events_untrusted_creator", 0) or 0),
                     )
                 except Exception:
                     logger.debug("Sync event accounting export failed", exc_info=True)

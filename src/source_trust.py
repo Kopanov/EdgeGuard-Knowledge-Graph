@@ -60,11 +60,12 @@ NOT on either allowlist:
    ``edgeguard_source_truthful_creator_rejected_total`` increments
    so operators can alert on the spoofing-attempt rate.
 
-The IOC itself is STILL ingested and a ``:Source`` edge is still
-created — only the source-truthful TIMESTAMPS are refused. The
-honest-NULL principle (PR #41) ensures this is safe: NULL means
-"we don't have a meaningful claim from this source," and the MIN /
-MAX CASE on the edge preserves any prior legitimate value.
+Since 2026-12-24 the sync leaves the whole event out when it lists the
+events (``MISPToNeo4jSync._of_trusted_creators``), so none of its
+attributes gets this far: the gauge ``edgeguard_sync_events_untrusted_creator``
+and a ``[FETCH]`` warning with the event ids report it. The collectors
+follow the same list (``MISPWriter``): they write into no event of such a
+creator, and a value held only there does not count as stored.
 
 Backward compatibility
 ----------------------

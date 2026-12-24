@@ -295,6 +295,7 @@ that; a run that stops earlier fails and keeps the previous values.
 | `edgeguard_sync_events_processed` | Gauge | - | Events whose `sync_to_neo4j` completed successfully |
 | `edgeguard_sync_events_failed` | Gauge | - | Events that failed permanently (first pass + retry pass + cap exhaustion) |
 | `edgeguard_sync_events_paged_incomplete` | Gauge | - | Events of the last sync fetched in pages whose pages brought fewer attribute rows than the MISP index lists (`[PAGED-FETCH-INCOMPLETE]`; the run stays green). Read by `EdgeGuardSyncPagedFetchIncomplete` |
+| `edgeguard_sync_events_untrusted_creator` | Gauge | - | Events with an EdgeGuard title that the last sync did not read, because their creator organisation is not on the allowlist (0 without one; not part of the index total) |
 | `edgeguard_sync_report_records` | Gauge | `source`, `outcome` | Report rows of the last sync by source (`alienvault_otx`, `cisa_ics`, `other` for a row of neither) and outcome: `listed` and what became of each row (`written`, `unchanged`, `duplicate`, `deleted_in_misp`, `rejected`, `invalid`, `not_record`, `failed`; they sum to `listed`). `written` and `unchanged` count the accepted records, one node each; `duplicate` a row whose record another listed row of the run also holds (one of the two is bound). An item of MISP's answer that is no report row is no row and in no outcome (counter reason `invalid/item`). Every pair is set, 0 included |
 | `edgeguard_sync_report_nodes_deleted` | Gauge | `source`, `reason` | Report nodes the last sync deleted (`row_deleted`, `absent_in_event`, `event_gone`) |
 | `edgeguard_sync_report_errors` | Gauge | - | Report steps of the last sync that failed; above 0 the run failed. Read by `EdgeGuardSyncReportErrors` |
@@ -359,7 +360,7 @@ rate(edgeguard_source_truthful_future_clamp_total[5m]) > 1 / 60
 
 ### Source-truthful tag-impersonation defense
 
-The tag-impersonation defense is defense-in-depth for the source-truthful timestamp pipeline. When `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` is configured, EdgeGuard verifies the parent event's creator org against the allowlist before honoring a source-truthful claim. Rejections fire this counter:
+The tag-impersonation defense is defense-in-depth for the source-truthful timestamp pipeline. When `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` is configured, the sync reads only events whose creator org is on the allowlist, and `edgeguard_sync_events_untrusted_creator` counts the others. The reader of the timestamps checks the creator once more; its rejections fire this counter, which stays 0 while the sync leaves such events out:
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
@@ -368,20 +369,11 @@ The tag-impersonation defense is defense-in-depth for the source-truthful timest
 **Operator alerts:**
 
 ```promql
-# Spoofing-attempt detector — non-zero rate for any allowlisted source
-# is either an active impersonation OR an allowlist misconfiguration
-# (e.g. operator forgot to register a new EdgeGuard collector org's
-# UUID after a MISP migration).
-sum by (source_id, reason) (
-    rate(edgeguard_source_truthful_creator_rejected_total[5m])
-) > 0
-
-# Distinguish "we couldn't verify" (creator_org_missing — likely an
-# event from an old MISP version) from "we verified and rejected"
-# (creator_org_not_allowlisted — likely a spoofing attempt).
-sum by (reason) (
-    increase(edgeguard_source_truthful_creator_rejected_total[1h])
-)
+# An event that looks like one of EdgeGuard's from an organisation
+# that is not listed: an impersonation, or a list that misses the
+# organisation of a collector's key (e.g. after a MISP migration).
+# The sync's [FETCH] warning names the event ids.
+edgeguard_sync_events_untrusted_creator > 0
 ```
 
 **When neither allowlist env var is configured (the default), the trust check is bypassed, every source-truthful claim is accepted, and this counter never increments.**
@@ -883,10 +875,11 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Gauge `edgeguard_sync_events_untrusted_creator`; the example alert on impersonated events reads it (it read `edgeguard_source_truthful_creator_rejected_total`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `EXPLOITS:Indicator->Vulnerability` and `EXPLOITS:Indicator->CVE`; `edgeguard_neo4j_relationships` has no `exploits_vuln` and `exploits_cve` rows (the kinds' rows are `compile_exploits_indicator_vulnerability` and `compile_exploits_indicator_cve`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_MALWARE:ThreatActor->Malware`, `USES_TOOL:ThreatActor->Tool`, `EXPLOITS:ThreatActor->CVE` and `EXPLOITS:Malware->CVE`; `edgeguard_neo4j_relationships` has no `uses_malware` and `uses_tool` rows (the kinds' rows are `compile_uses_malware_threatactor_malware` and `compile_uses_tool_threatactor_tool`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_TECHNIQUE:Indicator->Technique`; `edgeguard_neo4j_relationships` has no `indicator_uses_technique` row (the kind's row is `compile_uses_technique_indicator_technique`).

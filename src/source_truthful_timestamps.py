@@ -735,8 +735,8 @@ def extract_source_truthful_timestamps(
     on the allowlist for the source-truthful claim to be honored.
     See ``src/source_trust.py`` for the threat model and the bypass
     semantics. Rejection emits a WARNING log + Prometheus counter
-    and returns ``(None, None)`` — the IOC itself is still ingested
-    by the caller, only the source-truthful TIMESTAMPS are refused.
+    and returns ``(None, None)``. The sync leaves such an event out at
+    its listing (2026-12-24), so its attributes do not get here.
 
     Parameters
     ----------
@@ -802,9 +802,8 @@ def extract_source_truthful_timestamps(
                 "orgc_uuid=%r, orgc_name=%r). Likely tag impersonation: "
                 "a MISP user / federated peer is claiming to be %r but is "
                 "not in EDGEGUARD_TRUSTED_MISP_ORG_UUIDS / "
-                "EDGEGUARD_TRUSTED_MISP_ORG_NAMES. The IOC was still "
-                "ingested; only the source-truthful timestamp claim was "
-                "dropped.",
+                "EDGEGUARD_TRUSTED_MISP_ORG_NAMES. The source-truthful "
+                "timestamp claim was dropped.",
                 source_id,
                 reason,
                 event_info.get("id"),

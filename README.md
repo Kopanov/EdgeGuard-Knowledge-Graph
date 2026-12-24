@@ -553,7 +553,7 @@ Set a flag in `.env` and run `docker compose up -d airflow`; `EDGEGUARD_ENABLE_C
 - **Loopback ports.** Every published port is bound to 127.0.0.1; external access goes through a TLS reverse proxy you provide.
 - **Cypher injection.** Every Cypher value is a parameter; labels, relationship types and property names, which Cypher cannot parameterise, pass the allowlist validators `_validate_label`, `_validate_rel_type` and `_validate_prop_name`.
 - **TLS verification** is on by default for MISP and every HTTPS source, and only a recognised "off" value of `EDGEGUARD_SSL_VERIFY` turns it off: a typo keeps it on. The CA bundle is `certifi`.
-- **MISP trust boundary.** Source-stated timestamps are accepted only from the MISP organisations in `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` or `EDGEGUARD_TRUSTED_MISP_ORG_NAMES`; while both are empty, a startup warning and the gauge `edgeguard_misp_tag_impersonation_defense_disabled` report it ([docs/SECURITY_ROADMAP.md](docs/SECURITY_ROADMAP.md)).
+- **MISP trust boundary.** The sync reads only events created by the MISP organisations in `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` or `EDGEGUARD_TRUSTED_MISP_ORG_NAMES`; while both are empty, it reads every organisation's, and a startup warning and the gauge `edgeguard_misp_tag_impersonation_defense_disabled` report it ([docs/SECURITY_ROADMAP.md](docs/SECURITY_ROADMAP.md)).
 - **Report text in MISP's logs.** `MISPWriter.push_reports` stores whole pulse and advisory texts as MISP Event Reports. A report from an amber or red record, or from a record that states no known TLP level, stays within the writer's organisation (MISP distribution 0). MISP still logs every Event Report add and edit with its full content, and MISP's site administrators can read those entries. EdgeGuard's own logs carry no report text. Do not share MISP log exports outside the operating organisation ([docs/RUNBOOK.md § Report text in MISP's logs](docs/RUNBOOK.md#report-text-in-misps-logs)).
 - **Destructive operations.** A fresh baseline passes the backup gate, and the Neo4j wipes of a fresh baseline, of `edgeguard clear` and of `scripts/clear_neo4j.py` are recorded in `logs/destructive_ops.jsonl` and the counter `edgeguard_destructive_ops_total`.
 - **Request limits.** Per-address rate limits (REST 60 per minute, admin queries 10, GraphQL 120), a request-body cap, and GraphQL depth and alias limits.
@@ -627,4 +627,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_

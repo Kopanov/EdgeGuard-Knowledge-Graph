@@ -115,7 +115,7 @@ several **infrastructure** secrets — all listed in `.env.example`:
 | Secret | Purpose |
 |---|---|
 | `EDGEGUARD_API_KEY` | EdgeGuard REST and GraphQL API auth (FastAPI on `:8000` and `:4001`). Required in production, i.e. whenever `EDGEGUARD_ENV` is not `dev` / `development` / `local` / `staging` / `test` (unset counts as production), whatever `EDGEGUARD_ALLOW_UNAUTH` says. In those non-production envs it may be empty only with a loopback bind or `EDGEGUARD_ALLOW_UNAUTH=1`. |
-| `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` | Source-truthful timestamp creator-org allow-list (defends against MISP tag impersonation; see [SECURITY_ROADMAP.md](SECURITY_ROADMAP.md)). |
+| `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` | Creator organisations whose MISP events the sync reads (defends against MISP tag impersonation; see [SECURITY_ROADMAP.md](SECURITY_ROADMAP.md)). |
 | `AIRFLOW_API_AUTH_JWT_SECRET` | Airflow 3.x JWT signing key (`[api_auth] jwt_secret`, passed as `AIRFLOW__API_AUTH__JWT_SECRET`), shared by the scheduler and the API server. The option exists from Airflow 3 on; the Airflow 2.x `[webserver] secret_key` maps to `[api] secret_key`, not to this one. |
 | `AIRFLOW_FERNET_KEY` | Airflow Fernet encryption for Variables / Connections. |
 | `AIRFLOW_API_USER` / `AIRFLOW_API_PASSWORD` | Airflow REST API login of the host CLI (`edgeguard dag`, the DAG list of `preflight` and `doctor`, and `baseline` / `fresh-baseline` off the Compose host, which trigger through the REST API). With the password unset, processes inside the Compose `airflow` container read the password file the Simple auth manager of `airflow standalone` generates ([CONFIGURATION.md](CONFIGURATION.md)). |

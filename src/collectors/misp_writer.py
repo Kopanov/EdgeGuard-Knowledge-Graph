@@ -27,6 +27,7 @@ import urllib3
 import log_guards  # noqa: E402  — 2026-11-28: the pymisp logger (standard library only)
 import report_records  # noqa: E402  — report records (Event Reports), 2026-11-07
 import source_registry  # noqa: E402  — single source of truth for source→MISP-tag mapping (chip 5a)
+import source_trust  # noqa: E402  — whose events the sync reads, 2026-12-24
 from attack_values import attack_object_id, attack_value_key, format_attack_value
 from collectors.collector_utils import TransientServerError, retry_after_sleep_seconds, retry_with_backoff
 from config import (
@@ -48,7 +49,9 @@ from cvss_selection import cvss_rating_tag, normalize_attack_vector
 from lock_files import exclusive_flock, misp_event_lock_path
 from misp_value_rules import CASE_NORMALISED_TYPES, MISP_REFANG_RULES, refang_as_misp  # noqa: F401  — see below
 from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
+    DISTRIBUTION_OWN_ORGANISATION,
     PULSE_COPY_KEYS,
+    RESTRICTED_TLP,
     org_of_user_answer,
     pulse_copies_allowed,
 )
@@ -1593,6 +1596,8 @@ def _edit_confirmed(stored: Dict[str, Any], changes: Dict[str, Any], written_aft
     for tag in changes.get("Tag") or []:
         if bool(tag.get("deleted")) == (str(tag.get("name")).lower() in names):
             return False
+    if "distribution" in changes and str(stored.get("distribution")) != str(changes["distribution"]):
+        return False
     return True
 
 
@@ -1924,6 +1929,21 @@ def _make_attributes_storable(attributes: List[Dict]) -> List[Dict]:
     return storable
 
 
+def _keep_restricted_in_own_organisation(attributes: List[Dict]) -> None:
+    """Give every attribute tagged ``tlp:amber``, ``tlp:amber+strict`` or ``tlp:red`` the MISP distribution 0 ("Your
+    organisation only"), as a restricted report record has (2026-12-24). Every organisation on the MISP reads the other
+    attributes of the event (distribution 1). The sync reads both: it uses the writer's key. In the changes of an edit
+    (``update_attribute``) a tag marked ``deleted`` is one the edit detaches."""
+    for attribute in attributes:
+        tags = (
+            str(tag.get("name")).lower()
+            for tag in attribute.get("Tag") or []
+            if isinstance(tag, dict) and not tag.get("deleted")
+        )
+        if any(name.startswith("tlp:") and name[4:] in RESTRICTED_TLP for name in tags):
+            attribute["distribution"] = DISTRIBUTION_OWN_ORGANISATION
+
+
 def _batches(attrs: List[Dict], size: int, key_of: Callable[[Dict], Any]) -> List[List[Dict]]:
     """*attrs* in batches of at most *size* (2026-11-02). Attributes for which *key_of* differs never share a
     batch: each key's attributes are batched apart, in their order, the keys in the order of their first
@@ -1997,6 +2017,22 @@ def _event_id_and_info_from_restsearch_row(row: Any) -> Tuple[Optional[str], Opt
     return eid, info
 
 
+def _is_of_other_org(attribute: Dict[str, Any], own_org: Optional[str]) -> bool:
+    """Whether the row's event was created by an organisation other than *own_org* (None: not asked)."""
+    event = attribute.get("Event")
+    creator = event.get("orgc_id") if isinstance(event, dict) else None
+    return own_org is not None and creator is not None and str(creator) != own_org
+
+
+def _is_left_out_event(row: Any) -> bool:
+    """Whether the sync leaves the event of this row out: an organisation list is set and the row names a creator that
+    is not on it (``source_trust``, 2026-12-24). What we wrote into such an event would never reach the graph."""
+    ev = row.get("Event") if isinstance(row, dict) and isinstance(row.get("Event"), dict) else row
+    if not (isinstance(ev, dict) and isinstance(ev.get("Orgc"), dict)):
+        return False
+    return not source_trust.is_attribute_creator_trusted(ev)[0]
+
+
 def _event_id_exact_from_restsearch_rows(rows: List[Any], event_name: str) -> Optional[str]:
     """
     Only accept an **exact** ``Event.info`` match; taking ``response[0]`` can attach one feed's
@@ -2005,10 +2041,20 @@ def _event_id_exact_from_restsearch_rows(rows: List[Any], event_name: str) -> Op
     2026-10: the rows are not all matches. A MISP older than 2.4.177 ignores the ``eventinfo``
     filter and answers events of the whole store, and MISP's own match follows the database
     collation, which is usually case-insensitive.
+
+    2026-12-24: an event of this title that another organisation created is passed over when an organisation list is
+    set (``_is_left_out_event``); the caller then creates our own.
     """
     for row in rows:
         eid, info = _event_id_and_info_from_restsearch_row(row)
         if eid and info == event_name:
+            if _is_left_out_event(row):
+                logger.warning(
+                    "MISP event %s has the title of one of ours and a creator organisation that is not on the "
+                    "allowlist: not used",
+                    eid,
+                )
+                continue
             return eid
     return None
 
@@ -2022,7 +2068,7 @@ def _event_attribute_count_from_restsearch_rows(rows: List[Any], event_name: str
     """
     for row in rows:
         eid, info = _event_id_and_info_from_restsearch_row(row)
-        if not (eid and info == event_name):
+        if not (eid and info == event_name) or _is_left_out_event(row):
             continue
         ev = row.get("Event") if isinstance(row.get("Event"), dict) else row
         try:
@@ -2475,6 +2521,26 @@ class MISPWriter:
         if cap > 0 and _is_seconds(ends_at):
             self._misp_push_failing_end_by = time.monotonic() + (ends_at - time.time()) - PUSH_TASK_END_MARGIN_SEC
 
+    def _own_org_when_listed(self) -> Optional[str]:
+        """The writer key's organisation id when an organisation list is set (``source_trust``), else None.
+
+        2026-12-24: with a list, the sync leaves out the events of every creator that is not on it. A value held only
+        in such an event is then not in the graph, so it must not count as stored, or our collectors would never push
+        it. An attribute row names its event's creator by id, the list by uuid or name: compared is the writer's own
+        organisation. A value held by another listed organisation is pushed once more, which does no harm. When the
+        organisation cannot be read, every copy counts, as without a list.
+        """
+        if not source_trust.is_trust_check_configured():
+            return None
+        org, answer = self._report_writer_org()
+        if not org:
+            logger.warning(
+                "MISP did not name the writer's organisation (%s): a value that another organisation's event holds "
+                "counts as stored, and the sync may leave that event out",
+                answer.problem,
+            )
+        return org
+
     def _get_existing_source_attribute_keys(
         self,
         source_tag: str,
@@ -2492,6 +2558,9 @@ class MISPWriter:
         ``info``, so this adds no request, and only the keys asked for are kept: memory grows with
         the push, not with the source. 2026-11: the keys of both, the returned set and ``stored_copy_of``,
         are ``_dedup_key``s (as MISP compares values), so a copy stored as ``abc…`` answers ``ABC…``.
+
+        2026-12-24: with an organisation list set, a copy in another organisation's event does not count as stored
+        (``_own_org_when_listed``).
 
         2026-10 (event lookup after the cross-event check): ``listing_complete`` receives
         ``{tag: True}`` when the listing read the source's attributes up to MISP's last (short)
@@ -2538,6 +2607,7 @@ class MISPWriter:
         if not tag:
             return set()
         keys: set = set()
+        own_org = self._own_org_when_listed()
         page = 1
         page_limit = 5000
         max_pages = 200
@@ -2633,7 +2703,7 @@ class MISPWriter:
                     continue
                 t = a.get("type")
                 v = a.get("value")
-                if t is not None and v is not None and str(v).strip():
+                if t is not None and v is not None and str(v).strip() and not _is_of_other_org(a, own_org):
                     key = _dedup_key(str(t), str(v))
                     keys.add(key)
                     if stored_copy_of is not None and key in stored_copy_of:
@@ -2747,6 +2817,9 @@ class MISPWriter:
         ``EdgeGuard-``, the rule of the indicator refresh), and, with ``keep_meta`` (KEV runs, about
         1,800 attributes; 2026-10), its parsed ``NVD_META``.
 
+        With an organisation list set, a copy in another organisation's event is not listed (2026-12-24,
+        ``_own_org_when_listed``).
+
         Unlike the duplicate prefetch, which degrades to a partial key set, this listing is complete
         or the call fails: a CVE missing from a partial listing would be pushed again as new.
         Raises ``MispTransientError`` (timeout, connection error, HTTP 429 or 5xx after retries) or
@@ -2756,6 +2829,7 @@ class MISPWriter:
         if not tag:
             raise MispLookupError("index_source_attributes needs a source tag")
         index: Dict[str, List[KnownAttribute]] = {}
+        own_org = self._own_org_when_listed()
         page = 1
         page_limit = 5000
         max_pages = 400
@@ -2798,7 +2872,7 @@ class MISPWriter:
                 elif isinstance(raw, dict):
                     attrs = [raw]
             for attr in attrs:
-                if not isinstance(attr, dict):
+                if not isinstance(attr, dict) or _is_of_other_org(attr, own_org):
                     continue
                 value = str(attr.get("value") or "").strip().upper()
                 uuid = str(attr.get("uuid") or "").strip()
@@ -2839,7 +2913,8 @@ class MISPWriter:
         confirm). Raises ``MispTransientError`` / ``MispLookupError`` like ``index_source_attributes``.
         """
         rows = self._attributes_by_value({"tags": [source_tag], "type": attr_type}, values, f"{attr_type} value(s)")
-        found = {str(r.get("value") or "").strip().upper() for r in rows}
+        own_org = self._own_org_when_listed()
+        found = {str(r.get("value") or "").strip().upper() for r in rows if not _is_of_other_org(r, own_org)}
         found.discard("")
         return found
 
@@ -3723,13 +3798,16 @@ class MISPWriter:
         MISP 2.5 saves the attribute with a new timestamp and moves its event's timestamp
         (``AttributesController::edit`` → ``unpublishEvent``), so the incremental MISP → Neo4j sync
         picks the change up. Tags in ``changes["Tag"]`` are attached, those marked ``deleted``
-        detached. A timeout, connection error, HTTP 429 or 5xx is retried twice; MISP's answer must
+        detached; attaching a restricted ``tlp:`` tag also gives the attribute distribution 0 (2026-12-24). A timeout,
+        connection error, HTTP 429 or 5xx is retried twice; MISP's answer must
         then show the new comment, ``last_seen`` and tag changes, and, when ``written_after`` is
         given, an attribute timestamp later than it (2026-10), or the edit counts as failed.
         """
         uid = sanitize_value(str(uuid), max_length=64)
         if not uid:
             return False
+        changes = dict(changes)
+        _keep_restricted_in_own_organisation([changes])
         try:
             response = self._post_with_retries(
                 f"{self.url}/attributes/edit/{uid}", {"Attribute": changes}, context=f"edit of attribute {uid}"
@@ -5626,6 +5704,7 @@ class MISPWriter:
         attributes = storable
         if not attributes:
             return 0, skipped_unstorable
+        _keep_restricted_in_own_organisation(attributes)
 
         # 2026-11-03: the start of this attempt, for the push's cap on failure time (``_failing_streak``); read only
         # while a push with a cap runs.
