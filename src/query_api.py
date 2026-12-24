@@ -1017,7 +1017,9 @@ async def query_threats(request: Request, q: ThreatQuery):
 # report's own link (``report_links.REPORT_LINK_TYPES``, bound as ``$report_links``) is not gated by its
 # ``tlp``: a restricted report stays a neighbour, shown through ``report_nodes.api_projection`` (ids, dates
 # and counts only). 2026-12-24: every other neighbour is open itself (``link_tlp.node_open``), and so is the
-# indicator, or the search answers as for an unknown value.
+# indicator, or the search answers as for an unknown value. A ``SOURCED_FROM`` edge keeps the records of every
+# level, and its ``tlp`` is the strictest of them without the level of the reports they cite: a source is a
+# neighbour when the indicator's own ``source`` list, of open records only, names it.
 _SEARCH_RELATED_PER_KIND = 10
 _SEARCH_RELATED_CYPHER = (
     """
@@ -1028,7 +1030,9 @@ _SEARCH_RELATED_CYPHER = (
     + """
       AND ($zone IS NULL OR $zone IN coalesce(n.zone, []))
       AND (related.edgeguard_managed = true OR related.edgeguard_enriched = true)
-      AND (type(r) IN $report_links OR ("""
+      AND (type(r) IN $report_links
+           OR (type(r) = 'SOURCED_FROM' AND related.source_id IN coalesce([] + n.source, []))
+           OR (type(r) <> 'SOURCED_FROM' AND """
     + open_tlp("r")
     + " AND "
     + link_tlp.node_open("related")

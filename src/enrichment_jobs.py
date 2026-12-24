@@ -25,7 +25,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -2042,6 +2042,28 @@ def _env_flag_enabled(name: str) -> bool:
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _names_for_log(session: Any, label: str, found: Any) -> Callable[[Any], Any]:
+    """How the log lines of a merge write the *label* nodes named in *found* (a name, or lists and tuples of names):
+    a function that gives the name of an open node and only the uuid of any other (2026-12-24: no log line names what
+    only restricted records give). Nothing named, nothing read."""
+
+    def names(value: Any) -> Set[str]:
+        return {value} if isinstance(value, str) else set().union(*map(names, value))
+
+    wanted = sorted(names(found))
+    read = (
+        f"MATCH (n:{label}) WHERE n.name IN $names "
+        f"RETURN n.name AS name, n.uuid AS uuid, {link_tlp.node_open('n')} AS open_node"
+    )
+    rows = session.run(read, names=wanted, timeout=NEO4J_READ_TIMEOUT) if wanted else []
+    shown = {r["name"]: r["name"] if r["open_node"] else f"restricted node {r['uuid']}" for r in rows}
+
+    def show(value: Any) -> Any:
+        return shown.get(value, "a node that is gone") if isinstance(value, str) else type(value)(map(show, value))
+
+    return show
+
+
 def _cap_merge_pairs(pairs: List[Tuple[str, str]], cap: int, log_tag: str) -> List[Tuple[str, str]]:
     """The first ``cap`` pairs (the rest merge on the next run; every merge job is idempotent)."""
     if len(pairs) <= cap:
@@ -2445,28 +2467,32 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                     reference_pairs, plan = [], None
             if plan is None:
                 plan = plan_alias_merges(attack_rows, [])
-            for dup_name, canonical_names in plan.ambiguous:
+            dry_run = not _actor_alias_merge_enabled()
+            samples = [plan.pairs[:10], plan.reference_pairs] if dry_run else []
+            skipped = [plan.ambiguous, plan.conflicts, plan.chains, plan.blocked]
+            show = _names_for_log(session, "ThreatActor", skipped + samples)
+            for dup_name, canonical_names in show(plan.ambiguous):
                 logger.warning(
                     "[ACTOR-ALIAS-MERGE] skipping %r — alias of %d canonical actors %s (ambiguous)",
                     dup_name,
                     len(canonical_names),
                     canonical_names,
                 )
-            for dup_name, canonical_names in plan.conflicts:
+            for dup_name, canonical_names in show(plan.conflicts):
                 logger.warning(
                     "[ACTOR-ALIAS-MERGE] skipping %r — ATT&CK aliases and the canonical reference name "
                     "different canonical actors %s (conflict)",
                     dup_name,
                     canonical_names,
                 )
-            for dup_name, canonical in plan.chains:
+            for dup_name, canonical in show(plan.chains):
                 logger.warning(
                     "[ACTOR-ALIAS-MERGE] skipping %r -> %r — %r is also a canonical in this run (chain)",
                     dup_name,
                     canonical,
                     dup_name,
                 )
-            for dup_name, canonical in plan.blocked:
+            for dup_name, canonical in show(plan.blocked):
                 logger.warning(
                     "[ACTOR-ALIAS-MERGE] skipping %r -> %r — the canonical reference marks %r ambiguous or "
                     "never_merge (blocked)",
@@ -2494,7 +2520,7 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                 )
                 return results
 
-            if not _actor_alias_merge_enabled():
+            if dry_run:
                 logger.info(
                     "[ACTOR-ALIAS-MERGE] DRY RUN (%s=false): %d mergeable pair(s) (%d from ATT&CK aliases, %d "
                     "from the canonical reference), %d ambiguous, %d conflicts, %d chains, %d blocked skipped — "
@@ -2507,8 +2533,8 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                     results["skipped_conflict"],
                     results["skipped_chain"],
                     results["skipped_blocked"],
-                    pairs[:10],
-                    plan.reference_pairs,
+                    show(pairs[:10]),
+                    show(plan.reference_pairs),
                 )
                 return results
 
@@ -2723,12 +2749,16 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
             results["base_name_targets"] = len(plan.base_pairs)
             results["no_target"] = len(plan.no_target)
             results["skipped_ambiguous"] = len(plan.ambiguous)
+            pairs = sorted(plan.pairs + plan.base_pairs)  # (target node name, twin name)
+            dry_run = not _env_flag_enabled(_MALWARE_TWIN_MERGE_ENV_FLAG)
+            samples = [plan.base_pairs[:10], plan.no_target[:10], pairs[:10] if dry_run else []]
+            show = _names_for_log(session, "Malware", [*samples, plan.ambiguous])
             if plan.base_pairs:
                 logger.info(
                     "[MALWARE-TWIN-MERGE] %d twin(s) without a MITRE Malware node fold into the node of their "
                     "base name. Sample (node, twin): %s",
                     len(plan.base_pairs),
-                    plan.base_pairs[:10],
+                    show(plan.base_pairs[:10]),
                 )
             if plan.no_target:
                 logger.info(
@@ -2736,16 +2766,15 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                     "no node of their base name takes them (left as they are; ATT&CK tools are Tool nodes). "
                     "Sample: %s",
                     len(plan.no_target),
-                    plan.no_target[:10],
+                    show(plan.no_target[:10]),
                 )
-            for twin, targets in plan.ambiguous:
+            for twin, targets in show(plan.ambiguous):
                 logger.warning(
                     "[MALWARE-TWIN-MERGE] skipping %r — its ATT&CK id and base name lead to %d MITRE nodes %s (ambiguous)",
                     twin,
                     len(targets),
                     targets,
                 )
-            pairs = sorted(plan.pairs + plan.base_pairs)  # (target node name, twin name)
             if not pairs:
                 logger.info(
                     "[MALWARE-TWIN-MERGE] no twin with a target (candidates: %d, no target: %d, ambiguous: %d)",
@@ -2755,7 +2784,7 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                 )
                 return results
 
-            if not _env_flag_enabled(_MALWARE_TWIN_MERGE_ENV_FLAG):
+            if dry_run:
                 logger.info(
                     "[MALWARE-TWIN-MERGE] DRY RUN (%s=false): %d mergeable pair(s) (%d into a base-named node), "
                     "%d without a target, %d ambiguous — merging nothing. Sample (target node, twin): %s",
@@ -2764,7 +2793,7 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                     results["base_name_targets"],
                     results["no_target"],
                     results["skipped_ambiguous"],
-                    pairs[:10],
+                    show(pairs[:10]),
                 )
                 return results
 

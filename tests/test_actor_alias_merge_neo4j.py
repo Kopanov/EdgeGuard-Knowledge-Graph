@@ -200,6 +200,19 @@ class TestMergeOnNeo4j:
             ).single()
         assert (record["source_type"], record["source"]) == ("STRING", "alienvault_otx")
 
+    @pytest.mark.parametrize(
+        "tlp, named", [("white", True), ("green", True), ("amber", False), ("red", False), ("purple", False)]
+    )
+    def test_a_log_line_names_an_open_node_only(self, graph, caplog, tlp, named):
+        """2026-12-24: the reference blocks ``medusa``, and the warning says which node that is."""
+        client, driver = graph
+        _one(driver, "MATCH (a:ThreatActor {name: 'medusa'}) SET a.tlp = $tlp", tlp=tlp)
+        uuid = _one(driver, "MATCH (a:ThreatActor {name: 'medusa'}) RETURN a.uuid AS uuid")["uuid"]
+        assert enrichment_jobs.merge_alias_duplicate_actors(client)["skipped_blocked"] == 1
+        shown = "medusa" if named else f"restricted node {uuid}"
+        assert uuid and f"skipping '{shown}' -> 'medusa group'" in caplog.text
+        assert ("'medusa'" in caplog.text) is named
+
     def test_two_names_with_the_same_single_source_merge_and_keep_lists(self, graph):
         client, driver = graph
         res = enrichment_jobs.merge_alias_duplicate_actors(client)

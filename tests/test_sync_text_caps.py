@@ -512,7 +512,7 @@ class TestAttackIdsAfterTheCap:
             if "AS attack_raw" in query:
                 assert "c.mitre_id AS attack_id" in query
                 return iter(attack_rows)
-            if "b.name IN $bases" in query:
+            if "b.name IN $bases" in query or "AS open_node" in query:
                 return iter([])
             raise AssertionError(f"unexpected query: {query[:120]!r}")
 

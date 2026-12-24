@@ -83,7 +83,7 @@ CREATE (mx:Malware:{LABEL} {{name: 'amber indicated', uuid: 'g-mx', edgeguard_ma
 CREATE (ta:Tactic:{LABEL} {{mitre_id: 'TA0001', name: 'Initial Access', uuid: 'g-ta', edgeguard_managed: true}})
 CREATE (ta2:Tactic:{LABEL} {{mitre_id: 'TA0002', name: 'Execution', uuid: 'g-ta2', edgeguard_managed: true}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: 'gate.example', uuid: 'g-i', edgeguard_managed: true,
-        zone: ['energy'], active: true}})
+        zone: ['energy'], active: true, source: ['alienvault_otx']}})
 CREATE (cvo:CVE:{LABEL} {{cve_id: 'CVE-2024-0001', uuid: 'g-cvo', edgeguard_managed: true, cvss_score: 7.5,
         severity: 'HIGH'}})
 CREATE (cva:CVE:{LABEL} {{cve_id: 'CVE-2024-0002', uuid: 'g-cva', edgeguard_managed: true, cvss_score: 9.8,
@@ -102,6 +102,14 @@ CREATE (rep:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:aaaaaaaaaaaaaaaaa
         record_id: 'aaaaaaaaaaaaaaaaaaaaaaaa', uuid: '11111111-1111-4111-8111-111111111111', edgeguard_managed: true,
         source: ['alienvault_otx'], tlp: 'amber', title: 'restricted pulse title', indicator_count: 1,
         published: datetime('2026-11-20T00:00:00Z'), first_imported_at: datetime(), last_updated: datetime()}})
+// OTX gives the indicator by a white and an amber record, ThreatFox by a white one that cites an amber report, and
+// Feodo Tracker by an amber one.
+CREATE (so:Source:{LABEL} {{source_id: 'alienvault_otx', name: 'OTX', uuid: 'g-so', edgeguard_managed: true}})
+CREATE (st:Source:{LABEL} {{source_id: 'threatfox', name: 'ThreatFox', uuid: 'g-st', edgeguard_managed: true}})
+CREATE (sf:Source:{LABEL} {{source_id: 'feodo_tracker', name: 'Feodo', uuid: 'g-sf', edgeguard_managed: true}})
+CREATE (i)-[:SOURCED_FROM {{tlp: 'amber'}}]->(so)
+CREATE (i)-[:SOURCED_FROM {{tlp: 'white', source_refs: ['alienvault_otx:aaaaaaaaaaaaaaaaaaaaaaaa']}}]->(st)
+CREATE (i)-[:SOURCED_FROM {{tlp: 'amber'}}]->(sf)
 CREATE (mo)-[:ATTRIBUTED_TO {{sources: ['alienvault_otx'], match_type: 'otx_pulse'}}]->(a)
 CREATE (ma)-[:ATTRIBUTED_TO {{sources: ['coreideas'], match_type: 'coreideas_curated', tlp: 'amber'}}]->(a)
 CREATE (ma)-[:ATTRIBUTED_TO {{sources: ['coreideas'], match_type: 'coreideas_curated', tlp: 'amber'}}]->(h)
@@ -249,6 +257,12 @@ def test_the_indicator_search_leaves_out_restricted_links_and_campaigns(rest):
     assert cves == ["CVE-2024-0001"]
     names = {n.get("name") for n, _r in rows}
     assert not set(RESTRICTED_CAMPAIGNS) & names and "amber indicated" not in names
+
+
+def test_the_indicator_search_names_a_source_only_by_an_open_record(rest):
+    body = rest.post("/search/indicator", json={"value": "gate.example"}).json()
+    rows = zip(body["related"], body["relationships"], strict=True)
+    assert [n["source_id"] for n, r in rows if "Source" in r["labels"]] == ["alienvault_otx"]
 
 
 def test_the_indicator_search_keeps_a_restricted_reports_own_link_through_the_projection(rest, monkeypatch):

@@ -115,7 +115,7 @@ All of this happens in the same step of the sync: it reads the current levels, r
 | STIX export | Exported with the matching TLP marking | Nodes are not exported. Exported with their marking: campaigns, and links between two open nodes that only restricted records state, without naming a source or report |
 | Reports | Title, a summary of at most 500 characters and the names the report states | Only ids, source URL, dates and counts. In the graph the node also keeps the ids of the techniques it names, and its links to what it names, marked with its level. The STIX report has its marking, no text, and the open objects it names |
 | Which malware counts as shared by many actors (campaigns) | Counted | Not counted |
-| VirusTotal lookups | Hashes are looked up | Hashes with a restricted tag or `pulse_tlp` are not sent |
+| VirusTotal lookups | Hashes are looked up | Not sent: neither a hash with a restricted tag, nor one whose OTX pulse is restricted now |
 
 **Direct database access is internal.** Whoever can log in to Neo4j, or use the raw query endpoint `/admin/query` where it is enabled, sees the internal lists too and passes no gate. Give that access only to people who may see restricted records, or filter as shown in [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md), "Reading open data with Cypher".
 
@@ -163,7 +163,7 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 - **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
 - **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
 - **A campaign is all or nothing.** One restricted link among those it rests on makes the whole campaign restricted, also when the others are open. The actor, the malware and their open links stay served.
-- **VirusTotal and a pulse that turned amber.** The lookup reads the record's tag and comment in MISP, not the current level of its pulse. A hash collected while the pulse was open can still be looked up after the pulse became restricted.
+- **VirusTotal and a pulse that turned amber.** A hash looked up while its pulse was open has a VirusTotal record of its own, which cites no pulse. It keeps the hash open when the pulse becomes restricted, until that attribute is restricted in MISP too.
 - **Very large events.** MISP returns no tags of the reports in an event read page by page (above 20,000 attributes). A `tlp:` tag an analyst adds to such a report is not seen; the level in the report itself and the event's tags are.
 - **MISP's own log keeps the text.** MISP logs every report edit in full, whatever its distribution. Its site administrators can read it.
 - **`amber+strict` in STIX** is exported as TLP:RED, because STIX 2.1 has no marking for it.

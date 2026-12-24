@@ -363,6 +363,65 @@ def test_an_amber_pulse_level_in_the_otx_comment_restricts_the_hash(collector) -
     assert _candidates(collector, _tagged_rows(white)) == [H2]
 
 
+def _otx_row(value: str, pulse: str, *others: str) -> Dict[str, Any]:
+    comment = "OTX_META:" + json.dumps({"pulse_tlp": "white", "pulse_id": pulse, "report_ids": [pulse, *others]})
+    return {"value": value, "Tag": [{"name": "tlp:white"}], "comment": comment}
+
+
+def test_a_hash_is_looked_up_only_while_every_pulse_it_cites_is_open_in_misp(collector) -> None:
+    """2026-12-24: a pulse can turn amber after its hashes were collected as white."""
+    now = {"alienvault_otx:open": "white", "alienvault_otx:green": "green", "alienvault_otx:amber": "amber"}
+    collector.misp_writer.report_level.side_effect = lambda ref, _events: now.get(ref)
+    rows = [
+        _otx_row(H1, "open", "green"),
+        _otx_row(H2, "amber"),
+        _otx_row(H3, "open", "amber"),
+        _otx_row("d" * 64, "not in misp"),
+        _otx_row("e" * 64, "amber"),
+        {"value": "e" * 64, "Tag": [{"name": "tlp:green"}]},  # another feed holds it openly
+    ]
+    assert _candidates(collector, _tagged_rows(*rows)) == [H1, "e" * 64]
+    assert collector._candidate_levels == {H1: "green", "e" * 64: "green"}
+    assert collector._skipped_restricted == 3
+    asked = [call.args[0] for call in collector.misp_writer.report_level.call_args_list]
+    assert sorted(asked) == sorted([*now, "alienvault_otx:not in misp"]), "each pulse is read once"
+    (events,) = {id(call.args[1]) for call in collector.misp_writer.report_level.call_args_list}
+    assert events, "one store of event tags for the run, so each event is read once"
+
+
+def test_a_run_reads_a_limited_number_of_pulses(collector, monkeypatch) -> None:
+    import collectors.vt_collector as vt
+
+    monkeypatch.setattr(vt, "MAX_PULSE_READS", 2)
+    collector.misp_writer.report_level.return_value = "white"
+    rows = [
+        _otx_row("e" * 64, "p1", "p2", "p3"),  # more than a run may read: costs no read, holds up no other hash
+        _otx_row(H1, "p1"),
+        _otx_row(H2, "p2"),
+        _otx_row(H3, "p3"),
+        {"value": "d" * 64, "Tag": [{"name": "tlp:white"}]},
+    ]
+    assert _candidates(collector, _tagged_rows(*rows)) == [H1, H2, "d" * 64]
+    assert collector.misp_writer.report_level.call_count == 2
+
+
+def test_a_misp_that_hangs_does_not_use_up_the_task_s_time(collector, monkeypatch) -> None:
+    import collectors.vt_collector as vt
+
+    clock = [1000.0]
+    monkeypatch.setattr(vt.time, "monotonic", lambda: clock[0])
+
+    def hangs(_ref: str, _events: Dict[str, Any]) -> None:
+        clock[0] += 400  # no answer: the read timed out
+
+    collector.misp_writer.report_level.side_effect = hangs
+    rows = [_otx_row(ch * 64, f"p{ch}") for ch in "abcdef"]
+    for _run in (1, 2):  # each run has its own time
+        collector.misp_writer.report_level.reset_mock()
+        assert _candidates(collector, _tagged_rows(*rows)) == []
+        assert collector.misp_writer.report_level.call_count == 2, "no read starts after the time is up"
+
+
 @pytest.mark.parametrize(
     ("pulse_tlp", "expected"),
     [("TLP:GREEN", "green"), ("tlp:white", "white"), ("White", "white"), ("TLP:AMBER", None), ("PURPLE", None)],
