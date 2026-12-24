@@ -398,7 +398,9 @@ def test_the_output_counts_the_links_whose_names_were_compared(monkeypatch, caps
 
 def test_the_link_read_returns_the_indicator_events_as_ids_only():
     query = rgc.RECORD_LINKS_QUERY
-    assert "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN" in query and "t.misp_event_ids" in query
+    # 2026-12-24 (S5): of every record, from the item edges; the node's own list names its open records' events
+    assert "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN" in query and "[(t)-[_ie:SOURCED_FROM]->(:Source) |" in query
+    assert "_ie.misp_event_ids" in query and "t.misp_event_ids" not in query
     assert query.rstrip().endswith("END AS target_event_ids")
 
 

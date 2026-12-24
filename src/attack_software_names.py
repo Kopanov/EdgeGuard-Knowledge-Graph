@@ -26,7 +26,7 @@ This module holds what every site needs to treat such a name as the family it na
   name, else the non-MITRE node of its base name (the enrichment job ``merge_malware_attack_twins`` and
   ``scripts/verify_fresh_baseline.py``).
 
-Standard library and ``node_identity`` only: ``scripts/verify_fresh_baseline.py`` imports this
+Standard library, ``link_records`` and ``node_identity`` only: ``scripts/verify_fresh_baseline.py`` imports this
 module outside the pipeline's environment.
 """
 
@@ -38,6 +38,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
+from link_records import MERGED_FROM_RESTRICTED, cypher_fed_by, cypher_folded_names
 from node_identity import is_placeholder_name
 
 # A trailing ATT&CK software id: whitespace, a hyphen, whitespace, ``S`` and four digits. ASCII
@@ -52,19 +53,20 @@ _SUFFIXED_NAME_RE = re.compile(r"^(?P<base>.*\S)\s+-\s+(?P<id>S[0-9]{4})\s*$", r
 CYPHER_SOFTWARE_ID_SUFFIX = r"(?i)(?<=\S)\s+-\s+S[0-9]{4}\s*$"
 CYPHER_SUFFIXED_NAME = r"(?is).*\S\s+-\s+S[0-9]{4}\s*"
 
-# The ``Malware`` nodes that hold folded names (``merged_from``, written only by the merge jobs) and the
+# The ``Malware`` nodes that hold folded names (``cypher_folded_names``, written only by the merge jobs) and the
 # MITRE-sourced ones, whose names are never redirected: ``folded_family_names`` turns the rows into the
 # ``$folded_families`` map of steps 9b / 2d. Parameter: ``$mitre_source``.
 CYPHER_FOLDED_FAMILIES_READ = (
-    "MATCH (m:Malware) WHERE m.merged_from IS NOT NULL OR $mitre_source IN coalesce(m.source, []) "
-    "RETURN m.name AS name, m.merged_from AS merged_from, $mitre_source IN coalesce(m.source, []) AS mitre"
+    f"MATCH (m:Malware) WHERE m.merged_from IS NOT NULL OR m.{MERGED_FROM_RESTRICTED} IS NOT NULL "
+    f"OR {cypher_fed_by('m', '$mitre_source')} "
+    f"RETURN m.name AS name, {cypher_folded_names('m')} AS merged_from, {cypher_fed_by('m', '$mitre_source')} AS mitre"
 )
 
 # The non-MITRE ``Malware`` nodes named by the base name of a twin (``twin_base_names``): the node a
 # twin without a MITRE target folds into. Parameters: ``$bases``, ``$mitre_source``. No APOC: a scalar
 # ``aliases`` is read as a list in Python.
 CYPHER_BASE_NODES_READ = (
-    "MATCH (b:Malware) WHERE b.name IN $bases AND NOT $mitre_source IN coalesce(b.source, []) "
+    f"MATCH (b:Malware) WHERE b.name IN $bases AND NOT {cypher_fed_by('b', '$mitre_source')} "
     "RETURN b.name AS name, b.aliases AS aliases"
 )
 

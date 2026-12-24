@@ -981,6 +981,10 @@ def test_the_module_reads_no_alias_and_no_feed_family_rule():
     modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     modules |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    # the actor read is an f-string (2026-12-24: every folded name, ``link_records.cypher_folded_names``)
+    strings = [
+        rl.CYPHER_LINK_ACTORS_READ if rl.CYPHER_LINK_ACTORS_READ.startswith(s) and len(s) > 40 else s for s in strings
+    ]
     cypher = [s for s in strings if s.lstrip().startswith(("MATCH ", "UNWIND ", "WITH "))]
     writer = list(rl.REPORT_LINK_STATEMENTS.values())
     reads = [s for s in cypher if not any(s in statement for statement in writer)]

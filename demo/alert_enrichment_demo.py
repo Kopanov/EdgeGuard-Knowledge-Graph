@@ -31,12 +31,16 @@ _SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 # The read-only selection of --from-graph: active indicators that INDICATE a malware family, the
 # most recently reported first (2026-10-16: by the latest report of any source, or when EdgeGuard
-# created the node, ``indicator_aging``; not by the last database write). ``$zone`` is null without
-# --zone.
+# created the node, ``indicator_aging``; not by the last database write). Open nodes and links only (2026-12-24): the
+# enrichment answers nothing else. A white or clear link has no ``tlp``. ``$zone`` is null without --zone.
 SELECTION_QUERY = """MATCH (i:Indicator)
-WHERE i.active = true
+WHERE i.active = true AND i.tlp IN ['white', 'clear', 'green']
   AND ($zone IS NULL OR $zone IN coalesce(i.zone, []))
-  AND EXISTS { MATCH (i)-[:INDICATES]->(:Malware) }
+  AND EXISTS {
+    MATCH (i)-[r:INDICATES]->(m:Malware)
+    WHERE (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])
+      AND m.tlp IN ['white', 'clear', 'green']
+  }
 RETURN i.value AS value, i.indicator_type AS indicator_type, i.zone AS zone
 ORDER BY coalesce(i.last_reported_at, i.first_imported_at) DESC, i.value
 LIMIT $limit"""
@@ -171,9 +175,10 @@ def main(argv: Optional[Sequence[str]] = None, client_factory: Optional[Callable
     if _SRC not in sys.path:
         sys.path.insert(0, _SRC)
     try:
+        from neo4j import READ_ACCESS
+
         from alert_processor import AlertProcessor
         from config import VALID_ZONES
-        from neo4j import READ_ACCESS
         from neo4j_client import Neo4jClient
     except RuntimeError as exc:  # src/config.py: a required environment variable is missing
         _err(f"Configuration incomplete: {exc}")

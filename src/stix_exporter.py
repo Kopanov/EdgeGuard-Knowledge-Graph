@@ -141,6 +141,8 @@ from urllib.parse import quote
 
 import stix2
 
+import link_records
+import link_tlp
 import report_links
 import report_nodes
 import report_queries
@@ -1091,7 +1093,7 @@ def report_object_ref_mappings() -> List[Dict[str, Any]]:
 
 # A target of a report link: created or enriched by EdgeGuard (a partner's node is never exported; the report itself
 # is read with ``report_queries.IDENTIFIED_REPORT``).
-_REPORT_TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
+_REPORT_TARGET_SCOPE = link_tlp.node_served("t")
 # An edge whose facts Query A and Query B read: EdgeGuard's own (another writer's edge of a report link type still
 # names its target, but its ``match_type``, ``cited_ids`` and pair facts are never the report's), as REST and GraphQL.
 _REPORT_EDGE_OWNED = report_queries.EDGE_OWNED
@@ -1151,7 +1153,7 @@ _REPORT_REFS_STATEMENT = (
 # ``record_ref``, the first ``$limit``, and their ``object_refs``, in one statement.
 _CVE_ADVISORY_REFS_STATEMENT = (
     "MATCH (c:CVE {cve_id: $cve_id})\n"
-    "WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true)\n"
+    "WHERE " + link_tlp.node_served("c") + "\n"
     "MATCH (r:VulnerabilityAdvisory)-[:ADVISES_ON_CVE]->(c)\n"
     "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true)\n"
     "WITH DISTINCT r ORDER BY r.record_ref LIMIT $limit\n"
@@ -1488,26 +1490,36 @@ class StixExporter:
         rows = self._run(
             """
             MATCH (i:Indicator {value: $value})
-            WHERE (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
+            WHERE """
+            + link_tlp.node_served("i")
+            + """
             WITH i ORDER BY i.indicator_type LIMIT 1
             OPTIONAL MATCH (i)-[r1:INDICATES]->(m:Malware)
-              WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("m")
+            + """
             WITH i, m, r1 ORDER BY m.name LIMIT $limit
             WITH i, collect({n: m, r: properties(r1)}) AS malware
             OPTIONAL MATCH (i)-[r2:EXPLOITS|INDICATES]->(v)
               WHERE ((type(r2) = "EXPLOITS" AND (v:CVE OR v:Vulnerability)) OR (type(r2) = "INDICATES" AND v:CVE))
-                AND (v.edgeguard_managed = true OR v.edgeguard_enriched = true)
+                AND """
+            + link_tlp.node_served("v")
+            + """
             WITH i, malware, v, r2 ORDER BY (CASE WHEN v:CVE THEN 0 ELSE 1 END)
             WITH i, malware, v.cve_id AS cve_key, head(collect(v)) AS vn,
                  collect(r2 {.*, edge_type: type(r2)}) AS r2s
             WITH i, malware, {n: vn, r: r2s} AS vr ORDER BY vr.n.cve_id LIMIT $limit
             WITH i, malware, collect(vr) AS vulns
             OPTIONAL MATCH (i)-[r3:USES_TECHNIQUE]->(t:Technique)
-              WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("t")
+            + """
             WITH i, malware, vulns, t, r3 ORDER BY t.mitre_id LIMIT $limit
             WITH i, malware, vulns, collect({n: t, r: properties(r3)}) AS techniques
             OPTIONAL MATCH (i)-[r4:TARGETS]->(s:Sector)
-              WHERE (s.edgeguard_managed = true OR s.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("s")
+            + """
             WITH i, malware, vulns, techniques, s, r4 ORDER BY s.name LIMIT $limit
             WITH i, malware, vulns, techniques, collect({n: s, r: properties(r4)}) AS sectors
             OPTIONAL MATCH (i)-[r5:PART_OF_CAMPAIGN]->(c:Campaign)
@@ -1622,7 +1634,9 @@ class StixExporter:
         rows = self._run(
             """
             MATCH (a:ThreatActor)
-            WHERE (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
+            WHERE """
+            + link_tlp.node_served("a")
+            + """
               AND (a.name = toLower(trim($name))
                    OR any(x IN coalesce(a.aliases, []) WHERE toLower(trim(x)) = toLower(trim($name))))
             WITH a, (CASE WHEN a.name = toLower(trim($name)) THEN 0 ELSE 1 END) AS _match_rank
@@ -1630,11 +1644,15 @@ class StixExporter:
             LIMIT 1
             WITH a
             OPTIONAL MATCH (m:Malware)-[r1:ATTRIBUTED_TO]->(a)
-              WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("m")
+            + """
             WITH a, m, r1 ORDER BY m.name LIMIT $limit
             WITH a, collect({n: m, r: properties(r1)}) AS malware
             OPTIONAL MATCH (a)-[r2:EMPLOYS_TECHNIQUE]->(t:Technique)
-              WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("t")
+            + """
             WITH a, malware, t, r2 ORDER BY t.mitre_id LIMIT $limit
             WITH a, malware, collect({n: t, r: properties(r2)}) AS actor_tech
             CALL (malware) {
@@ -1642,7 +1660,9 @@ class StixExporter:
                 WITH m_pair.n AS m_each
                 WHERE m_each IS NOT NULL
                 MATCH (m_each)-[r3:IMPLEMENTS_TECHNIQUE]->(mt:Technique)
-                  WHERE (mt.edgeguard_managed = true OR mt.edgeguard_enriched = true)
+                  WHERE """
+            + link_tlp.node_served("mt")
+            + """
                 WITH m_each, mt, r3 ORDER BY m_each.name, mt.mitre_id LIMIT $limit
                 RETURN collect({m: m_each, t: mt, r: properties(r3)}) AS mal_tech
             }
@@ -1651,23 +1671,31 @@ class StixExporter:
             WITH a, malware, actor_tech, mal_tech, c, r4 ORDER BY c.name LIMIT $limit
             WITH a, malware, actor_tech, mal_tech, collect({n: c, r: properties(r4)}) AS campaigns
             OPTIONAL MATCH (a)-[r5:USES_MALWARE]->(um:Malware)
-              WHERE (um.edgeguard_managed = true OR um.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("um")
+            + """
             WITH a, malware, actor_tech, mal_tech, campaigns, um, r5 ORDER BY um.name LIMIT $limit
             WITH a, malware, actor_tech, mal_tech, campaigns, collect({n: um, r: properties(r5)}) AS uses_malware
             OPTIONAL MATCH (a)-[r6:USES_TOOL]->(tool:Tool)
-              WHERE (tool.edgeguard_managed = true OR tool.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("tool")
+            + """
             WITH a, malware, actor_tech, mal_tech, campaigns, uses_malware, tool, r6
                  ORDER BY tool.mitre_id, tool.name LIMIT $limit
             WITH a, malware, actor_tech, mal_tech, campaigns, uses_malware,
                  collect({n: tool, r: properties(r6)}) AS tools
             OPTIONAL MATCH (a)-[r7:EXPLOITS]->(cve:CVE)
-              WHERE (cve.edgeguard_managed = true OR cve.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("cve")
+            + """
             WITH a, malware, actor_tech, mal_tech, campaigns, uses_malware, tools, cve, r7
                  ORDER BY cve.cve_id LIMIT $limit
             WITH a, malware, actor_tech, mal_tech, campaigns, uses_malware, tools,
                  collect({n: cve, r: properties(r7)}) AS exploits
             OPTIONAL MATCH (a)-[r8:TARGETS]->(s:Sector)
-              WHERE (s.edgeguard_managed = true OR s.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("s")
+            + """
             WITH a, malware, actor_tech, mal_tech, campaigns, uses_malware, tools, exploits, s, r8
                  ORDER BY s.name LIMIT $limit
             RETURN a AS seed,
@@ -1828,30 +1856,44 @@ class StixExporter:
         rows = self._run(
             """
             MATCH (t:Technique {mitre_id: $mid})
-            WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true)
+            WHERE """
+            + link_tlp.node_served("t")
+            + """
             WITH t
             OPTIONAL MATCH (a:ThreatActor)-[r1:EMPLOYS_TECHNIQUE]->(t)
-              WHERE (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("a")
+            + """
             WITH t, a, r1 ORDER BY a.name LIMIT $limit
             WITH t, collect({n: a, r: properties(r1)}) AS actors
             OPTIONAL MATCH (m:Malware)-[r2:IMPLEMENTS_TECHNIQUE]->(t)
-              WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("m")
+            + """
             WITH t, actors, m, r2 ORDER BY m.name LIMIT $limit
             WITH t, actors, collect({n: m, r: properties(r2)}) AS malware
             OPTIONAL MATCH (tool:Tool)-[r3:IMPLEMENTS_TECHNIQUE]->(t)
-              WHERE (tool.edgeguard_managed = true OR tool.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("tool")
+            + """
             WITH t, actors, malware, tool, r3 ORDER BY tool.mitre_id, tool.name LIMIT $limit
             WITH t, actors, malware, collect({n: tool, r: properties(r3)}) AS tools
             OPTIONAL MATCH (i:Indicator)-[r4:USES_TECHNIQUE]->(t)
-              WHERE (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("i")
+            + """
             WITH t, actors, malware, tools, i, r4 ORDER BY i.value, i.indicator_type LIMIT $limit
             WITH t, actors, malware, tools, collect({n: i, r: properties(r4)}) AS indicators
             OPTIONAL MATCH (t)-[r5:SUBTECHNIQUE_OF]->(p:Technique)
-              WHERE (p.edgeguard_managed = true OR p.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("p")
+            + """
             WITH t, actors, malware, tools, indicators, p, r5 ORDER BY p.mitre_id LIMIT $limit
             WITH t, actors, malware, tools, indicators, collect({n: p, r: properties(r5)}) AS parents
             OPTIONAL MATCH (sub:Technique)-[r6:SUBTECHNIQUE_OF]->(t)
-              WHERE (sub.edgeguard_managed = true OR sub.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("sub")
+            + """
             WITH t, actors, malware, tools, indicators, parents, sub, r6 ORDER BY sub.mitre_id LIMIT $limit
             RETURN t AS seed,
                    actors,
@@ -1963,20 +2005,26 @@ class StixExporter:
             MATCH (v)
             WHERE (v:CVE OR v:Vulnerability)
               AND v.cve_id = $cve_id
-              AND (v.edgeguard_managed = true OR v.edgeguard_enriched = true)
+              AND """
+            + link_tlp.node_served("v")
+            + """
             WITH v ORDER BY (CASE WHEN v:CVE THEN 0 ELSE 1 END)
             WITH head(collect(v)) AS seed, collect(v) AS twins
             UNWIND twins AS tw
             OPTIONAL MATCH (i:Indicator)-[r1:EXPLOITS|INDICATES]->(tw)
               WHERE (type(r1) = "EXPLOITS" OR tw:CVE)
-                AND (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
+                AND """
+            + link_tlp.node_served("i")
+            + """
             WITH seed, twins, i, collect(r1 {.*, edge_type: type(r1)}) AS r1s
                  ORDER BY (CASE WHEN i IS NULL THEN 1 ELSE 0 END), i.value, i.indicator_type LIMIT $limit
             WITH seed, twins, collect({n: i, r: r1s}) AS indicators
             UNWIND twins AS tw
             OPTIONAL MATCH (x)-[r2:EXPLOITS]->(tw)
               WHERE (x:ThreatActor OR x:Malware)
-                AND (x.edgeguard_managed = true OR x.edgeguard_enriched = true)
+                AND """
+            + link_tlp.node_served("x")
+            + """
             WITH seed, twins, indicators, x, collect(properties(r2)) AS r2s
                  ORDER BY (CASE WHEN x IS NULL THEN 1 ELSE 0 END), x.name LIMIT $limit
             WITH seed, twins, indicators,
@@ -1984,7 +2032,9 @@ class StixExporter:
                      AS threats
             UNWIND twins AS tw
             OPTIONAL MATCH (tw)-[r3:AFFECTS]->(s:Sector)
-              WHERE (s.edgeguard_managed = true OR s.edgeguard_enriched = true)
+              WHERE """
+            + link_tlp.node_served("s")
+            + """
             WITH seed, indicators, threats, s, collect(properties(r3)) AS r3s
                  ORDER BY (CASE WHEN s IS NULL THEN 1 ELSE 0 END), s.name LIMIT $limit
             RETURN seed,
@@ -2372,7 +2422,9 @@ class StixExporter:
         and sent as a single ``UNWIND $rows`` statement that returns one
         row per matched node (grouped by the natural-key columns) with
         ``min(r.source_reported_first_at)`` / ``max(r.source_reported_last_at)``
-        over its ``SOURCED_FROM`` edges. Every requested key is written to
+        over its ``SOURCED_FROM`` edges whose records are all open
+        (``link_records.cypher_edge_open``; 2026-12-24): a restricted record's
+        dates never leave. Every requested key is written to
         the cache (an empty dict when the node returned no row) so a
         later lookup never falls back to a per-node query. A failed query
         is logged and leaves the affected keys empty — the SDOs are still
@@ -2402,13 +2454,13 @@ class StixExporter:
                 # the STIX id; match either label so the aggregate covers
                 # the SOURCED_FROM edges of both twins (the RETURN groups
                 # by cve_id, which merges them into one row).
-                match_clause = f"MATCH (n) WHERE (n:CVE OR n:Vulnerability) AND {where}"
+                match_clause = f"MATCH (n) WHERE (n:CVE OR n:Vulnerability) AND {where} AND {link_tlp.node_served('n')}"
             else:
                 match_clause = f"MATCH (n:{label}) WHERE {where}"
             cypher = f"""
                 UNWIND $rows AS row
                 {match_clause}
-                OPTIONAL MATCH (n)-[r:SOURCED_FROM]->(:Source)
+                OPTIONAL MATCH (n)-[r:SOURCED_FROM]->(:Source) WHERE {link_records.cypher_edge_open("r")}
                 RETURN {key_columns},
                        min(r.source_reported_first_at) AS first_seen_at_source,
                        max(r.source_reported_last_at) AS last_seen_at_source
@@ -2825,7 +2877,9 @@ class StixExporter:
             description=props.get("description"),
             aliases=_listify(props.get("aliases")),
             created_by_ref=EDGEGUARD_IDENTITY_ID,
-            object_marking_refs=[_marking_ref_for(props)],
+            # 2026-12-24: a campaign has no ``tlp`` when every link it rests on is white or clear (``link_tlp.node_open``),
+            # so the deployment default says nothing of it.
+            object_marking_refs=[_marking_ref_for({"tlp": props.get("tlp") or "white"})],
             allow_custom=True,
             **_producer_created_modified(props),
         )

@@ -450,6 +450,7 @@ _FAMILY_INDICATES_ROW = {
 # OTX pulses, 3,147 white and 4 green; 1,030 CISA ICS advisories), each with its SOURCED_FROM and no report link yet,
 # 3,060 OTX and 99 ICS descriptions cut at 500 characters, every record an item cites resolved. Answered by the
 # identity of the statements of ``report_graph_checks``.
+import attack_software_names  # noqa: E402
 import report_graph_checks as rgc  # noqa: E402
 import report_records as _rr  # noqa: E402
 
@@ -741,9 +742,9 @@ def _shape_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]
         return [dict(_FAMILY_INDICATES_ROW)]
     if "i.malware_family AS family" in s:
         return [dict(r) for r in _FAMILY_FIXTURE["families"]]
-    if "m.aliases AS aliases, m.source AS source" in s:
+    if "RETURN m.name AS name, m.aliases AS aliases" in s:
         return [dict(r) for r in _FAMILY_FIXTURE["malware"]]
-    if "t.mitre_id AS mitre_id, t.source AS source" in s:
+    if "t.mitre_id AS mitre_id" in s:
         return [dict(r) for r in _FAMILY_FIXTURE["tools"]]
     if "UNWIND $names AS name MATCH (m:Malware {name: name})" in s:
         counts = _FAMILY_FIXTURE["tool_named_indicates"]
@@ -955,6 +956,7 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
     """The statements of checks 17z1, 17z2, 18a, 18b and check 12's restricted breakdown, by equality; None for any
     other statement."""
     import link_tlp
+    import node_view
 
     if s == link_tlp.FEEDS_WITH_NODES_QUERY:
         return [{"feed": "alienvault_otx", "nodes": 3089}, {"feed": "cisa_ics", "nodes": 982}]
@@ -1023,6 +1025,12 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
     # ("not exercised"); the pages are not read.
     if s == link_tlp.LINK_INPUTS_COUNT_QUERY:
         return [{"edges": 0, "nodes": 0, "edges_with_record_tlps": 0, "edges_with_link_facts": 0}]
+    # 2026-12-24, check 18g (build spec NV-8): as of 18f, no node has records.
+    if s in {node_view.check_statement(label) for label in node_view.NODE_LABELS}:
+        assert params["link_levels"] and sorted(params["link_levels"]) == _GREEN_REFS
+        return [{"nodes": 0, "restricted": 0, "defects": 0, "restricted_open": 0, "fields": {}, "examples": []}]
+    if s in {node_view.open_links_statement(label) for label in node_view.NODE_LABELS}:
+        return [{"links": 0}]
     # 2026-11-30, check 19c (build spec L4, N7): every node's lists name the recompute's ids; no node held.
     for label, nodes in (("ThreatActor", 619), ("Malware", 3253)):
         if s == link_tlp.otx_node_lists_query(label):
@@ -1146,7 +1154,7 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [dict(r) for r in _GRAPH_MALWARE_TWINS]
     if "AS attack_raw" in s:
         return [dict(r) for r in _GRAPH_MITRE_MALWARE]
-    if "m.merged_from AS merged_from" in s:
+    if s == attack_software_names.CYPHER_FOLDED_FAMILIES_READ:
         return [dict(r) for r in _GRAPH_FOLDED_MALWARE]
     if "b.name IN $bases" in s:
         return []
@@ -1202,7 +1210,7 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [{"present": False, "indicators": 0, "sha256_indicators": 0}]
     if "db.relationshipTypes" in s:
         return [{"t": t} for t in ("SOURCED_FROM", "INDICATES", "INVOLVES", "ON")]
-    if "'mitre_attck' IN coalesce(a.source, [])" in s:
+    if "MATCH (a:ThreatActor) WHERE ('mitre_attck' IN" in s:
         return [{"c": 150}]
     if "(g:Sector {name: 'global'})" in s:
         return [{"c": 0}]
@@ -1415,7 +1423,7 @@ class TestNoFalsePositives:
         seen = {}
 
         def capture(statement, rows):
-            if "n.tlp IS NULL" in statement:
+            if "sum(CASE WHEN n.tlp IS NULL" in statement:
                 seen["stmt"] = statement
             return rows
 
@@ -1533,7 +1541,7 @@ class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
 
     def test_informational_only_while_no_mitre_actor_exists(self, vfb, monkeypatch):
         def override(st, rows):
-            if "'mitre_attck' IN coalesce(a.source, [])" in st:
+            if "MATCH (a:ThreatActor) WHERE ('mitre_attck' IN" in st:
                 return [{"c": 0}]
             if "UNWIND a.uses_malware" in st or "UNWIND a.uses_tools" in st:
                 return [{"claims": 0, "target_missing": 0, "edge_missing": 0}]
@@ -1552,7 +1560,7 @@ class TestRealBreakageStillFails:
             ("match_type: 'mitre_explicit'", [{"c": 7}], "mitre_explicit_only_from_mitre_nodes"),
             ("r.match_type IS NULL", [{"c": 1}], "attributed_to_has_match_type"),
             ("a.name CONTAINS ','", [{"c": 2, "examples": ["APT28, Fancy Bear"]}], "no_composite_actor_names"),
-            ("n.tlp IS NULL", [{"total": 500, "missing": 9}], "tlp_on_every_node"),
+            ("sum(CASE WHEN n.tlp IS NULL", [{"total": 500, "missing": 9}], "tlp_on_every_node"),
             ("coalesce(t.attack_domain, 'enterprise') <>", [{"c": 3}], "in_tactic_same_domain"),
             # 2026-10 audit: negative rows for the R6 / sector checks (they only had happy-path coverage)
             (
@@ -1568,7 +1576,7 @@ class TestRealBreakageStillFails:
             ("UNWIND a.uses_tools", [{"claims": 40, "target_missing": 0, "edge_missing": 1}], "uses_tool_complete"),
             ("(g:Sector {name: 'global'})", [{"c": 137948}], "no_global_sector_edges"),
             (
-                "pulse_malware_families",
+                "size(coalesce(i.pulse_malware_families, [])) > 0",
                 [{"claims": 300, "target_missing": 20, "edge_missing": 4}],
                 "pulse_indicates_complete",
             ),
@@ -2403,8 +2411,8 @@ class TestAttributionFromSingleActorReports:
 
     def test_the_marks_are_read_from_the_records_not_the_node_list(self, vfb, monkeypatch):
         """2026-12-19 (S2c review, build spec S2-3.1): check 13b reads the ``sa`` of the Indicator OTX record entries,
-        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. The read parses
-        the entries of the entry form only (2026-12-19, S2c: one read, the compiler's filter)."""
+        the compiler's read; the node list ``several_actor_pulses`` (of the open records only) is never read. The
+        read parses the entries of the entry form only (2026-12-19, S2c: one read, the compiler's filter)."""
         import canonical_threat_actors
         import link_records
 
@@ -2949,9 +2957,72 @@ class TestCveScoreFromCvss:
             return rows
 
         _run(vfb, monkeypatch, override=capture)
-        assert seen["st"].startswith("MATCH (c:CVE) WHERE c.edgeguard_managed = true WITH c, head(")
+        # 2026-12-24: of the open CVEs; a restricted-only one holds no score (``node_view``).
+        assert seen["st"].startswith(
+            f"MATCH (c:CVE) WHERE c.edgeguard_managed = true AND {vfb.open_tlp('c')} WITH c, head("
+        )
         assert f"coalesce(c.severity, '') <> '{cvss_selection.UNKNOWN_SEVERITY}'" in seen["st"]
         assert "c.cvss_score <> best[0].base_score OR c.cvss_version <> best[1]" in seen["st"]
+
+
+class TestNodesShowOpenRecordsOnly:
+    """Check 18g (2026-12-24, build spec NV-8): every node's public fields are those of its open records."""
+
+    ROW = {
+        "nodes": 40,
+        "restricted": 3,
+        "defects": 0,
+        "restricted_open": 0,
+        "fields": {},
+        "examples": [],
+        "open_links": 9,
+    }
+
+    @staticmethod
+    def _verdict(vfb, **labels):
+        return vfb.node_view_verdict(labels)
+
+    def test_a_clean_graph_passes_and_counts_what_no_reader_serves(self, vfb):
+        ok, detail = self._verdict(vfb, Indicator=self.ROW, Tool={**self.ROW, "nodes": 0, "restricted": 0})
+        assert ok is True
+        assert detail["labels"]["Indicator"]["restricted_only"] == 3
+        assert detail["labels"]["Indicator"]["open_links_to_restricted_nodes"] == 9, "counted, no defect"
+        assert detail["labels"]["Tool"]["note"].startswith("not exercised")
+
+    @pytest.mark.parametrize("defect", ["defects", "restricted_open"])
+    def test_one_node_of_one_label_fails_the_check(self, vfb, defect):
+        bad = {**self.ROW, defect: 1, "fields": {"zone": 1}, "examples": [f"u{i}" for i in range(9)]}
+        ok, detail = self._verdict(vfb, Indicator=self.ROW, CVE=bad)
+        assert ok is False
+        assert detail["labels"]["CVE"]["fields"] == {"zone": 1} and len(detail["labels"]["CVE"]["examples"]) == 5
+
+    @pytest.mark.parametrize("missing", ["nodes", "restricted", "defects", "restricted_open", "open_links"])
+    def test_a_missing_count_or_a_failed_read_fails(self, vfb, missing):
+        row = {k: v for k, v in self.ROW.items() if k != missing}
+        ok, detail = self._verdict(vfb, Indicator=row, CVE=self.ROW)
+        assert ok is False and detail["labels"]["Indicator"]["note"] == "a count is missing"
+        ok, detail = self._verdict(vfb, Indicator=None, CVE=self.ROW)
+        assert ok is False and detail["labels"]["Indicator"]["note"] == "the read failed"
+        assert self._verdict(vfb)[0] is False, "no label judged"
+
+    def test_a_graph_without_records_is_not_exercised(self, vfb, monkeypatch):
+        import node_view
+
+        c = _check(_run(vfb, monkeypatch), "nodes_show_open_records_only")
+        assert c["ok"] is not False and c["mandatory"] is True
+        assert set(c["detail"]["labels"]) == set(node_view.NODE_LABELS)
+
+    def test_a_read_that_raises_names_its_type_and_fails(self, vfb, monkeypatch):
+        import node_view
+
+        def raising(st, rows):
+            if st == node_view.check_statement("CVE"):
+                raise ConnectionError("a text that is not logged")
+            return rows
+
+        c = _check(_run(vfb, monkeypatch, override=raising), "nodes_show_open_records_only")
+        assert c["ok"] is False and c["detail"]["read_errors"] == {"CVE": "ConnectionError"}
+        assert "not logged" not in str(c)
 
 
 def _silent(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -3228,10 +3299,10 @@ class TestRevokedAttackObjects:
             "unc2452",
         }
         assert "toLower(trim(a.name)) IN $names" in group_stmt
-        assert "'mitre_attck' IN coalesce(a.source, [])" in group_stmt
+        assert vfb._fed_by("a", "mitre_attck") in group_stmt
         # ngrok is left out: its successor (the tool ngrok) bears the same name
         assert soft_params["names"] == ["darkmoon"]
-        assert "(n:Malware OR n:Tool) AND 'mitre_attck' IN coalesce(n.source, [])" in soft_stmt
+        assert f"(n:Malware OR n:Tool) AND {vfb._fed_by('n', 'mitre_attck')}" in soft_stmt
 
     def test_an_unreadable_map_fails_the_checks(self, vfb, monkeypatch, tmp_path):
         import attack_revoked
@@ -3359,7 +3430,7 @@ class TestMalwareTwinsFolded:
         vfb.run_checks(False, False)
         ((twin_st, twin_params),) = [(st, p) for st, p in seen if "d.name =~ $suffixed" in st]
         assert twin_params == {"suffixed": CYPHER_SUFFIXED_NAME}
-        assert "NOT 'mitre_attck' IN coalesce(d.source, [])" in twin_st
+        assert f"NOT {vfb._fed_by('d', 'mitre_attck')}" in twin_st
         ((attack_st, _p),) = [(st, p) for st, p in seen if "AS attack_raw" in st]
         assert "(c)-[sf:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'})" in attack_st
         ((_base_st, base_params),) = [(st, p) for st, p in seen if st == CYPHER_BASE_NODES_READ]
@@ -3370,7 +3441,9 @@ class TestMalwareTwinsFolded:
         # claims)
         folded_reads = [p for st, p in seen if st == CYPHER_FOLDED_FAMILIES_READ]
         assert len(folded_reads) == 4 and all(p == {"mitre_source": "mitre_attck"} for p in folded_reads)
-        ((pulse_st, pulse_params),) = [(st, p) for st, p in seen if "pulse_malware_families" in st]
+        ((pulse_st, pulse_params),) = [
+            (st, p) for st, p in seen if "size(coalesce(i.pulse_malware_families, [])) > 0" in st
+        ]
         assert pulse_params == {
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": {"agenttesla": "agent tesla", "cobalt strike - s0154": "cobalt strike"},
@@ -4443,7 +4516,7 @@ class TestEmptySetsAreInformational:
         """The defect is counted inside the set (a CASE), not by filtering it away, so the set's size comes back."""
         seen: Dict[str, str] = {}
         keys = {
-            "match_type: 'mitre_explicit'": "RETURN count(r) AS judged_edges, sum(CASE WHEN NOT 'mitre_attck' IN",
+            "match_type: 'mitre_explicit'": "RETURN count(r) AS judged_edges, sum(CASE WHEN NOT ('mitre_attck' IN",
             "r.match_type IS NULL": "RETURN count(r) AS judged_edges, sum(CASE WHEN r.match_type IS NULL",
             "coalesce(t.attack_domain, 'enterprise') <>": "RETURN count(*) AS judged_edges, sum(CASE WHEN coalesce(",
             "a.name CONTAINS ','": "RETURN count(a) AS judged_nodes, sum(CASE WHEN composite THEN 1 ELSE 0 END) AS c",
@@ -4567,7 +4640,7 @@ class TestFeedFamilyIndicates:
         rep, seen = self._seen_run(
             vfb,
             monkeypatch,
-            {"i.malware_family AS family": families, "m.aliases AS aliases, m.source AS source": malware},
+            {"i.malware_family AS family": families, "RETURN m.name AS name, m.aliases AS aliases": malware},
         )
         assert seen[gsc.FAMILY_INDICATES_COMPLETE_QUERY]["family_targets"]["RedLineStealer"] == ["redline stealer"]
         detail = _check(rep, "family_indicates_complete")["detail"]
@@ -4646,7 +4719,7 @@ class TestFeedFamilyIndicates:
         ]
         assert len(seen[gsc.MALWARE_INDICATES_COUNTS_QUERY]["names"]) == 26
         # without such a node the counts are not read
-        rep, seen = self._seen_run(vfb, monkeypatch, {"t.mitre_id AS mitre_id, t.source AS source": []})
+        rep, seen = self._seen_run(vfb, monkeypatch, {"t.mitre_id AS mitre_id": []})
         assert _check(rep, "attack_tool_named_malware")["detail"]["nodes"] == 0
         assert gsc.MALWARE_INDICATES_COUNTS_QUERY not in seen
 

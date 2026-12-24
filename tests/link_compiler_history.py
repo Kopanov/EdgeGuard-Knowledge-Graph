@@ -43,6 +43,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import link_compiler as lc  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 
 # The compiled kinds by their name in the build spec, in build order. A kind the compiler takes gets its name here
 # (``tests/test_link_compiler.py`` compares this with ``link_tlp.COMPILED_KINDS``), its inputs in the fuzz and its shard
@@ -218,17 +219,36 @@ def partner_pairs(driver: Any, kinds: Kinds) -> Dict[link_tlp.Kind, Set[Pair]]:
     return out
 
 
+@contextlib.contextmanager
+def _nodes_compiled(client: Any, levels: link_tlp.LinkLevels) -> Iterator[None]:
+    """The graph with every node compiled (``node_view``: the ATT&CK facts a kind reads off a node are those of its open
+    records), as the settle and the build have it when they compile the links. The nodes are put back as they were, so a
+    node the settle under test does not compile keeps its old facts and the comparison shows it."""
+    with client.driver.session() as session:
+        before = [(r["id"], r["p"]) for r in session.run("MATCH (n) RETURN elementId(n) AS id, properties(n) AS p")]
+    assert node_view.compile_nodes(client, levels).ok
+    try:
+        yield
+    finally:
+        with client.driver.session() as session:
+            session.run(
+                "UNWIND $rows AS row MATCH (n) WHERE elementId(n) = row[0] SET n = row[1]",
+                rows=[list(b) for b in before],
+            ).consume()
+
+
 def fresh_links(client: Any, kinds: Kinds) -> Links:
-    """The fresh value of every stated pair of *kinds* on the current inputs (the debug entry's derived fields), the
-    pairs a partner link holds left out."""
+    """The fresh value of every stated pair of *kinds* on the current inputs (the debug entry's derived fields, read
+    after the node compile), the pairs a partner link holds left out."""
     levels = client.read_link_levels()
     out: Links = {}
-    for kind in kinds:
-        out[kind] = {}
-        for row in lc.debug_kind(client, kind, {"link_levels": levels}):
-            if row.get("partner") or row.get("end_uuid") is None:
-                continue
-            out[kind][(row["start_uuid"], row["end_uuid"])] = dict(row["derived"])
+    with _nodes_compiled(client, levels):
+        for kind in kinds:
+            out[kind] = {}
+            for row in lc.debug_kind(client, kind, {"link_levels": levels}):
+                if row.get("partner") or row.get("end_uuid") is None:
+                    continue
+                out[kind][(row["start_uuid"], row["end_uuid"])] = dict(row["derived"])
     return out
 
 
@@ -493,9 +513,10 @@ def default_settings(monkeypatch: Any) -> None:
 
 
 def build(client: Any, kinds: Kinds) -> List[lc.CompileResult]:
-    """The build's compile of *kinds*, in that order (step 2d compiles ``COMPILED_KINDS`` in order; a shuffled order
-    must give the same graph)."""
+    """The build's compile of the nodes (step 1c), then of *kinds*, in that order (step 2d compiles ``COMPILED_KINDS`` in
+    order; a shuffled order must give the same graph)."""
     levels = client.read_link_levels()
+    assert node_view.compile_nodes(client, levels).ok
     return [lc.compile_kind(client, kind, {"link_levels": levels}, pass_name="build") for kind in kinds]
 
 

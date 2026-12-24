@@ -303,7 +303,11 @@ def test_urlhaus_status_and_last_online_reach_the_node(path) -> None:
     import neo4j_client as nc
 
     query, end = path.query().rstrip(), nc._INDICATOR_RECORD_ENTRIES_END.strip()
-    assert query.endswith(end) and query[: -len(end)].rstrip().endswith("SET n.url_status = r.url_status")
+    assert query.endswith(end)
+    # 2026-12-24 (S5, class G): written by an open record only, dated on the node as on the edge
+    last = query[: -len(end)].rstrip().rsplit("FOREACH (", 1)[1]
+    assert last.startswith("_open IN CASE WHEN item.open THEN [1] ELSE [] END")
+    assert "n.url_status = CASE _tn" in last and "n.url_status_as_of = CASE _tn" in last
     _assert_block_stays_in_misp(row, "as_of", "values_as_of")
 
 

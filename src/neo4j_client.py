@@ -53,6 +53,7 @@ import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's 
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
 import link_records  # noqa: E402  — 2026-12-19 (S1b): the record entries of SOURCED_FROM (stdlib)
 import link_tlp  # noqa: E402  — 2026-11-29: the level model of feed links (stdlib at import)
+import node_view  # noqa: E402  — 2026-12-24 (S5): which values a write may put on a node
 import relationship_provenance as _rel_prov  # noqa: E402  — 2026-11-29: the split and level fragments
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
 import report_nodes  # noqa: E402  — 2026-11-28: the closed schema of the report nodes (stdlib at import)
@@ -1331,7 +1332,7 @@ WHERE size(pairs) > 0
 WITH r, pairs, startNode(r) AS n
 RETURN elementId(r) AS edge, r.src_uuid AS node, r.source AS source, pairs,
        CASE WHEN n:ThreatActor OR n:Malware THEN n.name END AS name,
-       CASE WHEN n:ThreatActor OR n:Malware THEN coalesce(n.merged_from, []) ELSE [] END AS merged_from
+       CASE WHEN n:ThreatActor OR n:Malware THEN {link_records.cypher_folded_names("n")} ELSE [] END AS merged_from
 """
 
 _RECORD_ENTRY_TEXTS_QUERY = """
@@ -2099,21 +2100,27 @@ def _feed_fact_time_variant_clauses(source_id: str) -> str:
     AND / OR do not short-circuit): a dated row whose date (``feed_facts.VALUES_AS_OF``) is newer than or equal
     to the edge's, or any dated row on an undated edge, replaces the whole group (a fact the row lacks is
     removed); an undated row (a copy written before the writer dated its values) fills an undated edge per fact;
-    else the edge keeps its group. Then the node takes the edge's value of each fact in
-    ``feed_facts.NODE_FOLLOWS_EDGE``. Neo4j takes every row's decision against the edge as stored before the
+    else the edge keeps its group. The node takes each fact in ``feed_facts.NODE_FOLLOWS_EDGE`` by the same decision
+    against its own date (``feed_facts.NODE_VALUES_AS_OF``), from the rows of open records only. Neo4j takes every row's decision against the edge as stored before the
     statement (an Eager between the decision and its writes), so the batch sends its rows in date order
     (``_time_variant_row_order``)."""
     group = feed_facts.time_variant_props(source_id)
     if not group:
         return ""
     dated = feed_facts.VALUES_AS_OF
-    decision = (
-        "WITH n, r, item, CASE\n"
-        f"    WHEN item.feed_facts.{dated} IS NULL THEN CASE WHEN r.{dated} IS NULL THEN 'fill' ELSE 'keep' END\n"
-        f"    WHEN r.{dated} IS NULL THEN 'replace'\n"
-        f"    WHEN datetime(item.feed_facts.{dated}) >= r.{dated} THEN 'replace'\n"
-        "    ELSE 'keep' END AS _tv"
-    )
+    follows = [_feed_fact_name(p) for p in feed_facts.NODE_FOLLOWS_EDGE if p in group]
+
+    def decided(held: str) -> str:
+        return (
+            f"CASE\n    WHEN item.feed_facts.{dated} IS NULL THEN CASE WHEN {held} IS NULL THEN 'fill' ELSE 'keep' END\n"
+            f"    WHEN {held} IS NULL THEN 'replace'\n"
+            f"    WHEN datetime(item.feed_facts.{dated}) >= {held} THEN 'replace'\n"
+            "    ELSE 'keep' END"
+        )
+
+    decision = f"WITH n, r, item, {decided(f'r.{dated}')} AS _tv"
+    if follows:
+        decision += f", {decided(f'n.{feed_facts.NODE_VALUES_AS_OF}')} AS _tn"
     items = []
     for prop in group:
         p = _feed_fact_name(prop)
@@ -2125,9 +2132,19 @@ def _feed_fact_time_variant_clauses(source_id: str) -> str:
         )
     items.append(f"r.{dated} = CASE _tv WHEN 'replace' THEN datetime(item.feed_facts.{dated}) ELSE r.{dated} END")
     clauses = decision + "\nSET " + ",\n    ".join(items)
-    follows = [_feed_fact_name(p) for p in feed_facts.NODE_FOLLOWS_EDGE if p in group]
     if follows:
-        clauses += "\nSET " + ", ".join(f"n.{p} = r.{p}" for p in follows)
+        # 2026-12-24 (S5): from an open record's row, never from the edge, whose group may be a closed record's
+        # (``node_view.values_open``).
+        node_date = feed_facts.NODE_VALUES_AS_OF
+        copies = [
+            f"n.{p} = CASE _tn WHEN 'replace' THEN item.feed_facts.{p} "
+            f"WHEN 'fill' THEN coalesce(n.{p}, item.feed_facts.{p}) ELSE n.{p} END"
+            for p in follows
+        ]
+        copies.append(
+            f"n.{node_date} = CASE _tn WHEN 'replace' THEN datetime(item.feed_facts.{dated}) ELSE n.{node_date} END"
+        )
+        clauses += f"\nFOREACH (_open IN CASE WHEN item.open THEN [1] ELSE [] END | SET {', '.join(copies)})"
     return clauses
 
 
@@ -2442,7 +2459,7 @@ def _nvd_owned_cve_statement(p: Callable[[str], str], *, carry: str = "") -> str
     cve_id, absent = p("cve_id"), p("absent_rel_types")
     return f"""
         MATCH (c:CVE {{cve_id: {cve_id}}})
-        WITH c{carry}, (c.edgeguard_managed = true AND coalesce(c.source, []) = ['nvd']) AS nvd_only
+        WITH c{carry}, (c.edgeguard_managed = true AND {link_records.cypher_feeds("c")} = ['nvd']) AS nvd_only
         SET {set_clause}
         WITH c{carry}
         OPTIONAL MATCH (c)-[r:HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2]->(s)
@@ -2565,6 +2582,10 @@ def _cve_sub_write_failed(exc: Exception, what: str) -> bool:
     return False
 
 
+# The confidence a ResilMesh alert states for its indicator.
+ALERT_CONFIDENCE = 0.8
+
+
 def _alert_default_tlp() -> str:
     """TLP stamped on alert-created indicators: ``config.EDGEGUARD_DEFAULT_TLP`` (``white`` when
     config is unavailable, e.g. in a bare unit test)."""
@@ -2672,6 +2693,15 @@ def _normalise_zone_list(value: Any) -> List[str]:
 # EdgeGuard creates it (``_create_active``) and gets no ``active``, ``retired_*`` or decay property
 # when EdgeGuard matches it, so a node another system created (CASM CVE / CVSS, ISIM assets) never
 # receives an EdgeGuard lifecycle property and a manual decommission is never touched.
+def _node_view_items(var: str, tlp: str) -> str:
+    """The ``SET`` items of a write with records on the class D fields (2026-12-24, S5, ``node_view``): what the node has
+    stays until the settle's node compile, and a node without them gets empty lists and the level *tlp*."""
+    lists = ("source", "zone", "tags", "misp_event_ids", "misp_attribute_ids")
+    return ", ".join(
+        [f"{var}.{prop} = coalesce({var}.{prop}, [])" for prop in lists] + [f"{var}.tlp = coalesce({var}.tlp, {tlp})"]
+    )
+
+
 def _create_active(var: str) -> str:
     """``ON CREATE`` item of a node that does not age: active from its creation, never changed by a
     later EdgeGuard write."""
@@ -2719,6 +2749,17 @@ def _cve_batch_node_prop_item(prop: str) -> str:
     )
 
 
+def _by_records(without: str, stored: str) -> str:
+    """The value of a class D list in the batched CVE node write (``_node_view_items``): of a row with records the
+    stored one, else *without*."""
+    return f"CASE WHEN row.create_tlp IS NOT NULL THEN coalesce({stored}, []) ELSE {without} END"
+
+
+def _unless_null(value: str, stored: str) -> str:
+    """*stored* with *value* added, or as it is without one."""
+    return f"CASE WHEN {value} IS NULL THEN {stored} ELSE {_dedup_concat_clause(stored, f'[{value}]')} END"
+
+
 # The node write of ``merge_node_with_source`` for a CVE (not an Indicator: no aging, ``active`` on
 # create, max-wins confidence), with ``merge_cve``'s properties per row.
 _CVE_BATCH_NODE_QUERY = f"""
@@ -2730,22 +2771,21 @@ ON CREATE SET n.first_imported_at = datetime(),
               {_create_active("n")}
 ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
 SET n.confidence_score = CASE
-        WHEN n.confidence_score IS NULL OR row.confidence > n.confidence_score
+        WHEN row.open AND (n.confidence_score IS NULL OR row.confidence > n.confidence_score)
         THEN row.confidence
         ELSE n.confidence_score END,
-    n.source = {_dedup_concat_clause("n.source", "row.source_array")},
-    {_zone_override_global_clause("n", "row.zone")},
-    n.tags = {_dedup_concat_clause("n.tags", "row.tag_array")},
-    n.tag = coalesce(n.tag, row.tag_value),
+    n.source = {_by_records(_dedup_concat_clause("n.source", "row.source_array"), "n.source")},
+    n.zone = {_by_records(_zone_override_global_clause("n", "row.zone").removeprefix("n.zone = "), "n.zone")},
+    n.tags = {_by_records(_dedup_concat_clause("n.tags", "row.tag_array"), "n.tags")},
+    n.tag = CASE WHEN row.create_tlp IS NULL THEN coalesce(n.tag, row.tag_value) ELSE n.tag END,
     n.last_updated = datetime(),
-    n.last_imported_from = row.source_id,
+    n.last_imported_from = CASE WHEN row.open THEN row.source_id ELSE n.last_imported_from END,
     n.uuid = coalesce(n.uuid, row.node_uuid),
-    n.misp_event_ids = CASE WHEN row.misp_event_id IS NULL THEN n.misp_event_ids
-        ELSE {_dedup_concat_clause("n.misp_event_ids", "[row.misp_event_id]")} END,
-    n.misp_attribute_ids = CASE WHEN row.misp_attribute_id IS NULL THEN n.misp_attribute_ids
-        ELSE {_dedup_concat_clause("n.misp_attribute_ids", "[row.misp_attribute_id]")} END,
+    n.misp_event_ids = {_by_records(_unless_null("row.misp_event_id", "n.misp_event_ids"), "n.misp_event_ids")},
+    n.misp_attribute_ids = {_by_records(_unless_null("row.misp_attribute_id", "n.misp_attribute_ids"), "n.misp_attribute_ids")},
     {",\n    ".join(_cve_batch_node_prop_item(prop) for prop in _CVE_NODE_PROPS)},
-    n.tlp = CASE WHEN row.tlp IS NULL THEN n.tlp ELSE {_tlp_most_restrictive_clause("n.tlp", "row.tlp")} END
+    n.tlp = CASE WHEN row.create_tlp IS NOT NULL THEN coalesce(n.tlp, row.create_tlp)
+        WHEN row.tlp IS NULL THEN n.tlp ELSE {_tlp_most_restrictive_clause("n.tlp", "row.tlp")} END
 {CVE_DESCRIPTIONS.set_cypher("n", "n, row", "row.description", "row.description_source", "row.description_rank", "row.description_truncated", "row.description_length")}
 """
 
@@ -2852,9 +2892,15 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         if prop not in _CVE_NODE_PROPS:
             return None
         fill[prop] = value
+    # 2026-12-24 (S5): the values of a closed record reach neither the node nor its CVSS nodes (``node_view``).
+    values_open = node_view.values_open(data)
+    if not values_open:
+        set_props, fill, description = {}, {}, None
     misp_event_id = data.get("misp_event_id")
     node_uuid = compute_node_uuid("CVE", key_props)
     node_row = {
+        "open": values_open,
+        "create_tlp": node_view.create_tlp(data),
         "cve_id": cve_id,
         "node_uuid": node_uuid,
         "confidence": confidence,
@@ -2863,11 +2909,12 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "tag_array": [tag_value] if tag_value else [canonical],
         "tag_value": tag_value,
         "source_id": canonical,
-        "misp_event_id": misp_event_id or None,
-        "misp_attribute_id": data.get("misp_attribute_id") or None,
+        # A node with records takes these from them (``create_tlp`` and the settle's node compile), not from the row.
+        "misp_event_id": None if data.get("records") else misp_event_id or None,
+        "misp_attribute_id": None if data.get("records") else data.get("misp_attribute_id") or None,
         "set_props": set_props,
         "fill_props": fill,
-        "tlp": tlp,
+        "tlp": None if data.get("records") else tlp,
         "description": description.text if description else None,
         "description_source": description.source if description else None,
         "description_rank": description.rank if description else None,
@@ -2898,14 +2945,14 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
     edge_row.update(_record_params(data))
 
     # _replace_cve_cwe_names
-    cwe_names_row = _cwe_names_row(data, cve_id)
+    cwe_names_row = _cwe_names_row(data, cve_id) if values_open else None
 
     # _merge_cvss_node, per version
     tag = data.get("tag", "default")
     scorers = data.get("cvss_scorers") if isinstance(data.get("cvss_scorers"), dict) else {}
     cvss_rows: Dict[str, Dict[str, Any]] = {}
     for label, _rel_type, key in _CVE_CVSS_SUB_NODES:
-        payload = data.get(key)
+        payload = data.get(key) if values_open else None
         if not payload:
             continue
         if not isinstance(payload, dict):
@@ -2928,7 +2975,7 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
 
     # _replace_nvd_owned_cve_data, for NVD's record
     nvd_row = None
-    if data.get("nvd_record"):
+    if data.get("nvd_record") and values_open:
         nvd_row = {
             "cve_id": cve_id,
             "absent_rel_types": [rel_type for rel_type, key in _NVD_CVSS_VERSIONS if not data.get(key)],
@@ -2943,7 +2990,7 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         nvd_row["cwe_names"] = (_clean_string_list(data.get("cwe_names")) or None) if nvd_row["cwe"] else None
 
     # _replace_kev_only_cve_data, for KEV's record
-    kev_row = {"cve_id": cve_id, **_kev_only_values(data)} if data.get("kev_record") else None
+    kev_row = {"cve_id": cve_id, **_kev_only_values(data)} if data.get("kev_record") and values_open else None
 
     return {
         "cve_id": cve_id,
@@ -3201,12 +3248,15 @@ REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
 
 def report_delete_query(label: str) -> str:
     """The statement that deletes the report nodes of *label* named by ``$refs`` that EdgeGuard created
-    (``edgeguard_managed``), with every relationship they have; it returns the ``record_ref`` of each node it
+    (``edgeguard_managed``), with every relationship they have, and stamps the indicators they listed
+    (``link_records.REPORT_LINK_REMOVED_AT``); it returns the ``record_ref`` of each node it
     deleted. A partner's node of the same key is never matched. Raises ValueError for any other label."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     return (
         f"UNWIND $refs AS ref MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true "
+        "CALL (n) { MATCH (n)-[:REPORTS_INDICATOR]->(_end:Indicator) "
+        f"SET _end.{link_records.REPORT_LINK_REMOVED_AT} = datetime() }} "
         "DETACH DELETE n RETURN collect(ref) AS deleted"
     )
 
@@ -4956,6 +5006,20 @@ class Neo4jClient:
                     THEN $confidence
                     ELSE n.confidence_score END,"""
                 create_items = f",\n                          {_create_active('n')}"
+            # 2026-12-24 (slice S5, ``node_view``): the fields of a node with records come from its open records, in the
+            # settle's node compile (class D). The sync only gives a node without them empty ones and the records'
+            # strictest level; and it writes the values of a record (class G) only from an open one.
+            has_records, values_open = bool(data.get("records")), node_view.values_open(data)
+            if has_records:
+                derived_items = f"{_node_view_items('n', '$create_tlp')},"
+            else:
+                derived_items = f"""n.source = {_dedup_concat_clause("n.source", "$source_array")},
+                {_zone_clause},
+                n.tags = {_dedup_concat_clause("n.tags", "$tag_array")},
+                n.tag = coalesce(n.tag, $tag_value),"""
+            imported_from = "n.last_imported_from = $source_id,"
+            if not values_open:
+                confidence_items = imported_from = ""
             query = f"""
             MERGE (n:{label} {{{key_set}}})
             ON CREATE SET n.first_imported_at = datetime(),
@@ -4963,15 +5027,11 @@ class Neo4jClient:
                           n.edgeguard_managed = true{create_items}
             ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
 
-            // Always accumulate sources and zones — provenance is never overwritten.
-            // Use APOC to deduplicate the merged arrays in one step.
+            // A write without records accumulates sources and zones (the arrays deduplicated in one step).
             SET {confidence_items}
-                n.source = {_dedup_concat_clause("n.source", "$source_array")},
-                {_zone_clause},
-                n.tags = {_dedup_concat_clause("n.tags", "$tag_array")},
-                n.tag = coalesce(n.tag, $tag_value),
+                {derived_items}
                 n.last_updated = datetime(),
-                n.last_imported_from = $source_id,
+                {imported_from}
                 // n.uuid is deterministic — coalesce so we never overwrite it.
                 // (Defensive only; same input always produces same uuid, but if a
                 // node was created before this code was deployed it will get the
@@ -4983,12 +5043,12 @@ class Neo4jClient:
             # in the misp_event_ids[] / misp_attribute_ids[] arrays, accumulated
             # via apoc.coll.toSet so duplicates within an array are de-duped.
             misp_event_id = data.get("misp_event_id")
-            if misp_event_id:
+            if misp_event_id and not has_records:
                 query += f""",
                 n.misp_event_ids = {_dedup_concat_clause("n.misp_event_ids", "[$misp_event_id]")}"""
 
             misp_attribute_id = data.get("misp_attribute_id")
-            if misp_attribute_id:
+            if misp_attribute_id and not has_records:
                 query += f""",
                 n.misp_attribute_ids = {_dedup_concat_clause("n.misp_attribute_ids", "[$misp_attribute_id]")}"""
 
@@ -5106,13 +5166,21 @@ class Neo4jClient:
                     out = out[:cap]
                 return out
 
-            extra_props = dict(extra_props or {})
+            extra_props, fill_props = dict(extra_props or {}), dict(fill_props or {})
+            if not values_open:
+                gated = node_view.GATED_PROPERTIES[label]
+                # The name a closed record gives a node keyed by another property (its ATT&CK id) only fills.
+                fill_props = {k: v for k, v in extra_props.items() if k == "name"}
+                extra_props = {k: v for k, v in extra_props.items() if k not in gated and k != "name"}
+                description = None
+            if has_records:
+                extra_props.pop("tlp", None)
             # 2026-10 (fresh-baseline PR): TLP travels as a ``tlp:<level>`` MISP tag,
             # is rehydrated into ``item["tlp"]`` by the sync, and lands on every
             # node that goes through this chokepoint (CVE, Malware, ThreatActor,
             # Technique, Tactic, Tool). Indicators use the batch path, which
             # promotes it explicitly.
-            if data.get("tlp") and "tlp" not in extra_props:
+            if data.get("tlp") and "tlp" not in extra_props and not has_records:
                 extra_props["tlp"] = str(data["tlp"])
             params_extra = {}
             for prop_name, prop_value in extra_props.items():
@@ -5186,7 +5254,7 @@ class Neo4jClient:
 
             # 2026-10-16: an Indicator's aging, in a SET clause of its own after the one above: the rule
             # reads the report and ``source_confidence`` that clause recorded (``indicator_aging``).
-            if is_indicator:
+            if is_indicator and values_open:
                 query += "\n            " + aging_set_clause("n")
 
             # 2026-10-16: the description and its source, by the source ranking of the label
@@ -5270,6 +5338,8 @@ class Neo4jClient:
                     "node_uuid": node_uuid,
                     **params_extra,
                 }
+                if has_records:
+                    params["create_tlp"] = node_view.create_tlp(data)
                 if is_indicator:
                     # 2026-10-16: the report the data carries (all None without one).
                     params["report"] = report_row(data)
@@ -5283,9 +5353,9 @@ class Neo4jClient:
                 # The local ``first_seen_at_source`` / ``last_seen_at_source``
                 # variables read from ``data`` are used for that pass-
                 # through ONLY.
-                if misp_event_id:
+                if misp_event_id and not has_records:
                     params["misp_event_id"] = misp_event_id
-                if misp_attribute_id:
+                if misp_attribute_id and not has_records:
                     params["misp_attribute_id"] = misp_attribute_id
                 if original_source:
                     params["original_source"] = original_source
@@ -5936,6 +6006,8 @@ class Neo4jClient:
         )
         if not ok:
             return False
+        if not node_view.values_open(data):
+            return True  # 2026-12-24 (S5): no value of a closed record on the node or its CVSS nodes
         # 2026-10: each sub-write retries a retryable error and raises it once its retries are spent; a
         # terminal error makes it return False, the remaining sub-writes still run, and merge_cve returns
         # False, so the sync counts the CVE as an error. Before, the three helpers logged every error at
@@ -6399,7 +6471,9 @@ class Neo4jClient:
                         kev_rows = [p["kev"] for p in written if p.get("kev") is not None]
                         if kev_rows:
                             tx.run(_CVE_BATCH_KEV_ONLY_QUERY, rows=kev_rows).consume()
-                        tx.run(_CVE_BATCH_SCORE_QUERY, cve_ids=[p["cve_id"] for p in written]).consume()
+                        scored = [p["cve_id"] for p in written if p["node"]["open"]]
+                        if scored:
+                            tx.run(_CVE_BATCH_SCORE_QUERY, cve_ids=scored).consume()
                     tx.commit()
             # 2026-12-19 (S1b): the bounds of the written lists, once the batch is committed
             self._note_link_input_sizes(sizes)
@@ -6887,6 +6961,8 @@ class Neo4jClient:
                             source_id=source_id,
                         ),
                         "zone": zone,
+                        "open": node_view.values_open(item),
+                        "create_tlp": node_view.create_tlp(item),
                         # 2026-10-16: the zones the source stated itself, and which record stated
                         # which zone (``sector_evidence``)
                         "stated_zones": _zone_param(item.get("stated_zones")) or [],
@@ -6953,15 +7029,14 @@ class Neo4jClient:
                     # Pre-fix the batch path (the baseline + scheduled-sync path) dropped
                     # these — they survived only inside the SOURCED_FROM edge's raw_data
                     # JSON, never as queryable node properties. That silently zeroed
-                    # ``Indicator.attack_ids`` (from which the USES_TECHNIQUE links were
-                    # built then) and ``Indicator.malware_family`` (so step 9 INDICATES
+                    # ``Indicator.attack_ids`` (since 2026-12-24 the node compile's, from the open reports) and
+                    # ``Indicator.malware_family`` (so step 9 INDICATES
                     # family-match matched nothing) for every batch-ingested Indicator.
                     # Confirmed against the 2026-05 baseline: attack_ids / malware_family /
                     # targeted_countries = 0/146,185, while indicator_role (which IS in the
                     # SET clause below) = 41. ``coalesce(item.x, n.x)`` keeps any existing
                     # value when a later (e.g. non-OTX) source omits the field.
                     for _enrich_field in (
-                        "attack_ids",
                         "targeted_countries",
                         "malware_family",
                         "malware_malpedia",
@@ -6991,10 +7066,30 @@ class Neo4jClient:
                 if feed_facts.time_variant_props(source_id):
                     batch_data.sort(key=_time_variant_row_order)
 
-                # PR #34 round 24: zone-accumulation now applies the
-                # specifics-override-global rule on write — see
-                # _zone_override_global_clause for rationale.
-                _zone_clause = _zone_override_global_clause("n", "item.zone")
+                # 2026-12-24 (S5, ``node_view``): the class D fields of a node with records come from the node compile
+                # (``_node_view_items``); a row without records accumulates them. A record's values (class G) reach the
+                # node only from an open record.
+                _view_items = ",\n                    ".join(
+                    [
+                        f"n.{prop} = CASE WHEN item.create_tlp IS NOT NULL THEN coalesce(n.{prop}, []) ELSE {value} END"
+                        for prop, value in (
+                            ("source", _dedup_concat_clause("n.source", "item.source_array")),
+                            # PR #34 round 24: specifics override global (``_zone_override_global_clause``)
+                            ("zone", _zone_override_global_clause("n", "item.zone").removeprefix("n.zone = ")),
+                            ("tags", _dedup_concat_clause("n.tags", "[item.tag]")),
+                            ("misp_event_ids", _dedup_concat_optional_clause("n.misp_event_ids", "item.misp_event_id")),
+                            (
+                                "misp_attribute_ids",
+                                _dedup_concat_optional_clause("n.misp_attribute_ids", "item.misp_attribute_id"),
+                            ),
+                        )
+                    ]
+                    + [
+                        f"n.{prop} = CASE WHEN item.create_tlp IS NOT NULL THEN n.{prop} "
+                        f"ELSE {_dedup_concat_clause(f'n.{prop}', f'coalesce(item.{prop}, [])')} END"
+                        for prop in ("pulse_malware_families", "pulse_malware_actor_pairs", "several_actor_pulses")
+                    ]
+                )
                 # 2026-11-28: the list-source facts of this batch's source (``feed_facts``): the file facts on
                 # the node, the static and list facts on the edge, then the time-variant group.
                 _node_fact_items = _feed_fact_node_items(source_id)
@@ -7015,23 +7110,20 @@ class Neo4jClient:
                               n.uuid = item.node_uuid,
                               n.edgeguard_managed = true
                 ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
-                SET {source_confidence_item("n", "item.confidence")},
-                    n.source = {_dedup_concat_clause("n.source", "item.source_array")},
-                    {_zone_clause},
-                    n.tags = {_dedup_concat_clause("n.tags", "[item.tag]")},
+                SET {_view_items},
+                    n.tlp = CASE WHEN item.create_tlp IS NOT NULL THEN coalesce(n.tlp, item.create_tlp)
+                        ELSE {_tlp_most_restrictive_clause("n.tlp", "item.tlp")} END,
                     n.last_updated = datetime(),
+                    n.uuid = coalesce(n.uuid, item.node_uuid)
+                FOREACH (_open IN CASE WHEN item.open THEN [1] ELSE [] END |
+                SET {source_confidence_item("n", "item.confidence")},
                     n.last_imported_from = item.source_id,
-                    n.uuid = coalesce(n.uuid, item.node_uuid),
-                    n.misp_event_ids = {_dedup_concat_optional_clause("n.misp_event_ids", "item.misp_event_id")},
-                    n.misp_attribute_ids = {_dedup_concat_optional_clause("n.misp_attribute_ids", "item.misp_attribute_id")},
                     n.indicator_role = coalesce(item.indicator_role, n.indicator_role),
-                    n.tlp = {_tlp_most_restrictive_clause("n.tlp", "item.tlp")},
                     n.last_online = coalesce(item.last_online, n.last_online),
                     // 2026-11-28: a list only when a copy carries one, never an empty list.
                     n.yara_rules = CASE WHEN item.yara_rules IS NULL THEN n.yara_rules ELSE {_dedup_concat_clause("n.yara_rules", "item.yara_rules")} END,
                     n.sigma_rules = CASE WHEN item.sigma_rules IS NULL THEN n.sigma_rules ELSE {_dedup_concat_clause("n.sigma_rules", "item.sigma_rules")} END,
                     n.threat_label = coalesce(item.threat_label, n.threat_label),
-                    n.attack_ids = coalesce(item.attack_ids, n.attack_ids),
                     n.targeted_countries = coalesce(item.targeted_countries, n.targeted_countries),
                     n.malware_family = coalesce(item.malware_family, n.malware_family),
                     n.malware_malpedia = coalesce(item.malware_malpedia, n.malware_malpedia),
@@ -7039,14 +7131,11 @@ class Neo4jClient:
                     n.reporter = coalesce(item.reporter, n.reporter),
                     n.domain = coalesce(item.domain, n.domain),
                     n.hostnames = coalesce(item.hostnames, n.hostnames),
-                    n.pulse_malware_families = {_dedup_concat_clause("n.pulse_malware_families", "coalesce(item.pulse_malware_families, [])")},
-                    n.pulse_malware_actor_pairs = {_dedup_concat_clause("n.pulse_malware_actor_pairs", "coalesce(item.pulse_malware_actor_pairs, [])")},
-                    n.several_actor_pulses = {_dedup_concat_clause("n.several_actor_pulses", "coalesce(item.several_actor_pulses, [])")},
                     {_node_fact_items}// 2026-10-16 (indicator aging): the report, forward only (``indicator_aging``).
                     {node_report_items("n", "item.report", "item.source_id")}
                 // 2026-10-16: the one aging rule, in a SET clause of its own, so it reads the report and
                 // source_confidence recorded above; a newer report reactivates the node in this write.
-                {aging_set_clause("n")}
+                {aging_set_clause("n")})
                 WITH n, item
                 MATCH (s:Source {{source_id: item.source_id}})
                 MERGE (n)-[r:SOURCED_FROM]->(s)
@@ -8349,180 +8438,6 @@ class Neo4jClient:
         except Exception as e:
             logger.error(f"Error getting stats: {e}")
             return {"error": str(e)}
-
-    def get_node_with_sources(self, label: str, key_props: Dict) -> Optional[Dict]:
-        """Get a node with all its raw source data from relationships."""
-        if not self.driver:
-            return None
-
-        _validate_label(label)
-        for k in key_props:
-            _validate_prop_name(k)
-        key_conditions = " AND ".join([f"n.{k} = ${k}" for k in key_props.keys()])
-
-        query = f"""
-        MATCH (n:{label})
-        WHERE {key_conditions}
-        OPTIONAL MATCH (n)-[r:SOURCED_FROM]->(s:Source)
-        RETURN n, collect(DISTINCT s.source_id) as source_ids,
-               collect({{source: s.source_id, raw_data: r.raw_data, confidence: r.confidence, imported_at: r.imported_at}}) as source_relationships
-        """
-
-        try:
-            with self.driver.session() as session:
-                result = session.run(query, **key_props, timeout=NEO4J_READ_TIMEOUT)
-                record = result.single()
-                if record:
-                    node_data = dict(record["n"]._properties)
-                    sources = []
-                    for rel in record["source_relationships"]:
-                        if rel.get("source"):
-                            sources.append(
-                                {
-                                    "source": rel["source"],
-                                    "confidence": rel.get("confidence"),
-                                    "raw_data": json.loads(rel["raw_data"]) if rel.get("raw_data") else None,
-                                    "imported_at": str(rel.get("imported_at")) if rel.get("imported_at") else None,
-                                }
-                            )
-                    return {"node": node_data, "sources": sources}
-        except Exception as e:
-            logger.error(f"Error getting node with sources: {e}")
-
-        return None
-
-    def find_duplicates_by_source(self, label: str, value: str) -> Optional[Dict]:
-        """Find same indicator/value from multiple sources with raw data comparison."""
-        if not self.driver:
-            return None
-
-        _validate_label(label)
-        query = f"""
-        MATCH (n:{label} {{value: $value}})-[r:SOURCED_FROM]->(s:Source)
-        RETURN n.value as value, s.source_id as source, r.raw_data as raw_data, 
-               r.confidence as confidence, r.imported_at as imported_at
-        """
-
-        try:
-            with self.driver.session() as session:
-                result = session.run(query, value=value, timeout=NEO4J_READ_TIMEOUT)
-                sources = []
-                for record in result:
-                    sources.append(
-                        {
-                            "source": record["source"],
-                            "confidence": record["confidence"],
-                            "raw_data": json.loads(record["raw_data"]) if record["raw_data"] else None,
-                            "imported_at": str(record["imported_at"]) if record["imported_at"] else None,
-                        }
-                    )
-                return {"value": value, "sources": sources}
-        except Exception as e:
-            logger.error(f"Error finding duplicates: {e}")
-            return None
-
-    def get_active_indicators(self, limit: int = 100, indicator_type: str = None) -> List[Dict]:
-        """
-        Get active indicators only (with active=true or no active property).
-
-        Args:
-            limit: Maximum number of results
-            indicator_type: Optional filter by indicator type
-
-        Returns:
-            List of indicator nodes
-        """
-        if not self.driver:
-            return []
-
-        type_filter = "AND n.indicator_type = $indicator_type" if indicator_type else ""
-
-        query = f"""
-        MATCH (n:Indicator)
-        WHERE (n.active = true OR n.active IS NULL)
-          AND n.misp_event_ids IS NOT NULL AND size(n.misp_event_ids) > 0
-        {type_filter}
-        RETURN n
-        LIMIT $limit
-        """
-
-        try:
-            with self.driver.session() as session:
-                params = {"limit": limit}
-                if indicator_type:
-                    params["indicator_type"] = indicator_type
-                result = session.run(query, **params, timeout=NEO4J_READ_TIMEOUT)
-                return [dict(record["n"]._properties) for record in result]
-        except Exception as e:
-            logger.error(f"Error getting active indicators: {e}")
-            return []
-
-    def get_active_vulnerabilities(self, limit: int = 100, min_cvss: float = None) -> List[Dict]:
-        """
-        Get active vulnerabilities only (with active=true or no active property).
-
-        Args:
-            limit: Maximum number of results
-            min_cvss: Optional minimum CVSS score filter
-
-        Returns:
-            List of vulnerability nodes
-        """
-        if not self.driver:
-            return []
-
-        cvss_filter = "AND n.cvss_score >= $min_cvss" if min_cvss is not None else ""
-
-        query = f"""
-        MATCH (n:Vulnerability)
-        WHERE (n.active = true OR n.active IS NULL)
-          AND n.misp_event_ids IS NOT NULL AND size(n.misp_event_ids) > 0
-        {cvss_filter}
-        RETURN n
-        ORDER BY n.cvss_score DESC
-        LIMIT $limit
-        """
-
-        try:
-            with self.driver.session() as session:
-                params = {"limit": limit}
-                if min_cvss is not None:
-                    params["min_cvss"] = min_cvss
-                result = session.run(query, **params, timeout=NEO4J_READ_TIMEOUT)
-                return [dict(record["n"]._properties) for record in result]
-        except Exception as e:
-            logger.error(f"Error getting active vulnerabilities: {e}")
-            return []
-
-    def get_inactive_nodes(self, label: str = "Indicator", limit: int = 100) -> List[Dict]:
-        """
-        Get inactive nodes (marked as active=false).
-
-        Args:
-            label: Node label ('Indicator' or 'Vulnerability')
-            limit: Maximum number of results
-
-        Returns:
-            List of inactive nodes
-        """
-        if not self.driver:
-            return []
-
-        _validate_label(label)
-        query = f"""
-        MATCH (n:{label})
-        WHERE n.active = false
-        RETURN n
-        LIMIT $limit
-        """
-
-        try:
-            with self.driver.session() as session:
-                result = session.run(query, limit=limit, timeout=NEO4J_READ_TIMEOUT)
-                return [dict(record["n"]._properties) for record in result]
-        except Exception as e:
-            logger.error(f"Error getting inactive {label} nodes: {e}")
-            return []
 
     # ============================================================
     # RESILMESH SCHEMA - NODE MERGE METHODS
@@ -9888,26 +9803,6 @@ class Neo4jClient:
             logger.error(f"Failed to update alert enrichment: {e}")
             return False
 
-    def get_alert_with_enrichment(self, alert_id: str) -> dict:
-        """Retrieve an Alert with its enrichment data."""
-        query = """
-        MATCH (a:Alert {alert_id: $alert_id})
-        OPTIONAL MATCH (a)-[:INVOLVES]->(i:Indicator)
-        RETURN a, collect(i) as indicators
-        """
-        try:
-            with self.driver.session() as session:
-                result = session.run(query, alert_id=alert_id, timeout=NEO4J_READ_TIMEOUT)
-                record = result.single()
-                if record:
-                    alert = dict(record["a"]._properties)
-                    alert["indicators"] = [dict(i._properties) for i in record["indicators"] if i]
-                    return alert
-                return None
-        except Exception as e:
-            logger.error(f"Error getting alert: {e}")
-            return None
-
     def create_indicator_from_alert(self, indicator_value, indicator_type, zone, alert_data=None, zones=None):
         """Create an Indicator node from a ResilMesh alert."""
         now = datetime.now(timezone.utc).isoformat()
@@ -9964,7 +9859,7 @@ class Neo4jClient:
             # set server-side via datetime()" contract.
             "last_updated": now,
             "source": ["resilmesh"],
-            "confidence_score": 0.8 if alert_data else 0.5,
+            "confidence_score": ALERT_CONFIDENCE if alert_data else 0.5,
         }
 
         # PR #34 round 18: dropped n.original_source SET — Neo4j property had
@@ -9988,16 +9883,25 @@ class Neo4jClient:
         # rather than a match of a list EdgeGuard exported to Wazuh, are to be designed with the
         # ResilMesh alert integration; no subscriber is deployed), so a node it creates ages from
         # ``first_imported_at`` and an existing node keeps its basis.
-        query = f"""
+        # 2026-12-24 (S5, node open view): an alert is no record. On an indicator that has records, the node
+        # compile alone writes ``source``, ``zone``, ``tags`` and ``tlp`` (``node_view``), so the alert leaves them,
+        # and it touches the confidence and the aging only while the indicator is open. The alert keeps its own zones
+        # (``Alert.zone``).
+        judged = node_view.judged("i")
+        merge = f"""
         MERGE (i:Indicator {{indicator_type: $indicator_type, value: $value}})
         ON CREATE SET i.first_imported_at = datetime(), i.edgeguard_managed = true
         ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE true END
-        SET i.last_updated = datetime(),
-            i.source = {_dedup_concat_clause("i.source", "$source")},
-            {source_confidence_item("i", "$confidence_score")},
-            {_zone_clause_i},
-            i.tags = {_dedup_concat_clause("i.tags", "['resilmesh']")},
-            i.tlp = coalesce(i.tlp, $tlp)
+        SET i.last_updated = datetime(), i.tlp = coalesce(i.tlp, $tlp)
+        WITH i, {judged} AS _has_records
+        FOREACH (_open IN CASE WHEN NOT _has_records OR {link_tlp.node_open("i")} THEN [1] ELSE [] END |
+            SET {source_confidence_item("i", "$confidence_score")})
+        """
+        query = f"""{merge}
+        FOREACH (_own IN CASE WHEN _has_records THEN [] ELSE [1] END |
+            SET i.source = {_dedup_concat_clause("i.source", "$source")},
+                {_zone_clause_i},
+                i.tags = {_dedup_concat_clause("i.tags", "['resilmesh']")})
         """
         # 2026-10-16: the aging rule, in a second statement of the same transaction. In the statement
         # above the planner reads the node's basis (``last_reported_at``, ``first_imported_at``) with
@@ -10006,6 +9910,7 @@ class Neo4jClient:
         # node after that SET, under the write lock this transaction holds until it commits.
         aging_query = f"""
         MATCH (i:Indicator {{indicator_type: $indicator_type, value: $value}})
+        WHERE NOT {judged} OR {link_tlp.node_open("i")}
         {aging_set_clause("i")}
         """
 
@@ -10030,14 +9935,8 @@ class Neo4jClient:
             # be the single source of truth for it.
             # 2026-10-16: followed by the same aging statement as the primary query, in the same
             # transaction (the rule itself needs no APOC).
-            fallback_query = f"""
-            MERGE (i:Indicator {{indicator_type: $indicator_type, value: $value}})
-            ON CREATE SET i.first_imported_at = datetime(), i.edgeguard_managed = true
-            ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE true END
-            SET i.last_updated = datetime(),
-                {source_confidence_item("i", "$confidence_score")},
-                {_zone_clause_i},
-                i.tlp = coalesce(i.tlp, $tlp)
+            fallback_query = f"""{merge}
+            FOREACH (_own IN CASE WHEN _has_records THEN [] ELSE [1] END | SET {_zone_clause_i})
             """
             try:
                 _write(fallback_query)

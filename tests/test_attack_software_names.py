@@ -34,6 +34,7 @@ from attack_software_names import (  # noqa: E402
     split_attack_software_id,
     twin_base_names,
 )
+from link_records import cypher_fed_by, cypher_folded_names  # noqa: E402
 
 # Family names as OTX pulses list them (the MISP galaxy cluster names), and names that only look alike.
 _SUFFIXED = {
@@ -120,9 +121,11 @@ class TestFamilyNameVariants:
             assert "'" not in text
 
     def test_the_reads_take_their_parameters(self):
-        assert "m.merged_from AS merged_from" in CYPHER_FOLDED_FAMILIES_READ
-        assert "$mitre_source IN coalesce(m.source, []) AS mitre" in CYPHER_FOLDED_FAMILIES_READ
-        assert "b.name IN $bases AND NOT $mitre_source IN coalesce(b.source, [])" in CYPHER_BASE_NODES_READ
+        # 2026-12-24 (S5): with the names of folded nodes no surface served (``merged_from_restricted``)
+        assert f"{cypher_folded_names('m')} AS merged_from" in CYPHER_FOLDED_FAMILIES_READ
+        assert "m.merged_from IS NOT NULL OR m.merged_from_restricted IS NOT NULL OR " in CYPHER_FOLDED_FAMILIES_READ
+        assert f"{cypher_fed_by('m', '$mitre_source')} AS mitre" in CYPHER_FOLDED_FAMILIES_READ
+        assert f"b.name IN $bases AND NOT {cypher_fed_by('b', '$mitre_source')}" in CYPHER_BASE_NODES_READ
         assert "apoc." not in CYPHER_FOLDED_FAMILIES_READ + CYPHER_BASE_NODES_READ, "no APOC in the reads"
 
 

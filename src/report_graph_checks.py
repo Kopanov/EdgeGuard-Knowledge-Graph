@@ -1992,6 +1992,13 @@ def _ts(value: Any) -> int:
     return -1
 
 
+def _item_events(var: str) -> str:
+    """Cypher list: the MISP events of the node *var*'s records, at any level, from its item edges (2026-12-24: the
+    node's own ``misp_event_ids`` names the events of its open records only)."""
+    listed = _as_list("_ie.misp_event_ids")
+    return f"apoc.coll.toSet(apoc.coll.flatten([({var})-[_ie:SOURCED_FROM]->(:Source) | {listed}]))"
+
+
 # 17p, the graph side. The EdgeGuard source_report links of the records in ``$refs`` (one row per link: the type,
 # its target's key and its link version; a record without one gives a row with nulls), a ``ThreatReport``'s and a
 # ``VulnerabilityAdvisory``'s alike (every report link type; the key in the order of ``LINK_TARGET_KEYS``). A
@@ -2008,6 +2015,8 @@ _TARGET_KEY_CASE = (
     )
     + " END"
 )
+
+
 RECORD_LINKS_QUERY = (
     "UNWIND $refs AS ref "
     "OPTIONAL MATCH (tr:ThreatReport {record_ref: ref}) OPTIONAL MATCH (va:VulnerabilityAdvisory {record_ref: ref}) "
@@ -2017,7 +2026,7 @@ RECORD_LINKS_QUERY = (
     "RETURN ref AS record_ref, type(e) AS type, e.link_version AS link_version, "
     f"{_TARGET_KEY_CASE} AS key, "
     "CASE WHEN type(e) IN ['REPORTS_MALWARE', 'REPORTS_ACTOR'] THEN e.cited_names END AS cited_names, "
-    f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_as_list('t.misp_event_ids')} END AS target_event_ids"
+    f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_item_events('t')} END AS target_event_ids"
 )
 _TARGET_LABELS: Dict[str, str] = {rel_type: spec.end for rel_type, spec in REPORT_REL_SPEC.items()}
 
@@ -2104,7 +2113,7 @@ def oracle_params() -> Dict[str, Any]:
 CASE_FOLD_MATCH_QUERY = (
     "MATCH (i:Indicator) WHERE i.indicator_type IN $types "
     "AND $lowered[i.indicator_type + '|' + toLower(i.value)] IS NOT NULL "
-    "RETURN i.indicator_type AS indicator_type, i.value AS value, i.misp_event_ids AS misp_event_ids"
+    f"RETURN i.indicator_type AS indicator_type, i.value AS value, {_item_events('i')} AS misp_event_ids"
 )
 
 

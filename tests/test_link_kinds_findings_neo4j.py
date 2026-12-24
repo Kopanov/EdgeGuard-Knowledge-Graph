@@ -40,6 +40,7 @@ from test_link_kinds_neo4j import build, compile_, debug, fields, own  # noqa: E
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 
 raw_driver, client = lkn.raw_driver, lkn.client  # the fixtures
 
@@ -276,6 +277,7 @@ def test_the_acceptance_checks_accept_edgeguard_as_the_source(client, raw_driver
     _cve(world, "c1", CVE, "amber")
     _finding(world, "v1", CVE)
     build(raw_driver, world)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the nodes' public fields
     for kind in KINDS:
         compile_(client, kind)
     unsourced = _cypher(raw_driver, vfb.UNSOURCED_RELATIONSHIPS_QUERY, types=list(vfb.PROVENANCE_REL_TYPES))

@@ -32,6 +32,7 @@ import link_kinds  # noqa: E402
 import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 COMPILED = [lc.get_kind(k) for k in link_tlp.COMPILED_KINDS]
@@ -300,7 +301,12 @@ class _Client:
         if query in {lc.close_statement(spec) for spec in COMPILED}:
             self.calls.append("close")
             return [{"closed": 0}]
+        if query in _NODE_COMPILES:  # 2026-12-24: the node compile over the touched nodes (``node_view``)
+            return [{"nodes": len(params["nv_ids"]), "written": 0, "restricted": 0}]
         return []
+
+
+_NODE_COMPILES = {node_view.compile_statement(label): label for label in node_view.NODE_LABELS}
 
 
 @pytest.fixture(autouse=True)
@@ -530,6 +536,37 @@ class TestS2T13SettleFailures:
         assert calls[-1] == "stamp" and calls.index("stamp") > max(calls.index(c) for c in compiled)
         assert double.stamped == ["alienvault_otx:a"] and sync.stats["link_tlp_errors"] == 0
 
+    @pytest.mark.parametrize("fails", [False, True], ids=["ok", "failed"])
+    def test_the_nodes_are_compiled_before_the_kinds_and_a_failed_batch_fails_the_run(self, monkeypatch, caplog, fails):
+        """2026-12-24: the touched nodes take their fields from their open records first; a node batch that fails twice is
+        closed, the kinds still run, nothing is stamped and the run fails."""
+        calls: List[str] = []
+        sync, double = self._sync_with_settler(monkeypatch, calls)
+        inner = double.run_strict
+
+        def run_strict(query, params=None):
+            if query in _NODE_COMPILES:
+                calls.append(f"nodes {_NODE_COMPILES[query]} {params['nv_ids']}")
+                if fails and _NODE_COMPILES[query] == "Malware":
+                    raise RuntimeError("down")
+            elif query == node_view.close_statement("Malware"):
+                calls.append("nodes closed")
+                return [{"closed": 1}]
+            return inner(query, params)
+
+        double.run_strict = run_strict
+        sync._settle_link_tlp()
+        nodes = [c for c in calls if c.startswith("nodes")]
+        compiled = [c for c in calls if c.startswith("compile")]
+        assert compiled == [f"compile {s.label}" for s in COMPILED]
+        assert calls.index(nodes[-1]) < calls.index(compiled[0])
+        once = [f"nodes {label} ['{label}-1']" for label in node_view.NODE_LABELS]
+        malware = "nodes Malware ['Malware-1']"
+        assert sorted(nodes) == sorted(once + ([malware, "nodes closed"] if fails else []))
+        assert ("stamp" in calls) is not fails and sync.stats["link_tlp_errors"] == int(fails)
+        assert ("[LINK-TLP-FAILED] stage=node_view failed rel_type=nodes" in caplog.text) is fails
+        assert ("[NODE-VIEW-FAILED] Malware stage=batch RuntimeError 1 nodes" in caplog.text) is fails
+
     @pytest.mark.parametrize("failing", range(len(COMPILED)), ids=lambda i: COMPILED[i].label)
     def test_a_failed_kind_fails_the_run_writes_no_stamp_and_the_next_kinds_run(self, monkeypatch, caplog, failing):
         calls: List[str] = []
@@ -627,7 +664,8 @@ class TestS2T13SettleInputReads:
         for spec in COMPILED:
             assert f"[LINK-COMPILE-FAILED] {spec.label} stage=plan ValueError" in caplog.text
             assert f"[LINK-TLP-FAILED] stage=compile plan rel_type={spec.label}" in caplog.text
-        assert sync.stats["link_tlp_errors"] == 1 + len(COMPILED) and self._l1_and_stamp(double) == []
+        # The levels read, the nodes (closed too) and every kind.
+        assert sync.stats["link_tlp_errors"] == 2 + len(COMPILED) and self._l1_and_stamp(double) == []
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
 
     def test_a_changed_read_that_fails_twice_visits_every_report_above_white(self, monkeypatch, caplog):

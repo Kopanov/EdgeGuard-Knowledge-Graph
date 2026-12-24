@@ -33,6 +33,7 @@ from neo4j.time import DateTime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
+import link_tlp  # noqa: E402
 import query_api  # noqa: E402
 import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
@@ -837,7 +838,8 @@ def test_the_items_are_read_in_natural_key_order_for_open_reports_only():
         "WITH t, head(collect(CASE WHEN (e.edgeguard_managed = true OR e.edgeguard_enriched = true) THEN e END)) AS e"
     )
     assert rq.PER_TARGET == per_target
-    scope = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
+    scope = link_tlp.node_served("t")  # 2026-12-24 (S5): EdgeGuard's node, and an open one
+    assert "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)" in scope
     for rel_type in rl.REPORT_LINK_TYPES:
         keys = ", ".join(f"t.{prop}" for prop, _f in rl.LINK_TARGETS[rel_type].keys)
         target = rl.LINK_TARGETS[rel_type].label
@@ -990,7 +992,8 @@ def test_report_hits_exclude_a_missing_level_and_entities_default_it():
     entity = text_search.ENTITY_SEARCH_STATEMENT
     assert "AND node.tlp IN $open" in report and "coalesce(node.tlp" not in report
     assert "(node:ThreatReport OR node:VulnerabilityAdvisory)" in report
-    assert "AND coalesce(node.tlp, $default_tlp) IN $open" in entity
+    level = "toLower(trim(toString(coalesce(node.tlp, $default_tlp))))"  # as ``link_tlp.node_open`` reads one
+    assert f"AND {level} IN $open" in entity and f"{level} AS tlp" in entity
     for statement in (report, entity):
         assert "(node.edgeguard_managed = true OR node.edgeguard_enriched = true)" in statement
         assert "ORDER BY score DESC, node.uuid" in statement

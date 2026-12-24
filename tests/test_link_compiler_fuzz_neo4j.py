@@ -1842,8 +1842,8 @@ def test_s2_t8_amber_end_to_end_through_the_sync_the_settle_and_the_build(client
 def test_13b_follows_a_withdrawn_several_actor_mark_as_the_compiler_does(client, raw_driver, monkeypatch):
     """Indicator d1's OTX record marks pulse P as naming several actors (``sap``); P's report and the actors' records
     name turla alone, and indicator d0 states the pair fuzzfam-a::turla::P. A later run re-syncs d1 without the mark:
-    the records no longer mark P (the node list ``several_actor_pulses`` keeps it: it only grows), so the settle writes
-    fuzzfam-a -> turla citing P, and check 13b, reading the records as the compiler does, passes on it."""
+    the records no longer mark P (nor does the node list ``several_actor_pulses``, which follows them), so the settle
+    writes fuzzfam-a -> turla citing P, and check 13b, reading the records as the compiler does, passes on it."""
     p = PIDS[0]
     inputs = Inputs()
 
@@ -1862,6 +1862,8 @@ def test_13b_follows_a_withdrawn_several_actor_mark_as_the_compiler_does(client,
     assert _settle(sync, client, monkeypatch, None, KINDS)[0]
     assert all(r.ok for r in hist.build(client, KINDS))
     assert hist.own_links(raw_driver, KINDS)[K5] == {}, "P names several actors: no attribution"
+    node_list = "MATCH (i:Indicator {value: $v}) RETURN i.several_actor_pulses AS l"
+    assert _cypher(raw_driver, node_list, v=DOMAINS[1]) == [{"l": [p]}]
     marked.meta = {"pulse_id": p}
     sync = _sync(client)
     _write(sync, raw_driver, inputs, [marked.uuid], [], [])
@@ -1869,8 +1871,7 @@ def test_13b_follows_a_withdrawn_several_actor_mark_as_the_compiler_does(client,
     links = hist.own_links(raw_driver, KINDS)[K5]
     assert [v.get("source_refs") for v in links.values()] == [[f"alienvault_otx:{p}"]], "the settle wrote the link"
     assert hist.written(hist.build(client, KINDS)) == 0
-    (row,) = _cypher(raw_driver, "MATCH (i:Indicator {value: $v}) RETURN i.several_actor_pulses AS l", v=DOMAINS[1])
-    assert p in (row["l"] or []), "the node list keeps the withdrawn mark"
+    assert _cypher(raw_driver, node_list, v=DOMAINS[1]) == [{"l": None}], "the withdrawn mark left the node too"
     vfb = _vfb()
 
     def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
@@ -1883,7 +1884,7 @@ def test_13b_follows_a_withdrawn_several_actor_mark_as_the_compiler_does(client,
     (check,) = [c for c in rep.checks if c["check"] == "attribution_from_single_actor_reports"]
     assert check["ok"] is True and check["detail"]["links"] == 1, copy.deepcopy(check)
     assert check["detail"]["pulses_marked_on_indicators"] == 0
-    # The node list's set would fail the same graph (the check's old read).
+    # With the mark still read, the same graph would fail.
     (old,) = post(
         vfb.ATTRIBUTION_CHECK_QUERY,
         {"several": [p], "otx_ref_prefix": vfb.OTX_REPORT_REF_PREFIX, "feeds": list(vfb.REPORT_ATTRIBUTION_FEEDS)},

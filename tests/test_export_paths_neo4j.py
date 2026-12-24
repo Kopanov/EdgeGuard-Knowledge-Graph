@@ -78,7 +78,7 @@ def raw_driver():
 FIXTURE = f"""
 CREATE (src:Source:{LABEL} {{source_id: 'threatfox', edgeguard_managed: true}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'ipv4', value: '203.0.113.5', uuid: 'u-i', edgeguard_managed: true,
-        zone: ['energy'], tlp: 'amber', active: true, confidence_score: 0.8, aging_basis: 'first_imported',
+        zone: ['energy'], tlp: 'green', active: true, confidence_score: 0.8, aging_basis: 'first_imported',
         first_imported_at: datetime('2026-10-15T08:00:00.123456789Z'), last_updated: datetime()}})
 CREATE (m:Malware:{LABEL} {{name: 'emotet', uuid: 'u-m', edgeguard_managed: true, malware_types: ['trojan'],
         first_imported_at: datetime(), last_updated: datetime()}})
@@ -106,7 +106,7 @@ CREATE (i)-[:USES_TECHNIQUE {{sources: ['alienvault_otx']}}]->(t)
 CREATE (i)-[:TARGETS {{sources: ['threatfox']}}]->(sec)
 CREATE (i)-[:PART_OF_CAMPAIGN {{match_type: 'campaign_grouping'}}]->(camp)
 CREATE (al)-[:INVOLVES]->(i)
-CREATE (i)-[:SOURCED_FROM {{source: 'threatfox',
+CREATE (i)-[:SOURCED_FROM {{source: 'threatfox', tlp: 'white',
         source_reported_first_at: datetime('2023-01-01T00:00:00.987654321Z'),
         source_reported_last_at: datetime()}}]->(src)
 CREATE (m)-[:ATTRIBUTED_TO {{sources: ['threatfox'], confidence_score: 0.6}}]->(a)
@@ -584,7 +584,7 @@ def test_graphql_vulnerabilities_read_the_cve_nodes(client, raw_driver, monkeypa
         {"cveId": "CVE-2026-22314", "cvssScore": None},  # an enriched partner CVE without CVSS
     ]
     result = graphql_api.schema.execute_sync('{ indicators(filter: {zone: "energy"}) { value tlp } }')
-    assert result.data == {"indicators": [{"value": "203.0.113.5", "tlp": "amber"}]}
+    assert result.data == {"indicators": [{"value": "203.0.113.5", "tlp": "green"}]}
 
 
 # ---------------------------------------------------------------------------

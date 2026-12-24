@@ -80,7 +80,8 @@ The explorer offers four pre-built views, each running a different Cypher query 
 The views that follow links read a link only when it is open: no `tlp`, or white, clear or green
 (`campaign_evidence.open_tlp`). A link's `tlp` is the least level of its assertions, so a link that only records
 or curated claims at amber, amber+strict or red assert carries that level, and the explorer neither draws it nor
-counts it in `stats`; a link an open record or claim also asserts is drawn.
+counts it in `stats`; a link an open record or claim also asserts is drawn. A node is drawn only when open records
+give it (`link_tlp.node_served`), at both ends of a link.
 
 ### Malware (API enum value: `attacks` — the default)
 
@@ -256,10 +257,11 @@ All Cytoscape.js styles are defined inline in the `cy` initialization. Node colo
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — A node only restricted records give is neither drawn nor counted.
 - 2026-12-19 — Malware view: the `INDICATES` writers are build steps 9 / 9b and the sync; the alert path only reads the link.
 - 2026-11-29 — A link's `tlp` is the least level of its assertions: a link that an open record or claim also asserts is drawn and counted (a restricted curated claim set its level on the link); one that only restricted records or claims assert is not.
 - 2026-11-29 — The views read open links only (no `tlp`, or white, clear or green); a restricted curated claim is neither drawn nor counted.

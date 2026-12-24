@@ -33,7 +33,9 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 # revoked id as its successor and keeps the cited id in ``r.cited_ids`` (``link_kinds``).
 
 
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
 
 # MITRE's feed id (the ``Source`` node of the ATT&CK records). The family-name lookups of the former steps 9b and 2d
@@ -61,7 +63,8 @@ _REVOKED_IDS_MAX_CHARS = 16
 def _revoked_ids_set_query(label: str) -> str:
     return (
         f"UNWIND $pairs AS pair MATCH (n:{label}) "
-        "WHERE n.mitre_id = pair.successor AND n.edgeguard_managed = true AND $mitre_source IN coalesce(n.source, []) "
+        "WHERE n.mitre_id = pair.successor AND n.edgeguard_managed = true "
+        f"AND {link_records.cypher_fed_by('n', '$mitre_source')} "
         "SET n.revoked_ids = pair.ids "
         "RETURN count(n) AS c"
     )
@@ -645,6 +648,15 @@ def _compile_kinds_step(client, link_levels: link_tlp.LinkLevels, stats: dict) -
     return failed
 
 
+def _compile_nodes_step(client, link_levels: link_tlp.LinkLevels) -> str:
+    """The fields of every node from its open records (2026-12-24, ``node_view.compile_nodes``): ``ok``, or ``failed`` when
+    a batch or a read failed (``[NODE-VIEW-FAILED]``; the nodes of a failed batch are closed). ``skipped`` for a client
+    without strict reads, as in ``_compile_kinds_step``."""
+    if not callable(getattr(client, "run_strict", None)):
+        return "skipped"
+    return "ok" if node_view.compile_nodes(client, link_levels).ok else "failed"
+
+
 def build_relationships():
     """Build relationships between nodes using exact matching with confidence scoring."""
     client = Neo4jClient()
@@ -678,6 +690,9 @@ def build_relationships():
         # (O-7: every node keeps its lists). No link writer reads the lists. It
         # writes node lists, not links: a failure fails the run, the link steps run.
         node_lists_status = _otx_node_lists_step(client, link_params)
+        # ... and every node's fields from its open records (2026-12-24, ``node_view``), before the link kinds.
+        # Like step 1c it writes no link: a failure fails the run, the link steps run.
+        node_view_status = _compile_nodes_step(client, link_levels)
         query_pause()
 
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
@@ -731,13 +746,14 @@ def build_relationships():
         relationships_created, outer_rows, per_query = _summary_counts(stats)
         logger.info(
             "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/%d "
-            "per_query=[%s] (per step: outer rows/relationships created) node_lists=%s revoked_ids=%s",
+            "per_query=[%s] (per step: outer rows/relationships created) node_lists=%s node_view=%s revoked_ids=%s",
             relationships_created,
             outer_rows,
             failures,
             len(link_tlp.COMPILED_KINDS),  # 2026-12-23: every link step is a compiled kind; each that fails counts once
             per_query,
             node_lists_status,
+            node_view_status,
             revoked_ids_status,
         )
         if stats.partial:
@@ -766,7 +782,7 @@ def build_relationships():
             except Exception:
                 logger.debug("Completion counter failed", exc_info=True)
 
-        return failures == 0 and revoked_ids_status != "failed" and node_lists_status != "failed"
+        return failures == 0 and "failed" not in (revoked_ids_status, node_lists_status, node_view_status)
 
     except Exception as e:
         logger.error(f"Error building relationships: {e}")

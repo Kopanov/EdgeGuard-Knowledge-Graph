@@ -24,7 +24,9 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 import indicator_aging as ia  # noqa: E402
+import link_tlp  # noqa: E402
 import neo4j_client as nc  # noqa: E402
+import node_view  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
 from enrichment_jobs import _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY as _STRATEGY  # noqa: E402
 
@@ -112,7 +114,7 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
                 ia.node_report_items("n", "item.report", "item.source_id"),
             ),
         )
-        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n")), (
+        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n") + ")"), (
             "the rule is the last node clause before WITH"
         )
         assert "n.confidence_score = CASE" not in node_set, "confidence_score comes from the rule only"
@@ -135,7 +137,7 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
         )
         assert single == _node_merge(batch_session, "Indicator") and len(rows) == 1
         node_set = single.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
-        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n"))
+        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n") + ")")
         assert ia.edge_report_items("r", "item.report", "item.source_id") in single
 
     def test_alert_path_and_its_fallback_apply_the_rule_in_a_second_statement(self):
@@ -158,8 +160,9 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             assert "last_reported_at:" not in query, "an alert records no report"
             assert "i.confidence_score = CASE" not in query
         assert " ".join(aging.split()) == (
-            "MATCH (i:Indicator {indicator_type: $indicator_type, value: $value}) " + ia.aging_set_clause("i")
-        )
+            "MATCH (i:Indicator {indicator_type: $indicator_type, value: $value}) "
+            f"WHERE NOT {node_view.judged('i')} OR {link_tlp.node_open('i')} " + ia.aging_set_clause("i")
+        ), "2026-12-24: of an indicator with records only while it is open"
         assert tx.run.call_args_list[2].kwargs == {"indicator_type": "ipv4", "value": "203.0.113.9"}
         assert "$" not in ia.aging_set_clause("i"), "the rule reads the database's current time, no parameter"
 
@@ -182,7 +185,7 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
 
     def test_a_single_merge_with_more_items_still_ends_its_clause_before_the_rule(self):
         """``merge_indicator`` (2026-11-28: through the batch) records the MISP ids and the TLP in the node's
-        ``SET`` clause; the rule's clause follows all of them."""
+        ``SET`` clause; the report's clause and the rule's follow all of them."""
         client, session = _client()
         client.merge_indicator(
             {
@@ -198,7 +201,10 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
         )
         node = _node_merge(session, "Indicator").split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
         assert node.index("n.misp_attribute_ids = ") < node.index(ia.aging_set_clause("n"))
-        _assert_rule_in_its_own_clause(node, "n", ("n.misp_event_ids = ", "n.misp_attribute_ids = "))
+        assert (
+            node.index("n.misp_event_ids = ") < node.index("n.misp_attribute_ids = ") < node.index("FOREACH (_open IN ")
+        )
+        _assert_rule_in_its_own_clause(node, "n", (ia.node_report_items("n", "item.report", "item.source_id"),))
         (row,) = next(
             c.kwargs["batch"] for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0]
         )

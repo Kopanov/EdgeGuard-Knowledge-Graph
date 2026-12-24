@@ -23,6 +23,7 @@ from typing import Any, Dict, List
 import pytest
 
 import family_resolution as fr
+from link_records import cypher_feeds
 from node_identity import is_placeholder_name
 
 TESTS = Path(__file__).resolve().parent
@@ -50,7 +51,7 @@ def test_standard_library_and_node_identity_only():
     imported = {
         alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
     } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= {"__future__", "re", "dataclasses", "typing", "node_identity"}, imported
+    assert imported <= {"__future__", "re", "dataclasses", "typing", "link_records", "node_identity"}, imported
 
 
 def test_the_730_day_labels_resolve_as_measured():
@@ -207,7 +208,7 @@ def _redline_nodes() -> List[Dict[str, Any]]:
 
 def test_the_malware_read_returns_the_attack_id_and_the_sources():
     assert fr.CYPHER_MALWARE_NAMES_READ.endswith(
-        "RETURN m.name AS name, m.aliases AS aliases, m.source AS source, m.mitre_id AS mitre_id"
+        f"RETURN m.name AS name, m.aliases AS aliases, {cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
     )
 
 

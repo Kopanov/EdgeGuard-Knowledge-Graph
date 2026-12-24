@@ -113,13 +113,14 @@ RETURN node, labels(node) AS labels, score
 ORDER BY score DESC, node.uuid
 LIMIT $limit
 """
-# Entity hits: an entity without a level counts at the deployment default (``$default_tlp``).
+# Entity hits: an entity without a level counts at the deployment default (``$default_tlp``); a level is read without
+# case, as every surface reads it (``link_tlp.node_open``).
 ENTITY_SEARCH_STATEMENT = """
 CALL db.index.fulltext.queryNodes($index, $lucene) YIELD node, score
 WHERE (node.edgeguard_managed = true OR node.edgeguard_enriched = true)
-  AND coalesce(node.tlp, $default_tlp) IN $open
+  AND toLower(trim(toString(coalesce(node.tlp, $default_tlp)))) IN $open
 RETURN labels(node) AS labels, node.name AS name, node.mitre_id AS mitre_id,
-       coalesce(node.tlp, $default_tlp) AS tlp, score
+       toLower(trim(toString(coalesce(node.tlp, $default_tlp)))) AS tlp, score
 ORDER BY score DESC, node.uuid
 LIMIT $limit
 """

@@ -40,6 +40,7 @@ from strawberry.fastapi import GraphQLRouter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import access_log
+import link_tlp
 import report_nodes
 import report_queries
 from api_guard import BodySizeLimit, max_body_bytes
@@ -376,8 +377,10 @@ def _attack_facts(n: Any, *, platforms: bool, domains: bool, revoked: bool = Tru
 
 
 def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
-    query = """
-    MATCH (c:CVE {cve_id: $cve_id})
+    """The CVE *cve_id*, or null when EdgeGuard holds none it serves (``link_tlp.node_served``: a partner's own CVE and
+    one only restricted records report answer as an unknown id; 2026-12-24)."""
+    query = f"""
+    MATCH (c:CVE {{cve_id: $cve_id}}) WHERE {link_tlp.node_served("c")}
     OPTIONAL MATCH (c)-[:HAS_CVSS_v40]->(cv40:CVSSv40)
     OPTIONAL MATCH (c)-[:HAS_CVSS_v31]->(cv31:CVSSv31)
     OPTIONAL MATCH (c)-[:HAS_CVSS_v30]->(cv30:CVSSv30)
@@ -507,7 +510,7 @@ def _clamp_offset(offset: int) -> int:
 
 
 def _resolve_vulnerabilities(client: Neo4jClient, f: VulnerabilityFilter) -> List[Vulnerability]:
-    conditions = ["(n.edgeguard_managed = true OR n.edgeguard_enriched = true)"]
+    conditions = [link_tlp.node_served("n")]
     params: dict = {"limit": _clamp_limit(f.limit), "offset": _clamp_offset(f.offset), "min_cvss": f.min_cvss}
 
     if f.zone is not strawberry.UNSET and f.zone:
@@ -573,7 +576,7 @@ def _resolve_vulnerabilities(client: Neo4jClient, f: VulnerabilityFilter) -> Lis
 
 
 def _resolve_indicators(client: Neo4jClient, f: IndicatorFilter) -> List[Indicator]:
-    conditions = ["(n.edgeguard_managed = true OR n.edgeguard_enriched = true)"]
+    conditions = [link_tlp.node_served("n")]
     params: dict = {"limit": _clamp_limit(f.limit), "offset": _clamp_offset(f.offset)}
 
     if f.zone is not strawberry.UNSET and f.zone:
@@ -676,12 +679,16 @@ _MAX_GRAPHQL_LIMIT = 500
 
 
 def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper, gate: Optional[str] = None):
-    """The nodes of *label* that pass *f*, and *gate* (a Cypher predicate on ``n``) when one is given."""
+    """The nodes of *label* that pass *f*, and *gate* (a Cypher predicate on ``n``) when one is given. A restricted node
+    is never listed (``link_tlp.node_open``): ``edgeguardManagedOnly: false`` drops only the ownership half of
+    ``link_tlp.node_served`` (2026-12-24)."""
     conditions = [gate] if gate else []
     params: dict = {"limit": _clamp_limit(f.limit), "offset": _clamp_offset(f.offset)}
 
     if f.edgeguard_managed_only:
-        conditions.append("(n.edgeguard_managed = true OR n.edgeguard_enriched = true)")
+        conditions.append(link_tlp.node_served("n"))
+    else:
+        conditions.append(link_tlp.node_open("n"))
     if f.zone is not strawberry.UNSET and f.zone:
         conditions.append("$zone IN n.zone")
         params["zone"] = f.zone
@@ -1172,7 +1179,7 @@ class Query:
         limit: int = 100,
     ) -> List[Tool]:
         client = _get_client()
-        conditions = ["(n.edgeguard_managed = true OR n.edgeguard_enriched = true)"]
+        conditions = [link_tlp.node_served("n")]
         # PR-F9 Red Team audit (HIGH): ``limit`` was bound directly into
         # Cypher without the ``_MAX_GRAPHQL_LIMIT=500`` cap that EVERY
         # other resolver applies (vulnerabilities / malwares / actors

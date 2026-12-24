@@ -538,7 +538,7 @@ def test_the_writer_sends_the_advisory_types_in_a_transaction_of_their_own_after
     template = [p for q, p in tx.runs if "MERGE (r)-[e:ADVISES_ON_CVE]->(t)" in q]
     assert len(template) == 1 and [r["cve_id"] for r in template[0]["rows"]] == record["cve_ids"]
     assert template[0]["write_id"] == "w1"
-    delete = [p for q, p in tx.runs if "-[e:ADVISES_ON_CVE]->()" in q and "DELETE e" in q]
+    delete = [p for q, p in tx.runs if "-[e:ADVISES_ON_CVE]->(_end)" in q and "DELETE e" in q]
     assert delete == [{"reports": [{"record_ref": advisory.record_ref}], "write_id": "w1"}]
     counters = [p for q, p in tx.runs if q == rl.report_link_counters_query(AOC)]
     assert counters == [

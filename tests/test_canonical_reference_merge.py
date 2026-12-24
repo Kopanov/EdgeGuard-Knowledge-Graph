@@ -40,6 +40,7 @@ os.environ.setdefault("MISP_API_KEY", "test-key-canonical-reference-merge")
 
 import canonical_threat_actors as cta  # noqa: E402
 import enrichment_jobs  # noqa: E402
+from link_records import cypher_fed_by  # noqa: E402
 
 FLAG = enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG
 ENV = cta.REFERENCE_PATH_ENV
@@ -371,7 +372,7 @@ def _fake_client(attack_rows, graph_rows, *, apply_exc=None):
         if "RETURN d.name AS duplicate_name" in query:
             result.__iter__ = lambda s: iter(attack_rows)
             return result
-        if "RETURN a.name AS name, a.source AS source" in query:
+        if "MATCH (a:ThreatActor)" in query and "RETURN a.name AS name" in query:
             result.__iter__ = lambda s: iter(graph_rows)
             return result
         if "elementId(rep) AS report" in query:  # the report links a batch moves (2026-11-28)
@@ -444,8 +445,8 @@ class TestJob:
 
     def test_apply_accepts_reference_canonicals_and_never_a_mitre_duplicate(self, reference_file):
         query = enrichment_jobs._ACTOR_ALIAS_MERGE_APPLY_CYPHER
-        assert "WHERE $mitre_source IN coalesce(c.source, []) OR c.name IN $reference_canonicals" in query
-        assert "AND NOT $mitre_source IN coalesce(d.source, [])" in query
+        assert f"WHERE {cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals" in query
+        assert f"AND NOT {cypher_fed_by('d', '$mitre_source')}" in query
         client, calls = _fake_client([], [graph_row("apt29", ("mitre_attck",)), graph_row("unc2452", ("mitre_attck",))])
         res = enrichment_jobs.merge_alias_duplicate_actors(client)
         assert res["merged"] == 0 and _applies(calls) == []

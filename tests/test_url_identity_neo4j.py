@@ -34,6 +34,7 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 from test_export_paths_neo4j import _api_modules  # noqa: E402  (query_api imported as dev)
 
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
@@ -136,6 +137,7 @@ def _parsed_otx_attribute(value: str) -> dict:
 
 def test_the_batch_merge_of_a_parsed_misp_attribute_lands_on_the_stored_node(client, raw_driver):
     assert client.merge_indicators_batch([_parsed_otx_attribute(PULSE_SPELLING)], source_id="alienvault_otx") == (1, 0)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # the settle: the node's public fields
     nodes = _url_nodes(raw_driver, STORED)
     assert [(n["value"], n["uuid"], n["stored"]) for n in nodes] == [(STORED, _uuid(STORED), True)]
     assert nodes[0]["sourced_from"] == ["alienvault_otx"] and nodes[0]["events"] == ["55"]

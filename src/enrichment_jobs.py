@@ -35,6 +35,7 @@ import indicator_seen_dates  # noqa: E402
 import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
 import link_records  # noqa: E402  — 2026-12-20 (S2c follow-up): the entry form the merged edges fold from
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
+import node_view  # noqa: E402  — 2026-12-24 (S5): the values a node holds from its records (class G)
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
@@ -120,7 +121,8 @@ def _aging_job_statements(policy: AgingPolicy) -> Tuple[str, str, str]:
     of an evaluation*)."""
     aged = aging_map("n", AGING_JOB_TIME, policy)
     changed = f"WITH n, {aged} AS aged WHERE {changed_predicate('n', 'aged')}"
-    select = f"MATCH (n:Indicator) WHERE {basis_expr('n')} IS NOT NULL {changed}"
+    # 2026-12-24 (S5): a node no surface serves is not aged; the node compile removed its aging values with its others.
+    select = f"MATCH (n:Indicator) WHERE {basis_expr('n')} IS NOT NULL AND {link_tlp.node_open('n')} {changed}"
     outer = f"{select} RETURN n"
     inner = f"CALL apoc.lock.nodes([n]) {changed} SET n += aged"
     count = f"{select} RETURN count(n) AS changed"
@@ -1353,6 +1355,7 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "pulse_ids": "combine",
     # 2026-10 (explainability): the names of the nodes folded into this one, kept across merges
     "merged_from": "combine",
+    link_records.MERGED_FROM_RESTRICTED: "combine",
     # edge lists (only relevant when mergeRels collapses parallel edges);
     # ``misp_event_ids`` above covers edges too
     "sources": "combine",
@@ -1392,16 +1395,16 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
 # ``build_relationships`` Q2 applies to alias matching. Grouped per
 # duplicate so the caller can apply the ambiguity guard
 # (``size(canonical_names) > 1`` → skip).
-_ACTOR_ALIAS_MERGE_CANDIDATES_CYPHER = """
+_ACTOR_ALIAS_MERGE_CANDIDATES_CYPHER = f"""
 MATCH (d:ThreatActor)
 WHERE d.name IS NOT NULL
   AND size(trim(d.name)) > 0
   AND NOT toLower(trim(d.name)) IN $placeholders
-  AND NOT $mitre_source IN coalesce(d.source, [])
+  AND NOT {link_records.cypher_fed_by("d", "$mitre_source")}
 WITH d, toLower(trim(d.name)) AS dup_key
 MATCH (c:ThreatActor)
 WHERE c <> d
-  AND $mitre_source IN coalesce(c.source, [])
+  AND {link_records.cypher_fed_by("c", "$mitre_source")}
   AND c.aliases IS NOT NULL
   AND dup_key IN [x IN c.aliases
                   WHERE x IS NOT NULL
@@ -1415,10 +1418,10 @@ ORDER BY duplicate_name
 
 # One read of every ThreatActor node's name and sources: the reference rule's
 # candidates are computed from it in Python (``reference_merge_candidates``).
-_ACTOR_ALIAS_MERGE_ACTORS_CYPHER = """
+_ACTOR_ALIAS_MERGE_ACTORS_CYPHER = f"""
 MATCH (a:ThreatActor)
 WHERE a.name IS NOT NULL
-RETURN a.name AS name, a.source AS source
+RETURN a.name AS name, {link_records.cypher_feeds("a")} AS source
 """
 
 # APOC's ``combine`` keeps a list only when the merged values differ: when the canonical
@@ -1621,7 +1624,7 @@ WHERE {canonical_guard}
 MATCH (d:{label})
 WHERE d.name IN g.duplicates
   AND d <> c
-  AND NOT $mitre_source IN coalesce(d.source, []){duplicate_condition}
+  AND NOT {link_records.cypher_fed_by("d", "$mitre_source")}{duplicate_condition}
 WITH c, collect(DISTINCT d) AS dups
 WHERE size(dups) > 0
 """
@@ -1661,12 +1664,15 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # canonical must be MITRE-sourced or a canonical the reference named in this
 # run (``$reference_canonicals``), and a duplicate is never MITRE-sourced:
 # re-checked here so a stale candidate list can never merge two canonical
-# actors. ``c.aliases`` gains the duplicate names BEFORE the merge, as
+# actors. ``c.aliases`` gains the names of the duplicates EdgeGuard serves (2026-12-24: a name only
+# restricted records report is no public alias) BEFORE the merge, as
 # required, and so does ``c.merged_from`` (explainability, 2026-10: unlike
 # ``aliases``, which also hold every source's aliases, it names only the
-# nodes this job folded in), and ``c.tlp`` becomes the most restrictive level of the group (2026-10:
+# nodes this job folded in; those not served go to ``merged_from_restricted``, which no surface shows), and ``c.tlp`` becomes the most restrictive level of the group (2026-10:
 # ``"discard"`` alone kept the canonical's, so an amber duplicate folded into a white canonical
-# would have been exported as white). After the merge every list property of the node is wrapped back
+# would have been exported as white). Before the merge ``_duplicates_give_only`` takes from the duplicates what
+# must not reach the kept node (2026-12-24): the values of one EdgeGuard does not serve, and the marks of who
+# created a node. After the merge every list property of the node is wrapped back
 # into a de-duplicated list (``_list_or_wrapped``): two nodes with the same
 # single source (``["alienvault_otx"]`` on both, as for two OTX names of one
 # actor) come out of ``"combine"`` with ``source`` as a string, and
@@ -1680,6 +1686,51 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # canonical had none, so the node could name a source that did not write its text.
 # 2026-10: the statements are built per label (``_alias_merge_statements``) so the Malware
 # twin merge (JOB 5) runs the same merge; the actor statements are unchanged.
+_CREATED_BY_A_PARTNER = "coalesce(c.edgeguard_managed, false) <> true"
+
+# What a duplicate EdgeGuard does not serve still gives the kept node: what the merge and the internal readers need. Its
+# report lists hold open reports only.
+_KEPT_OF_A_RESTRICTED_DUPLICATE = (
+    "name",
+    "uuid",
+    "edgeguard_managed",
+    "edgeguard_enriched",
+    "active",
+    "first_imported_at",
+    "merged_from",
+    link_records.MERGED_FROM_RESTRICTED,
+    "pulse_ids",
+    "reported_techniques",
+)
+
+
+def _duplicates_give_only(label: str) -> str:
+    """Cypher clauses on ``c`` and ``dups`` before ``mergeNodes`` (2026-12-24): ``combine`` and ``discard`` give the kept
+    node every value of a duplicate it lacks, so what must not reach it is taken from the duplicates, which the merge
+    deletes.
+
+    * A duplicate EdgeGuard does not serve (``link_tlp.node_open``) keeps ``_KEPT_OF_A_RESTRICTED_DUPLICATE`` alone. It
+      may hold the values its record states while only the report that record cites is restricted, and a partner's node
+      any property.
+    * A canonical a partner created stays the partner's: it takes no computed value and no sector label from a
+      duplicate, since the node compile reads what it finds there as its creator's own (``node_view.PARTNER_VALUES``)
+      and adds the records', which move with their edges. It counts as enriched once a duplicate held a record.
+    * No duplicate gives the marks of who created a node: with ``edgeguard_managed`` from one, a partner's node would
+      count as EdgeGuard's, and its own level would no longer hold."""
+    kept = ", ".join(f".{prop}" for prop in _KEPT_OF_A_RESTRICTED_DUPLICATE)
+    computed = ", ".join(f"_d.{prop} = null" for prop in node_view.derived_properties(label))
+    sectors = "".join(f":{sector}" for sector in SECTOR_LABELS)
+    owned = "_d.edgeguard_managed = true OR _d.edgeguard_enriched = true"
+    return (
+        f"SET c.edgeguard_enriched = CASE WHEN {_CREATED_BY_A_PARTNER} AND any(_d IN dups WHERE {owned}) THEN true "
+        "ELSE c.edgeguard_enriched END\n"
+        f"FOREACH (_d IN [d IN dups WHERE NOT {link_tlp.node_open('d')}] | SET _d = _d {{{kept}}})\n"
+        f"FOREACH (_d IN CASE WHEN {_CREATED_BY_A_PARTNER} THEN dups ELSE [] END | SET {computed} REMOVE _d{sectors})\n"
+        f"FOREACH (_d IN dups | SET _d.edgeguard_managed = c.edgeguard_managed, _d.edgeguard_enriched = null, "
+        f"_d.{node_view.PARTNER_VALUES} = null)\n"
+    )
+
+
 def _alias_merge_apply_cypher(
     label: str, canonical_guard: str, list_props: Tuple[str, ...], duplicate_guard: str = ""
 ) -> str:
@@ -1707,14 +1758,31 @@ def _alias_merge_apply_cypher(
         if ranking is not None
         else ""
     )
+
+    def folded(prop: str, which: str) -> str:
+        """The list *prop* of ``c`` with the names of the duplicates that meet *which*; null while it is empty."""
+        names = f"apoc.coll.toSet(coalesce([] + c.{prop}, []) + [d IN dups WHERE {which} | d.name])"
+        return f"[_l IN [{names}] WHERE size(_l) > 0][0]"
+
     return (
         _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
-        + """SET c.aliases = apoc.coll.toSet(coalesce(c.aliases, []) + [d IN dups | d.name]),
-    c.merged_from = apoc.coll.toSet(coalesce(c.merged_from, []) + [d IN dups | d.name]),
-    c.tlp = reduce(_t = c.tlp, _d IN dups | """
+        + """SET c.aliases = apoc.coll.toSet(coalesce(c.aliases, []) + [d IN dups WHERE """
+        + link_tlp.node_open("d")
+        + """ | d.name]),
+    c.merged_from = """
+        + folded("merged_from", link_tlp.node_open("d"))
+        + f""",
+    c.{link_records.MERGED_FROM_RESTRICTED} = """
+        + folded(link_records.MERGED_FROM_RESTRICTED, f"NOT {link_tlp.node_open('d')}")
+        + """,
+    c.tlp = CASE WHEN """
+        + _CREATED_BY_A_PARTNER
+        + """ THEN c.tlp ELSE reduce(_t = c.tlp, _d IN dups | """
         + _tlp_most_restrictive_clause("_t", "_d.tlp")
-        + """)
-WITH c, size(dups) AS n_dups, dups"""
+        + """) END
+"""
+        + _duplicates_give_only(label)
+        + """WITH c, size(dups) AS n_dups, dups"""
         + kept_description
         + "\n"
         + _strongest_on_parallel_edges("out")
@@ -1872,7 +1940,7 @@ def _alias_merge_statements(
 
 _ACTOR_ALIAS_MERGE_STATEMENTS = _alias_merge_statements(
     "ThreatActor",
-    "$mitre_source IN coalesce(c.source, []) OR c.name IN $reference_canonicals",
+    f"{link_records.cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals",
     _ACTOR_ALIAS_MERGE_LIST_PROPS,
 )
 _ACTOR_ALIAS_MERGE_APPLY_CYPHER = _ACTOR_ALIAS_MERGE_STATEMENTS.apply
@@ -2488,7 +2556,7 @@ _MALWARE_TWIN_MERGE_LIST_PROPS: Tuple[str, ...] = tuple(
 _MALWARE_TWIN_CANDIDATES_CYPHER = (
     "MATCH (d:Malware)\n"
     "WHERE d.name IS NOT NULL\n"
-    "  AND NOT $mitre_source IN coalesce(d.source, [])\n"
+    f"  AND NOT {link_records.cypher_fed_by('d', '$mitre_source')}\n"
     "WITH d, coalesce(" + _list_or_wrapped("d.aliases") + ", []) AS aliases\n"
     "WHERE d.name =~ $suffixed OR any(x IN aliases WHERE toString(x) =~ $suffixed)\n"
     "RETURN d.name AS name, aliases\n"
@@ -2497,10 +2565,10 @@ _MALWARE_TWIN_CANDIDATES_CYPHER = (
 
 # The MITRE-sourced Malware nodes, their ``mitre_id`` and the record MITRE delivered for each (the
 # ATT&CK id is read from them in Python, ``attack_software_names.attack_software_id``).
-_MALWARE_TWIN_ATTACK_NODES_CYPHER = """
+_MALWARE_TWIN_ATTACK_NODES_CYPHER = f"""
 MATCH (c:Malware)
-WHERE $mitre_source IN coalesce(c.source, [])
-OPTIONAL MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: $mitre_source})
+WHERE {link_records.cypher_fed_by("c", "$mitre_source")}
+OPTIONAL MATCH (c)-[sf:SOURCED_FROM]->(:Source {{source_id: $mitre_source}})
 WITH c, head(collect(sf.raw_data)) AS attack_raw
 RETURN c.name AS name, c.mitre_id AS attack_id, attack_raw
 """
@@ -2510,10 +2578,11 @@ RETURN c.name AS name, c.mitre_id AS attack_id, attack_raw
 # (``$base_canonicals``); into such a node only a twin named "<its name> - s####" folds.
 _MALWARE_TWIN_MERGE_STATEMENTS = _alias_merge_statements(
     "Malware",
-    "$mitre_source IN coalesce(c.source, []) OR c.name IN $base_canonicals",
+    f"{link_records.cypher_fed_by('c', '$mitre_source')} OR c.name IN $base_canonicals",
     _MALWARE_TWIN_MERGE_LIST_PROPS,
     duplicate_guard=(
-        '($mitre_source IN coalesce(c.source, []) OR trim(apoc.text.replace(d.name, $software_id_suffix, "")) = c.name)'
+        f"({link_records.cypher_fed_by('c', '$mitre_source')} "
+        'OR trim(apoc.text.replace(d.name, $software_id_suffix, "")) = c.name)'
     ),
 )
 

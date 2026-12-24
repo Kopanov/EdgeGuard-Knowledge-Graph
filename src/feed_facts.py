@@ -204,6 +204,8 @@ VALUES_AS_OF = "values_as_of"
 # Time-variant edge facts the Indicator node follows: after the edge's group decision the node takes the
 # edge's value, so the node and the edge hold one value, dated by the edge's ``values_as_of``.
 NODE_FOLLOWS_EDGE: Tuple[str, ...] = ("url_status",)
+# 2026-12-24 (S5): the node property that holds the date (``VALUES_AS_OF``) of the row those facts came from.
+NODE_VALUES_AS_OF = "url_status_as_of"
 # URLhaus gives ``tags`` as one comma string, the other sources as a list.
 _COMMA_STRING_LISTS: FrozenSet[Tuple[str, str]] = frozenset({("urlhaus", "tags")})
 

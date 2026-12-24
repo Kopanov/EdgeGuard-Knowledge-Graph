@@ -622,3 +622,22 @@ def test_a_full_sync_keeps_stored_empty_lists(client, raw_driver, vfb):
     ok, detail = _checks(vfb, raw_driver)["17y"]
     assert ok is False and detail["defects"]["f_indicators_with_empty_rule_lists"] == len(CASES_WRITTEN), detail
     assert "full sync keeps them" in detail["hint"] and "fresh baseline" in detail["hint"]
+
+
+@pytest.mark.parametrize("closed_first", [True, False])
+def test_the_node_takes_the_status_of_the_newest_open_record_only(client, raw_driver, closed_first):
+    """The edge holds the newest record's value, a restricted one's too; the node never takes it from there, in either
+    order and when the open record is read again."""
+    url = f"http://198.51.100.21/{closed_first}"
+    rows = [
+        ("white", {"url_status": "online", "values_as_of": T1}),
+        ("amber", {"url_status": "offline", "values_as_of": T2}),
+    ]
+    for level, facts in [*(rows[::-1] if closed_first else rows), rows[0]]:
+        _write(client, "urlhaus", url, facts, indicator_type="url", tlp=level)
+    got = _edge(raw_driver, "urlhaus", url)
+    assert (got["r"]["url_status"], _iso(got["r"]["values_as_of"])) == ("offline", T2)
+    assert (got["n"]["url_status"], _iso(got["n"]["url_status_as_of"])) == ("online", T1)
+    _write(client, "urlhaus", url, {"url_status": "unknown", "values_as_of": T3}, indicator_type="url", tlp="white")
+    got = _edge(raw_driver, "urlhaus", url)
+    assert (got["n"]["url_status"], _iso(got["n"]["url_status_as_of"])) == ("unknown", T3)

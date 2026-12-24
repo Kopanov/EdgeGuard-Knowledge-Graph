@@ -174,8 +174,8 @@ def _raw_data(raw_driver, label, key, value, source):
 
 def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_driver):
     # Build spec 0.1, O-2, O-9: a partner's attribute without a tlp: tag in an event tagged tlp:amber is an F
-    # assertion at amber. Its SOURCED_FROM edge holds amber (the level the build reads for the feed), the node keeps its
-    # own rule (white, the attribute has no tag), and the item key stays out of raw_data.
+    # assertion at amber. Its SOURCED_FROM edge holds amber (the level the build reads for the feed), the node takes the
+    # level of its records (2026-12-24: amber), and the item key stays out of raw_data.
     from unittest.mock import MagicMock
 
     import link_tlp
@@ -195,7 +195,7 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
     assert (item["tag"], item["tlp"], item[link_tlp.F_TLP_KEY]) == ("misp", "white", "amber")
     assert client.merge_indicators_batch([item], source_id="misp") == (1, 0)
     _label_all(raw_driver)
-    assert _edge(raw_driver, "Indicator", "value", "amber-event.it.example", "misp") == ("amber", "white")
+    assert _edge(raw_driver, "Indicator", "value", "amber-event.it.example", "misp") == ("amber", "amber")
     raw = _raw_data(raw_driver, "Indicator", "value", "amber-event.it.example", "misp")
     assert link_tlp.F_TLP_KEY not in raw and "records" not in raw
     # 2026-12-19 (S1b): the parsed item carries its record; the edge's one entry holds the attribute's F level.
@@ -205,7 +205,8 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
             v="amber-event.it.example",
         ).single()["e"]
     assert [json.loads(e)["l"] for e in entries] == ["amber"]
-    # The single write and the batched CVE write store the item's F level too, and keep it out of raw_data.
+    # The single write and the batched CVE write store the item's F level too, and keep it out of raw_data (items
+    # without records: the node keeps the item's own level).
     malware = {"name": "itmalware", "tag": "misp", "source": ["misp"], "confidence_score": 0.5, "tlp": "white"}
     assert client.merge_malware(dict(malware, **{link_tlp.F_TLP_KEY: "red"}), source_id="misp")
     record = {"cve_id": "CVE-2024-0002", "tag": "misp", "source": ["misp"], "confidence_score": 0.5, "tlp": "white"}

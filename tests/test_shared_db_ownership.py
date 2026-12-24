@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 if "neo4j_client" in sys.modules and not hasattr(sys.modules["neo4j_client"], "__file__"):
     del sys.modules["neo4j_client"]
 import constraint_shapes  # noqa: E402
+import link_tlp  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 import node_identity  # noqa: E402
 
@@ -94,7 +95,7 @@ class TestMarkerOnCreatePathOnly:
         # neo4j_client (threat-intel, CVSS, Source, topology, identity, alert path, Alert) and 1 Campaign in
         # enrichment_jobs. The Sector MERGE of the sector links is the link compiler's (2026-12-23), pinned by
         # test_silent_data_corruption_fixes.
-        assert sites == 26, f"found {sites} node MERGE sites"
+        assert sites == 25, f"found {sites} node MERGE sites"
 
     def test_edges_keep_the_unconditional_marker(self):
         """Edges are EdgeGuard's whenever EdgeGuard MERGEs them — including INVOLVES (2026-10)."""
@@ -261,7 +262,21 @@ class TestSharedSchema:
 
 
 class TestReadersExposeCreatedOrEnriched:
-    def test_every_read_filter_is_widened(self):
+    def test_the_shared_gate_is_widened_and_every_reader_uses_it(self):
+        """2026-12-24 (S5): one node gate for the surfaces, ``link_tlp.node_served``. That no read lacks it is tested on
+        a graph: ``test_node_gate_neo4j``."""
+        owned = "(n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+        assert link_tlp.node_served("n") == f"({owned} AND {link_tlp.node_open('n')})"
+        for name in (*_READERS, "alert_processor.py"):
+            text = (_SRC / name).read_text()
+            if name == "text_search.py":  # its own words: the level's default comes as a parameter
+                assert "node.edgeguard_managed = true OR node.edgeguard_enriched = true" in text
+                assert "toLower(trim(toString(coalesce(node.tlp, $default_tlp)))) IN $open" in text
+            else:
+                assert "link_tlp.node_served(" in text, name
+
+    def test_every_read_filter_written_out_is_widened(self):
+        """The report nodes' filters, which hold no level gate of ``node_served``."""
         for name in _READERS:
             for lineno, line in enumerate((_SRC / name).read_text().splitlines(), 1):
                 if "``" in line or line.lstrip().startswith("#"):

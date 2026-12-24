@@ -38,6 +38,7 @@ from fake_bolt import FakeBolt, count, fail  # noqa: E402
 
 import link_records  # noqa: E402
 import neo4j_client as nc  # noqa: E402
+import node_view  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from collectors.nvd_collector import NVDCollector  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -190,13 +191,17 @@ def _merge_cve_parameters(data: Dict[str, Any], source_id: str) -> Dict[str, Any
     return found
 
 
-def _single_node_statements(real_items: List[Dict[str, Any]], source_id: str) -> Tuple[str, str]:
+def _single_node_statements(real_items: List[Dict[str, Any]], source_id: str, records: bool = True) -> Tuple[str, str]:
     """The node statement and the read before it that ``merge_cve`` sends for a real record given every property
-    ``merge_cve`` writes (TLP, a MISP attribute id, a description and each of ``_CVE_NODE_PROPS``)."""
+    ``merge_cve`` writes (TLP, a MISP attribute id, a description and each of ``_CVE_NODE_PROPS``); *records*: with the
+    item's record entries, as the sync sends it, or without, as another writer does (2026-12-24)."""
     data = dict(real_items[0], tlp="amber", misp_attribute_id="9", description="text", known_ransomware_use="Known")
     for prop in nc._CVE_NODE_PROPS:
         if not data.get(prop):
             data[prop] = ["x"] if prop in nc._NVD_OWNED_CVE_LISTS + ("status",) else "2026-10-01"
+    if not records:
+        data.pop("records")
+        data["tlp"] = "green"  # judged by its own level, without records
     client = nc.Neo4jClient.__new__(nc.Neo4jClient)
     client.driver = _Recorder()
     client.merge_cve(data, source_id=source_id)
@@ -236,6 +241,8 @@ class TestRowsAreMergeCveParameters:
 
             node = dict(single["node"])
             expected_node = {
+                "open": node_view.values_open(item),
+                "create_tlp": node.pop("create_tlp", None),
                 "cve_id": node.pop("cve_id"),
                 "node_uuid": node.pop("node_uuid"),
                 "confidence": node.pop("confidence"),
@@ -273,7 +280,7 @@ class TestRowsAreMergeCveParameters:
         CVSS version and NVD's data with SSVC."""
         rows = [nc._prepare_cve_write(copy.deepcopy(i), i.get("tag", "misp")) for i in real_items]
         assert any(r["node"]["fill_props"] for r in rows) and any(r["node"]["set_props"] for r in rows)
-        assert any(r["node"]["tlp"] for r in rows)
+        assert any(r["node"]["create_tlp"] for r in rows)
         assert {r["node"]["description_source"] for r in rows} >= {"nvd", "cisa_kev", "cisa_ics"}
         assert {label for r in rows for label in r["cvss"]} == {"CVSSv40", "CVSSv31", "CVSSv30", "CVSSv2"}
         assert any(r["nvd"] and r["nvd"]["ssvc_exploitation"] for r in rows)
@@ -336,11 +343,14 @@ class TestRowsAreMergeCveParameters:
         property ``merge_cve`` writes, both statements assign the same node properties, and the read before the
         write returns the same ones."""
         single, read = _single_node_statements(real_items, source_id)
+        bare, _read = _single_node_statements(real_items, source_id, records=False)
 
         def assigned(statement: str) -> set:
             return set(re.findall(r"\bn\.(\w+)\s*=", statement))
 
-        assert assigned(nc._CVE_BATCH_NODE_QUERY) == assigned(single)
+        # One batch statement serves both sorts of rows; a record's tags are the node compile's (``node_view``).
+        assert assigned(nc._CVE_BATCH_NODE_QUERY) == assigned(single) | assigned(bare)
+        assert assigned(bare) - assigned(single) == {"tag"}
         assert {"tlp", "misp_attribute_ids", "description", *nc._CVE_NODE_PROPS} <= assigned(single)
         assert set(re.findall(r"\bn\.(\w+)", nc._CVE_BATCH_AUDIT_QUERY)) == set(re.findall(r"\bn\.(\w+)", read))
 
@@ -350,8 +360,9 @@ class TestRowsAreMergeCveParameters:
         the node is created only, ``last_updated`` on every write. Both statements give each property the same
         clauses (``ON CREATE SET``, ``ON MATCH SET`` or ``SET``, which runs on every write)."""
         single, _read = _single_node_statements(real_items, source_id)
+        bare, _read = _single_node_statements(real_items, source_id, records=False)
         batch = _assignment_clauses(nc._CVE_BATCH_NODE_QUERY)
-        assert batch == _assignment_clauses(single)
+        assert batch == _assignment_clauses(bare) == {**_assignment_clauses(single), "tag": {"SET"}}
         # The write-time stamps of the node, named: what the parity test on a real Neo4j compares by presence only.
         assert batch["first_imported_at"] == {"ON CREATE SET"}
         assert batch["last_updated"] == {"SET"}

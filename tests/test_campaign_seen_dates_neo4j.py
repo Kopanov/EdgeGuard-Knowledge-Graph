@@ -208,8 +208,9 @@ SHA_XWORM = "1d728fc31a5d3d595821906ad71ed416cda0e1a87e6aaef42616feea12786c2b"
 
 
 def _merge(client, raw_driver, source_id: str, attrs: list) -> None:
-    """Parse ``attrs`` as the sync parses them and merge them; the nodes the merge creates get the
-    suite's label, so the cleanup removes them."""
+    """Parse ``attrs`` as the sync parses them, merge them and compile the nodes as its settle does; the nodes
+    the merge creates get the suite's label, so the cleanup removes them."""
+    import node_view
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     event = {"id": 77, "info": f"EdgeGuard-{source_id}-it", "date": _now().date().isoformat(), "Tag": []}
@@ -220,6 +221,7 @@ def _merge(client, raw_driver, source_id: str, attrs: list) -> None:
     finally:
         with raw_driver.session() as session:
             session.run(f"MATCH (n:Indicator) WHERE NOT n:{LABEL} SET n:{LABEL}")
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
 
 
 def _indicates(raw_driver, *values: str) -> None:

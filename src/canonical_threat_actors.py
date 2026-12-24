@@ -166,7 +166,7 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 # 2026-12-19 (S2b, build spec S2-3.1, 0.5.5): the same marks read from the records, for the link compiler's K5
 # (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
 # only removes an attribution). No node list is read. Check 13b reads it too (2026-12-19, S2c review): the node list
-# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses``, ``indicators`` and ``doubtful``.
+# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads holds the marks of open records only. One row always: ``pulses``, ``indicators`` and ``doubtful``.
 # 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a corrupt ``record_tlps`` or ``link_facts`` entry may
 # hide a mark. 2026-12-21: the pulses of its ``source_refs`` are ``doubtful``, a list of their own and no mark: the link
 # compiler gives a doubtful pulse no attribution of its own, and one that another pulse states reads its ref red

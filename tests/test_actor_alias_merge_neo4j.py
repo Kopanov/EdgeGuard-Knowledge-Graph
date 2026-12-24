@@ -166,6 +166,8 @@ def graph(raw_driver, monkeypatch, tmp_path):
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n")
         session.run(FIXTURE)
+        # EdgeGuard created these nodes: it marks every node it creates.
+        session.run(f"MATCH (n:{LABEL}) WHERE n:ThreatActor OR n:Malware SET n.edgeguard_managed = true").consume()
     path = tmp_path / "canonical_threat_actors.json"
     path.write_text(json.dumps(REFERENCE), encoding="utf-8")
     monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(path))

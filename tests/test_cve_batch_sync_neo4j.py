@@ -46,6 +46,7 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 
 import link_compiler  # noqa: E402
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from collectors.cisa_ics_collector import merge_items_per_cve  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from collectors.nvd_collector import NVDCollector  # noqa: E402
@@ -277,8 +278,9 @@ def _sync_twice(client, driver, events) -> Tuple[List[Tuple[int, int, int]], Dic
         for event, attributes in copy.deepcopy(events):
             results.append(syncer._process_event_attributes(event["id"], dict(event, Attribute=attributes), attributes))
             _label_new_nodes(driver)
-    # 2026-12-23: the sector links are the link compiler's, from the records the sync wrote: compiled, so the comparison
-    # covers what the two write paths left for it.
+    # 2026-12-24: the settle writes the nodes' public fields (``source``, ``zone``, ``tlp``) and the sector links from
+    # the records the sync wrote: run, so the comparison covers what the two write paths left for it.
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
     result = link_compiler.compile_kind(
         client, ("AFFECTS", "CVE", "Sector"), {"link_levels": client.read_link_levels()}, pass_name="build"
     )
@@ -326,7 +328,7 @@ def test_the_sync_leaves_the_graph_the_per_cve_write_leaves(client, raw_driver, 
     cves = {
         json.loads(json.loads(n)[0])[1]: json.loads(n)[1]
         for n in batched_graph["nodes"]
-        if json.loads(json.loads(n)[0])[0] == ["CVE"]
+        if "CVE" in json.loads(json.loads(n)[0])[0]  # with its sector labels
     }
     assert len(cves) >= len(NVD_FIXTURE)
     for prop in ("cwe", "affected_products", "ssvc_exploitation", "cisa_exploit_add", "misp_attribute_ids"):

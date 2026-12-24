@@ -537,6 +537,7 @@ def test_the_delete_statement_and_its_audit_line(monkeypatch, caplog):
     query = nc.report_delete_query(TR)
     assert query == (
         "UNWIND $refs AS ref MATCH (n:ThreatReport {record_ref: ref}) WHERE n.edgeguard_managed = true "
+        "CALL (n) { MATCH (n)-[:REPORTS_INDICATOR]->(_end:Indicator) SET _end.report_link_removed_at = datetime() } "
         "DETACH DELETE n RETURN collect(ref) AS deleted"
     )
     assert [len(p["refs"]) for _q, p, _t in client.driver.calls] == [100, 30], "duplicates once, 100 per statement"

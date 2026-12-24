@@ -27,6 +27,7 @@ import attack_revoked  # noqa: E402
 import link_compiler as lc  # noqa: E402
 import link_kinds as lk  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
@@ -148,6 +149,13 @@ _BLOCKS = {
     "technique": ("T9001 - Fuzz", 'MITRE_TACTIC_PHASES:{"p":["impact"]}', ("tactic_phases",)),
     "tool": ("S9001 - Fuzz", _TECHNIQUES, ("uses_techniques",)),
 }
+
+
+def test_the_node_compile_drops_the_lists_the_parser_takes_from_attack_alone():
+    labels = {"threat-actor": "ThreatActor", "malware-type": "Malware", "technique": "Technique", "tool": "Tool"}
+    assert {label: _BLOCKS[what][2] for what, label in labels.items()} == node_view.ATTACK_LISTS
+    for label, lists in node_view.ATTACK_LISTS.items():
+        assert set(lists) <= set(node_view.GATED_PROPERTIES[label]), label
 
 
 def _parsed(what: str, source: str) -> Dict[str, Any]:

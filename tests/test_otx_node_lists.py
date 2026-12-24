@@ -238,7 +238,7 @@ class TestTheStep:
         count_params = [p for q, p in client.params if q == br._node_list_count_query("Malware")]
         assert count_params == [{"link_levels": {"alienvault_otx:a1": "amber"}}]
         summary = _summary(caplog)
-        assert " node_lists=ok revoked_ids=" in summary and " failures=0/22 " in summary
+        assert " node_lists=ok node_view=skipped revoked_ids=" in summary and " failures=0/22 " in summary
         assert "malware_node_lists" not in summary and "threatactor_node_lists" not in summary
         assert "[OTX-NODE-LISTS] Malware: 4 node(s) judged; 2 take new lists from the report links" in caplog.text
 
@@ -602,6 +602,7 @@ class TestTheReaders:
             "``build_relationships`` step 1c sets from the report links)"
         ) in doc
         comment = " ".join(text[: text.index("_EXPORT_CYPHER = ")].split("\n\n")[-1].replace("#", " ").split())
+        assert "an open record states only (2026-12-24): the reference made from the export is public" in comment
         assert (
             "``pulses`` counts the node's ``pulse_ids``: the open OTX pulses whose report names the actor "
             "(2026-11-30, build spec L4-4: ``build_relationships`` step 1c; a restricted pulse is not counted)"
@@ -609,6 +610,8 @@ class TestTheReaders:
         export = " ".join(script_constant(self.SCRIPT, "_EXPORT_CYPHER").split())
         assert "COUNT { UNWIND coalesce(a.pulse_ids, []) AS p RETURN DISTINCT p } AS pulses" in export
         assert "source_refs" not in export, "the edge refs name restricted pulses too"
+        # 2026-12-24 (S5): a white or clear link has no ``tlp``
+        assert export.count("AND (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green']) | m.name]") == 2
 
 
 # --------------------------------------------------------------------------- the docs (build spec "L4 docs")

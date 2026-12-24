@@ -41,6 +41,7 @@ import report_links  # noqa: E402
 import report_records  # noqa: E402
 from alert_processor import AlertProcessor  # noqa: E402
 from campaign_evidence import open_tlp  # noqa: E402
+from link_tlp import node_open, node_served  # noqa: E402
 
 # A relationship pattern: ``-[var:TYPE|TYPE]-`` (either direction), or ``-[var]-`` (any type).
 _PATTERN = re.compile(r"-\[(\w*)(?::([A-Za-z0-9_|]+))?\]-")
@@ -165,7 +166,11 @@ def test_the_explorer_views_without_links_follow_none(monkeypatch, view):
 def test_the_indicator_search_gates_its_links_but_a_reports_own_and_its_campaigns():
     statement = query_api._SEARCH_RELATED_CYPHER
     assert _assert_every_link_is_gated(statement) == ["r"]
-    assert f"AND (type(r) IN $report_links OR {open_tlp('r')})" in statement
+    # 2026-12-24 (S5): and the nodes themselves, the indicator and each neighbour but a report's own.
+    assert f"AND (type(r) IN $report_links OR ({open_tlp('r')} AND {node_open('related')}))" in " ".join(
+        statement.split()
+    )
+    assert f"AND {node_served('n')} " in " ".join(statement.split())
     assert f"AND (NOT related:Campaign OR {open_tlp('related')})" in statement
 
 
@@ -309,7 +314,8 @@ def test_the_natural_language_query_returns_a_campaign_only_when_its_own_tlp_is_
     "text", ["critical cves", "apt actors", "malicious ip", "domain list", "hash list", "indicators"]
 )
 def test_the_other_natural_language_branches_read_no_campaign(text):
-    assert "Campaign" not in query_api._parse_natural_language(text, "energy")
+    # The node gate names the label too: a campaign without a level is open.
+    assert "Campaign" not in query_api._parse_natural_language(text, "energy").replace(node_open("n"), "")
 
 
 @pytest.mark.parametrize(

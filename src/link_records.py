@@ -28,7 +28,7 @@ import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from report_records import tlp_level
+from report_records import PUBLIC_TLP, REPORT_LABELS, tlp_level
 
 __all__ = [
     "FACT_OPTIONAL_KEYS",
@@ -48,6 +48,7 @@ __all__ = [
     "RECORD_OPTIONAL_KEYS",
     "RECORD_REQUIRED_KEYS",
     "RECORD_TLPS",
+    "REPORT_LINK_REMOVED_AT",
     "SOURCED_REMOVED_AT",
     "decode",
     "encode",
@@ -56,9 +57,12 @@ __all__ = [
     "fact_identity",
     "fact_inputs",
     "fact_prefix",
+    "cypher_edge_open",
     "cypher_entries_of_form",
     "cypher_entry_closed",
     "cypher_entry_of_form",
+    "cypher_fed_by",
+    "cypher_feeds",
     "cypher_skipped_entries",
     "has_entry_form",
     "is_closed_entry",
@@ -81,6 +85,9 @@ LIST_NAMES: Tuple[str, ...] = (RECORD_TLPS, LINK_FACTS)
 # fact: a record moved to another feed, a curated claim withdrawn). A deleted edge leaves no ``updated_at`` to read, so
 # the settle's touched read (``link_compiler.read_touched``) reads this.
 SOURCED_REMOVED_AT = "sourced_removed_at"
+# 2026-12-24 (S5): the same for an ``Indicator`` one of whose ``REPORTS_INDICATOR`` links was deleted (its report no longer
+# lists it, or is gone): the node compile then derives its ``attack_ids`` again.
+REPORT_LINK_REMOVED_AT = "report_link_removed_at"
 
 # Build spec 0.2.2: the keys of a ``record_tlps`` entry.
 RECORD_REQUIRED_KEYS: Tuple[str, ...] = ("a", "e", "l", "r")
@@ -309,6 +316,57 @@ def cypher_skipped_of(prop: str, kept: str) -> str:
     list, without a second match."""
     size = f'CASE WHEN {prop} IS NULL THEN 0 WHEN valueType({prop}) STARTS WITH "LIST" THEN size({prop}) ELSE 1 END'
     return f"({size} - size(coalesce({kept}, [])))"
+
+
+def cypher_fed_by(node: str, feed: str) -> str:
+    """Cypher boolean (2026-12-24): whether the feed *feed* (a Cypher expression) has a record of the node *node*, at any
+    level: its item edge (one with record entries), or the node's own ``source`` for a node without entries. An internal
+    step that asks which feed gives a node asks this, never ``source`` alone, which names only the feeds of its open
+    records: a restricted MITRE record is still MITRE's. ``[] + source`` reads a single value as a list."""
+    return (
+        f"({feed} IN coalesce([] + {node}.source, []) OR EXISTS {{ MATCH ({node})-[_fe:SOURCED_FROM]->(_fs:Source) "
+        f"WHERE _fs.source_id = {feed} AND _fe.record_tlps IS NOT NULL }})"
+    )
+
+
+# 2026-12-24 (S5): of the names the merge jobs folded into a node, those of nodes no surface served (only restricted
+# records reported them). ``merged_from``, which the surfaces show, holds the others; no surface shows this list.
+MERGED_FROM_RESTRICTED = "merged_from_restricted"
+
+
+def cypher_folded_names(node: str) -> str:
+    """Cypher list: every name the merge jobs folded into *node* (``merged_from`` and ``merged_from_restricted``), for
+    the internal steps that find the node a folded name went to. A list APOC left as one string counts as one name."""
+    return f"(coalesce([] + {node}.merged_from, []) + coalesce([] + {node}.{MERGED_FROM_RESTRICTED}, []))"
+
+
+def cypher_feeds(node: str) -> str:
+    """Cypher list (2026-12-24): every feed that has a record of the node *node*, at any level (``cypher_fed_by``)."""
+    return (
+        f"apoc.coll.toSet(coalesce([] + {node}.source, []) + [({node})-[_fe:SOURCED_FROM]->(_fs:Source) "
+        "WHERE _fe.record_tlps IS NOT NULL | _fs.source_id])"
+    )
+
+
+def cypher_edge_open(rel: str) -> str:
+    """Cypher boolean: whether every record of the item edge *rel* is open at its own level and none is closed
+    (2026-12-24, S5), nor cites a report that is not open (or has no node while its feed has report nodes): a reader
+    without a date or value per record takes an edge's own only then. Read from the text of
+    the entries, whose form is fixed (``encode``: no space, and a quote inside a value is escaped). An edge without
+    entries is judged by its ``tlp``; one without either is not open."""
+    levels = sorted(PUBLIC_TLP)
+    named = " OR ".join(f'_eo_t CONTAINS \'"l":"{level}"\'' for level in levels)
+    listed = "[" + ", ".join(f"'{level}'" for level in levels) + "]"
+    cited = "".join(
+        f" AND (none(_eo_f IN coalesce({rel}.source_refs, []) WHERE _eo_f STARTS WITH '{feed}:' AND NOT EXISTS {{ "
+        f"MATCH (_eo_p:{label}) WHERE _eo_p.record_ref = _eo_f AND toLower(toString(_eo_p.tlp)) IN {listed} }}) "
+        f"OR NOT EXISTS {{ MATCH (:{label}) }})"
+        for feed, label in sorted(REPORT_LABELS.items())
+    )
+    return (
+        f"CASE WHEN {rel}.{RECORD_TLPS} IS NULL THEN coalesce(toLower(toString({rel}.tlp)) IN {listed}, false) "
+        f"ELSE all(_eo_t IN {rel}.{RECORD_TLPS} WHERE ({named}) AND NOT _eo_t CONTAINS '\"x\":') END{cited}"
+    )
 
 
 def encode(obj: Mapping[str, Any]) -> str:

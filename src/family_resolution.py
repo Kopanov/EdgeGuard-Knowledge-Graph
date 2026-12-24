@@ -40,7 +40,7 @@ ATT&CK ``Tool`` (``asyncrat``, ``quasar rat`` beside the tools AsyncRAT and Quas
 as malware families, and their indicators link to the ``Malware`` node only (acceptance check
 ``attack_tool_named_malware``, informational).
 
-Standard library and ``node_identity`` only: ``scripts/verify_fresh_baseline.py`` imports this module outside
+Standard library, ``link_records`` and ``node_identity`` only: ``scripts/verify_fresh_baseline.py`` imports this module outside
 the pipeline's environment.
 """
 
@@ -50,6 +50,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Set
 
+from link_records import cypher_feeds
 from node_identity import is_placeholder_name
 
 # The source id of the MITRE ATT&CK collector (``source`` of the nodes it delivered).
@@ -65,7 +66,7 @@ CYPHER_FEED_FAMILIES_READ = (
 # ``source`` and ``mitre_id``: the ATT&CK node rule 2 prefers to OTX-only twins).
 CYPHER_MALWARE_NAMES_READ = (
     "MATCH (m:Malware) WHERE m.name IS NOT NULL "
-    "RETURN m.name AS name, m.aliases AS aliases, m.source AS source, m.mitre_id AS mitre_id"
+    f"RETURN m.name AS name, m.aliases AS aliases, {cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
 )
 
 # Separators a family name is written with or without: "Salat Stealer", "Salat-Stealer", "salat_stealer",
