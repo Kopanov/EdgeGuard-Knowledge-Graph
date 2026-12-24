@@ -176,7 +176,7 @@ graph TB
     %%
     %% ThreatActor / Malware -[:EXPLOITS]-> CVE comes only from curated
     %% packages; ThreatActor / Malware -[:TARGETS]-> Sector from
-    %% build_relationships Q7c / Q7d.
+    %% the link compiler.
     %%
     %% Report layer: one ThreatReport per OTX pulse and one
     %% VulnerabilityAdvisory per CISA ICS advisory, with the links the sync

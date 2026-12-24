@@ -359,8 +359,6 @@ class TestMispRoundTrip:
             assert item["several_actor_pulses_by_name"] == ["p-alias"], attr["type"]
             assert not item.get("several_actor_pulses"), attr["type"]
             items.append(item)
-        # 2026-12-19 (S2c): the sync writes no report row (the link compiler attributes from the graph).
-        assert syncer._build_cross_item_relationships(_dedupe_parsed_items(items)) == []
 
         client = Neo4jClient.__new__(Neo4jClient)
         client.driver = MagicMock()
@@ -542,23 +540,7 @@ class TestHeldIndicatorsAreNotEdited:
 # (``link_kinds``) applies the rule from the report links, the pair table of the OTX records and the several-actor set
 # (``read_k5_params``: the reports' actors and the collector's marks, judged with the canonical reference). Its tests:
 # ``tests/test_link_kinds.py`` and ``tests/test_link_kinds_neo4j.py``.
-def _items(pulse, actors, families, indicators=("203.0.113.5",)):
-    items = [{"type": "indicator", "indicator_type": "ipv4", "value": v, "pulse_id": pulse} for v in indicators]
-    items += [{"type": "malware", "name": f, "pulse_id": pulse} for f in families]
-    items += [{"type": "actor", "name": a, "pulse_id": pulse} for a in actors]
-    return items
-
-
 class TestTheSync:
-    def test_a_pulse_attributes_nothing_in_the_sync(self):
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        for items in (
-            _items(LANDSCAPE_PULSE, LANDSCAPE_ACTORS, LANDSCAPE_FAMILIES),
-            _items("p-one", ["TA542"], ["Emotet"]),
-        ):
-            assert syncer._build_cross_item_relationships(items) == []
-        assert "reports_with_several_actors" not in syncer.stats
-
     def test_a_malware_attributes_tag_is_a_fact_only(self):
         """The tag row of a malware's actor (K5) is a fact on the malware's edge to its feed, never a link row."""
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())

@@ -44,6 +44,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
+import link_compiler  # noqa: E402
 import neo4j_client  # noqa: E402
 from collectors.cisa_ics_collector import merge_items_per_cve  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
@@ -276,6 +277,13 @@ def _sync_twice(client, driver, events) -> Tuple[List[Tuple[int, int, int]], Dic
         for event, attributes in copy.deepcopy(events):
             results.append(syncer._process_event_attributes(event["id"], dict(event, Attribute=attributes), attributes))
             _label_new_nodes(driver)
+    # 2026-12-23: the sector links are the link compiler's, from the records the sync wrote: compiled, so the comparison
+    # covers what the two write paths left for it.
+    result = link_compiler.compile_kind(
+        client, ("AFFECTS", "CVE", "Sector"), {"link_levels": client.read_link_levels()}, pass_name="build"
+    )
+    assert result.ok, result
+    _label_new_nodes(driver)
     return results, {k: v for k, v in syncer.stats.items() if isinstance(v, (int, float))}
 
 

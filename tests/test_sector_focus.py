@@ -1,9 +1,7 @@
 """Pins for the 2026-10 sector-focus build (energy / finance demo questions).
 
-* L3 — ``build_relationships`` Q7c / Q7d write ``(ThreatActor|Malware)-[:TARGETS]->(Sector)`` from the
-  nodes' ``zone[]`` (since 2026-10-16 with the label the sector evidence gives, ``zone_classification`` for
-  an inference), skipping ``global``; the step
-  count is 15 and every new inner query stamps the ownership marker.
+* L3 — ``(ThreatActor|Malware)-[:TARGETS]->(Sector)`` (since 2026-10-16 with the label the sector evidence gives,
+  ``zone_classification`` for an inference; since 2026-12-23 written by the link compiler).
 * L1 — the CPE-driven zone detector tags ICS / energy vendors and product families (and payment /
   ATM vendors for finance) that the vocabulary previously missed; generic vendors stay ``global``.
 * The acceptance script reports sector coverage (informational).
@@ -21,81 +19,42 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from build_rel_queries import assigned_query  # noqa: E402
-
+import link_compiler  # noqa: E402
+import link_tlp  # noqa: E402
+import sector_evidence  # noqa: E402
 from collectors.nvd_collector import configurations_to_zone_text  # noqa: E402
 from config import SECTOR_KEYWORDS, VALID_ZONES, detect_zones_from_item  # noqa: E402
 
 _BUILD_REL = _SRC / "build_relationships.py"
 
 
-def _inner(name: str) -> str:
-    """The ``<name> = (...)`` query of build_relationships as it runs."""
-    # 2026-10 (relationship provenance): the queries are assembled from shared fragments, so the
-    # helper evaluates the assignment (the text that runs) instead of joining its literals.
-    return assigned_query(name)
-
-
 # --------------------------------------------------------------------------- L3: actor / malware → Sector
 class TestActorAndMalwareTargetSector:
-    @pytest.mark.parametrize("name, var, label", [("_q7c_inner", "a", "ThreatActor"), ("_q7d_inner", "m", "Malware")])
-    def test_inner_query_shape(self, name, var, label):
-        body = _inner(name)
-        assert body.startswith(f"WITH ${var} AS {var} ")
-        # 2026-10-16 (sector evidence): per sector, only the feeds whose SOURCED_FROM zones give it
-        # (``relationship_provenance.zone_prov_with``), carried through to the SET.
-        assert f"[({var})-[_sf:SOURCED_FROM]->(_src:Source) WHERE _src.source_id IN _nf" in body
-        assert "[_x IN _sfs WHERE _x.z IS NULL OR zone_name IN _x.z] AS _st" in body
-        assert f"{var}.source" in body and "r.sources = apoc.coll.toSet(coalesce(r.sources, []) + _feeds)" in body
-        assert f"MERGE ({var})-[r:TARGETS]->(sec)" in body
-        assert '_z <> "global"' in body, "no (actor)-[:TARGETS]->(global) edges"
-        # The label is computed (``zone_classification`` unless a feed stated the sector) and its
-        # confidence comes from the table; the TARGETS statement label is OTX's (``sector_evidence``).
-        assert 'reduce(_b = "zone_classification"' in body and "SET r.match_type = _kept" in body
-        assert "r.edgeguard_managed = true" in body
-        assert "MERGE (sec:Sector {name: zone_name})" in body and "sec.edgeguard_managed = true" in body
-        assert f"r.src_uuid = coalesce(r.src_uuid, {var}.uuid)" in body
+    def test_the_link_compiler_writes_the_links_of_actors_and_malware(self):
+        """2026-12-23: the two steps are kinds of the link compiler (behaviour: test_link_kinds_sectors_neo4j.py)."""
+        for start in ("ThreatActor", "Malware"):
+            kind = ("TARGETS", start, "Sector")
+            assert kind in link_tlp.COMPILED_KINDS
+            statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+            assert "SOURCED_FROM" in statement and "MERGE (n)-[_lc_r:TARGETS {edgeguard_managed: true}]" in statement
 
-    def test_targets_steps_carry_only_the_otx_statement_label(self):
+    def test_targets_links_carry_only_the_otx_statement_label(self):
         """2026-10-18: an OTX report's industries are the one targeting statement (``otx_industries``);
         CISA's deployment statement stays on AFFECTS."""
-        import build_relationships as br
+        assert sector_evidence.STATEMENT_LABELS == {
+            "TARGETS": {"alienvault_otx": "otx_industries"},
+            "AFFECTS": {"cisa_ics": "advisory_sector"},
+        }
 
-        for name in ("_Q7A_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"):
-            assert getattr(br, name).params["sector_statements"] == {"alienvault_otx": "otx_industries"}, name
-        assert br._Q7B_STATEMENTS.params["sector_statements"] == {"cisa_ics": "advisory_sector"}
-
-    def test_outer_queries_select_nodes_with_a_zone(self):
-        import build_relationships as br
-
-        assert br._Q7C_STATEMENTS.outer == "MATCH (a:ThreatActor) WHERE size(coalesce(a.zone, [])) > 0 RETURN a"
-        assert br._Q7D_STATEMENTS.outer == "MATCH (m:Malware) WHERE size(coalesce(m.zone, [])) > 0 RETURN m"
-
-    def test_steps_are_wired_with_their_own_stats_keys(self):
+    def test_the_steps_keep_their_slots(self):
         text = _BUILD_REL.read_text()
-        assert '"actor_targets_sector"' in text and '"malware_targets_sector"' in text
-
-    def test_step_count_is_twenty_everywhere(self):
-        text = _BUILD_REL.read_text()
+        assert '"[LINK] 7a/20 to 7d/20 links to the Sector nodes: compiled in step 2d (link compiler)"' in text
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        totals = {t for _, t in banners}
-        assert totals == {"20"}, totals
-        # 1 and 1b share a line, 2b and 2c, 3a and 3b, 9 and 9b too; 2d has two; the regex does not match that of 5, 5b,
-        # 6 and 6b
-        assert len(banners) == 13, [s for s, _ in banners]
-        assert {"7a", "7b", "7c", "7d"} <= {s for s, _ in banners}
-        assert (
-            "failures=%d/20" in text
-            and "/13" not in text
-            and "/15" not in text
-            and "/16" not in text
-            and "/18" not in text
-        )
-
-    def test_new_steps_run_right_after_7b_and_before_8(self):
-        text = _BUILD_REL.read_text()
-        pos = [re.search(rf"\[LINK\] {s}/\d+ ", text).start() for s in ("7b", "7c", "7d", "8")]
-        assert pos == sorted(pos)
+        assert {t for _, t in banners} == {"20"}
+        # 1 and 1b share a line, 2b and 2c, 3a and 3b, 7a to 7d, 9 and 9b too; 2d has two; the regex does not match that
+        # of 5, 5b, 6 and 6b
+        assert [s for s, _ in banners] == ["2d", "2d", "1", "2", "2b", "3a", "7a", "8", "9", "10"]
+        assert "failures=%d/20" in text
 
 
 # --------------------------------------------------------------------------- L1: CPE vocabulary

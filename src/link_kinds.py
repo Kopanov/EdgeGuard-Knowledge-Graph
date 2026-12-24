@@ -74,6 +74,12 @@ alias.
 alone, the CVE the indicator's own attribute names in a tag (``cve_tag``, the attribute's confidence, at least 0.7). One
 fact states both links: it says ``Vulnerability``, and each kind matches its own end node by the CVE id.
 
+**K17** ``TARGETS`` Indicator -> Sector, **K18** ThreatActor -> Sector, **K19** Malware -> Sector, **K22** ``AFFECTS``
+CVE -> Sector, **K21** ``AFFECTS`` Vulnerability -> Sector (2026-12-23, slice S3): ``zones``, the sectors of the start
+node's records, one assertion per ref (of the refs that stated the sector, when the record says which), with the source's
+label when it stated the sector and ``zone_classification`` when it was guessed from the text (``_sector_body``); and, but
+for K18 and K19, ``facts``, a sector tag on the item's own attribute. K21 reads the records and facts of the finding's CVE.
+
 **K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
 ``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
 says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
@@ -138,6 +144,7 @@ from canonical_threat_actors import (
     several_actor_reports,
 )
 from family_resolution import CYPHER_MALWARE_NAMES_READ, resolve_feed_families
+from graph_shape_checks import SECTOR_ZONES
 from link_records import (
     ENTRY_PARAMS,
     LINK_FACTS,
@@ -152,6 +159,7 @@ from link_records import (
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import CURATED_PREDICATES, is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
+from sector_evidence import LABEL_CONFIDENCE, STATED_REF_SEPARATOR, STATEMENT_LABELS, ZONE_CLASSIFICATION
 from source_registry import curated_source_ids
 
 logger = logging.getLogger(__name__)
@@ -205,6 +213,11 @@ K5: link_tlp.Kind = ("ATTRIBUTED_TO", "Malware", "ThreatActor")
 K6: link_tlp.Kind = ("INDICATES", "Indicator", "Malware")
 K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
 K12: link_tlp.Kind = ("USES_TECHNIQUE", "Indicator", "Technique")
+K17: link_tlp.Kind = ("TARGETS", "Indicator", "Sector")
+K18: link_tlp.Kind = ("TARGETS", "ThreatActor", "Sector")
+K19: link_tlp.Kind = ("TARGETS", "Malware", "Sector")
+K21: link_tlp.Kind = ("AFFECTS", "Vulnerability", "Sector")
+K22: link_tlp.Kind = ("AFFECTS", "CVE", "Sector")
 K3: link_tlp.Kind = ("USES_MALWARE", "ThreatActor", "Malware")
 K4: link_tlp.Kind = ("USES_TOOL", "ThreatActor", "Tool")
 K8: link_tlp.Kind = ("EXPLOITS", "Indicator", "Vulnerability")
@@ -274,7 +287,7 @@ def _covered(isr: str, ref: str, feed: str) -> str:
     return f'NOT ({isr} AND split({ref}, ":")[0] = {feed} AND {feed} IN $link_bare_feeds)'
 
 
-def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
+def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None, zones: bool = False) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
     r, x, es, mf, pf, b}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
     (an ``x`` present and not ``false``, ``link_records.cypher_entry_closed``; 2026-12-20), its event as a list, its
@@ -288,25 +301,37 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
     edge with an entry of another form, in either list, gives one more record (2026-12-19, S2c): closed, at
     ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs, no event, no family and no pulse families. It raises every
     level the node's records raise (a pair without a pulse id, a report join's carriers); *contains* does not filter
-    it."""
+    it. *zones* (2026-12-23, the sector kinds): also ``z``, ``sz`` and ``sr``, the record's zones, those its source
+    stated and ``"<zone>|<ref>"`` per ref that stated one (an edge without entries: its ``zones``, ``stated_zones`` and
+    ``stated_refs``), and only the entries whose text names a sector are parsed."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     kept, lost = f"{p}k", f"{p}b"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
+    of_entry = of_edge = of_skipped = ""
+    if zones:
+        named = " OR ".join(f'{p}y CONTAINS "{z}"' for z in SECTOR_ZONES)
+        entries = f"[{p}y IN {kept} WHERE {named}]"
+        of_entry = f", z: coalesce({p}m.z, []), sz: coalesce({p}m.sz, []), sr: coalesce({p}m.sr, [])"
+        of_edge = "".join(
+            f", {key}: [{p}v IN {native_as_list(f'{p}e.sf.{prop}')} WHERE {p}v IS NOT NULL | toString({p}v)]"
+            for key, prop in (("z", "zones"), ("sz", "stated_zones"), ("sr", "stated_refs"))
+        )
+        of_skipped = ", z: [], sz: [], sr: []"
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, r: {p}m.r, "
-        f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}}}][0]"
+        f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}{of_entry}}}][0]"
     )
     level = f'coalesce({p}e.sf.tlp, "{UNKNOWN_TLP_GATES_AS}")'
     events = f"[{p}v IN {native_as_list(f'{p}e.sf.misp_event_ids')} WHERE {p}v IS NOT NULL | toString({p}v)]"
     refs = f"[{p}v IN {native_as_list(f'{p}e.sf.source_refs')} WHERE {p}v IS NOT NULL | toString({p}v)]"
-    bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: [], b: false"
+    bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: [], b: false{of_edge}"
     fallback = (
         f"CASE WHEN size({refs}) = 0 THEN [{{a: null, {bare}, r: []}}] "
         f"ELSE [{p}f IN {refs} | {{a: null, {bare}, r: [{p}f]}}] END"
     )
     skipped = (
         f'CASE WHEN {lost} THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, '
-        f"es: [], mf: null, pf: [], b: true}}] ELSE [] END"
+        f"es: [], mf: null, pf: [], b: true{of_skipped}}}] ELSE [] END"
     )
     records = (
         f"CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] "
@@ -695,7 +720,12 @@ def _g2d_body() -> str:
 
 
 def _facts_body(
-    p: str, end_label: str, end_match: str, exclude: Optional[str] = None, doubtful: Optional[str] = None
+    p: str,
+    end_label: str,
+    end_match: str,
+    exclude: Optional[str] = None,
+    doubtful: Optional[str] = None,
+    node: str = "n",
 ) -> str:
     """The tag facts of the start node (0.5.3): its ``link_facts`` entries on every ``SOURCED_FROM`` edge whose
     ``t`` is the kind's type (``$link_type``) and ``to`` is *end_label*, the end node matched by *end_match* (the
@@ -705,21 +735,23 @@ def _facts_body(
     2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing).
     *doubtful* (K5's ``$k5_doubtful_refs``; 2026-12-21): the assertion of a ref in it is doubtful.
     A key of a fact whose edge holds an entry the read skips, in either list, is asserted once more, red (``_asserted``,
-    ``_covered``)."""
+    ``_covered``). *end_label* ``Sector`` (2026-12-23): ``e`` is the sector's name, which the fact holds, and *end_match*
+    is not read. *node*: the node whose facts are read, when it is not the start node (K21: the finding's CVE)."""
     f, ref, isr, feed, lost, each = f"{p}f", f"{p}k", f"{p}isr", f"{p}fd", f"{p}b", f"{p}each"
     drop = f"WITH * WHERE {ref} IS NULL OR NOT {ref} IN {exclude} " if exclude else ""
+    end = f"WITH n, {feed}, {lost}, {f}, {f}.k AS e" if end_label == "Sector" else f"MATCH {end_match}"
     doubt = f", doubtful: {ref} IN {doubtful}" if doubtful else ""
     is_r = f'({ref} IS NOT NULL AND {f}.q <> "C" AND {is_report_ref(ref, p + "q")})'
     r_level = _raised(f, ref, _map_ord(ref, level_ord(f + ".l", p + "fo"), p + "mo"), p + "r")
     return (
-        f"MATCH (n)-[{p}sf:SOURCED_FROM]->({p}s:Source) WHERE {p}sf.link_facts IS NOT NULL "
+        f"MATCH ({node})-[{p}sf:SOURCED_FROM]->({p}s:Source) WHERE {p}sf.link_facts IS NOT NULL "
         f"WITH n, {p}sf, {p}s.source_id AS {feed}, {cypher_entries_of_form(p + 'sf.link_facts', p + 'u', LINK_FACTS)} "
         f"AS {p}kept "
         f"WITH n, {feed}, {p}kept, {_skips(p + 'sf', p + 'kept', LINK_FACTS, p + 'v')} AS {lost} "
         f"UNWIND {p}kept AS {p}t "
         f"WITH n, {feed}, {lost}, apoc.convert.fromJsonMap({p}t) AS {f} "
         f'WHERE {f}.t = $link_type AND {f}.to = "{end_label}" '
-        f"MATCH {end_match} "
+        f"{end} "
         f"UNWIND CASE WHEN size({f}.r) = 0 THEN [null] ELSE {f}.r END AS {ref} {drop}"
         f"WITH n, e, {feed}, {lost}, {f}, {ref}, {is_r} AS {isr} "
         f"UNWIND {_asserted(f, f'{lost} AND {_covered(isr, ref, feed)}')} AS {each} "
@@ -1432,6 +1464,16 @@ def _read_folded_families(client: Any) -> Dict[str, str]:
     return folded_family_names(dict(r) for r in rows)
 
 
+def _read_report_events(client: Any) -> Dict[str, List[str]]:
+    """The MISP events of each EdgeGuard report node, by its ref (``REPORT_EVENTS_QUERY``)."""
+    events: Dict[str, List[str]] = {}
+    for row in lc._run(client, REPORT_EVENTS_QUERY, {}):
+        ref = row.get("ref")
+        if isinstance(ref, str) and link_tlp.is_report_ref(ref):
+            events[ref] = sorted(set(events.get(ref, [])) | {str(v) for v in row.get("events") or []})
+    return events
+
+
 def read_k6_params(client: Any) -> Dict[str, Any]:
     """K6's per-run values, read once per pass: ``family_targets`` (each record family label, as stored, to the
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
@@ -1442,11 +1484,7 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
     folded = _read_folded_families(client)
-    events: Dict[str, List[str]] = {}
-    for row in lc._run(client, REPORT_EVENTS_QUERY, {}):
-        ref = row.get("ref")
-        if isinstance(ref, str) and link_tlp.is_report_ref(ref):
-            events[ref] = sorted(set(events.get(ref, [])) | {str(v) for v in row.get("events") or []})
+    events = _read_report_events(client)
     logger.info(
         "[LINK-COMPILE] INDICATES Indicator->Malware: %d record family label(s), %d name a Malware node "
         "(%d ambiguous, %d placeholder(s)); %d report node(s)",
@@ -2137,6 +2175,155 @@ K9_SPEC = lc.LinkKind(
 )
 
 
+# --------------------------------------------------------------------------- #
+# The sector kinds: K17 TARGETS Indicator -> Sector, K18 TARGETS ThreatActor -> Sector,
+# K19 TARGETS Malware -> Sector, K22 AFFECTS CVE -> Sector, K21 AFFECTS Vulnerability -> Sector
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3): each record of the start node gives the sectors of its own zones. A sector its source stated
+# has the source's label (``sector_evidence.STATEMENT_LABELS``) and rests on the refs that stated it; any other is a
+# guess from the text (``zone_classification``) and rests on every ref of the record. K21's records are those of the
+# finding's CVE: a finding is ResilMesh's and has none of its own.
+
+
+def _sector_body(g: str, rel_type: str, p: str, node: str = "n") -> str:
+    """The sectors of *node*'s records, each as ``e`` (the sector's name), one assertion per ref (R for a report ref),
+    or one F keyed by the feed for a record without one. A record of an edge that holds an entry the read skips asserts
+    each of its keys once more, red (``_asserted``, ``_covered``); the red record that stands for the skipped entry
+    names no sector.
+
+    Level: F the record's (at least amber when it is closed), R as 0.5.3 raises it, over all the record's refs. A
+    guessed sector of a record with several report refs (2026-12-22, owner decision): OTX folds several pulses into one
+    record, which does not say whose text gave the sector, so it reads at the strictest level among them: only another
+    open record opens such a link. When that level is restricted, the sector rests on the refs of that level alone, so
+    that another record can state it openly by one of the others (2026-12-24)."""
+    rec, ref, lo, isr, pos, each, given, o = (p + x for x in ("rec", "ref", "lo", "isr", "pos", "each", "given", "o"))
+    own = p + "own"
+    labels = STATEMENT_LABELS.get(rel_type, {})
+    stated = f"e IN {rec}.sz"
+    label = f'"{ZONE_CLASSIFICATION}"'
+    conf = str(LABEL_CONFIDENCE[ZONE_CLASSIFICATION])
+    for feed, name in sorted(labels.items()):
+        label = f'CASE WHEN {stated} AND {rec}.f = "{feed}" THEN "{name}" ELSE {label} END'
+        conf = f'CASE WHEN {stated} AND {rec}.f = "{feed}" THEN {LABEL_CONFIDENCE[name]} ELSE {conf} END'
+    f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
+    r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
+    folded = f"[{o} IN {rec}.r WHERE {is_report_ref(o, p + 'oq')} | {_map_ord(o, lo, p + 'om')}]"
+    level = f"CASE WHEN {isr} AND size({given}) = 0 THEN apoc.coll.max([{own}] + {folded}) ELSE {own} END"
+    events = (
+        f"CASE WHEN {isr} AND $sector_report_events[{ref}] IS NOT NULL "
+        f"THEN [{p}v IN $sector_report_events[{ref}] | toString({p}v)] ELSE {rec}.es END"
+    )
+    zones = "[" + ", ".join(f'"{z}"' for z in SECTOR_ZONES) + "]"
+    sep = STATED_REF_SEPARATOR
+    return (
+        f"UNWIND [{p}c IN {_records(node, p + 'n', zones=True)} WHERE {p}c.a IS NOT NULL OR NOT {p}c.b] AS {rec} "
+        f"UNWIND [{p}z IN {zones} WHERE {p}z IN {rec}.z] AS e "
+        f'WITH n, e, {rec}, [{p}s IN {rec}.sr WHERE {p}s STARTS WITH e + "{sep}" | substring({p}s, size(e) + 1)] '
+        f"AS {given} "
+        f"UNWIND CASE WHEN size({given}) > 0 THEN {given} WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
+        f"WITH n, e, {rec}, {given}, {ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
+        f"WITH n, e, {each} AS {rec}, {given}, {ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
+        f"WITH n, e, {rec}, {given}, {ref}, {isr}, {lo}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {own} "
+        f"WITH n, e, {rec}, {ref}, {isr}, {own}, {level} AS {pos} WHERE {own} = {pos} OR {pos} < {_AMBER} "
+        f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '
+        f"key: coalesce({ref}, {rec}.f), level: {_LEVELS}[{pos}], events: {events}, label: {label}, conf: {conf}, "
+        f"cited: [], stated: false, rec: {rec}.a}} AS a"
+    )
+
+
+SECTOR_EVENTS_PARAM = "sector_report_events"
+
+
+def read_sector_params(client: Any) -> Dict[str, Any]:
+    """The sector kinds' per-run value, read once per pass: ``sector_report_events``, the MISP events of each report node
+    by its ref (``REPORT_EVENTS_QUERY``)."""
+    return {SECTOR_EVENTS_PARAM: _read_report_events(client)}
+
+
+def _sector_batch_params(start: str, of_cve: bool) -> Any:
+    """The per-batch value (``LinkKind.batch_params``) of a sector kind: ``sector_report_events`` narrowed to the refs the
+    batch's start nodes cite (*of_cve*: their CVEs). Raises on a failed read."""
+    node = "MATCH (c:CVE {cve_id: n.cve_id}) MATCH (c)" if of_cve else "MATCH (n)"
+    query = (
+        f"UNWIND $lc_ids AS _id MATCH (n:{start}) WHERE elementId(n) = _id "
+        f"{node}-[sf:SOURCED_FROM]->(:Source) WHERE sf.source_refs IS NOT NULL "
+        "UNWIND " + native_as_list("sf.source_refs") + " AS ref "
+        "RETURN collect(DISTINCT toString(ref)) AS refs"
+    )
+
+    def narrowed(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
+        events = params.get(SECTOR_EVENTS_PARAM) or {}
+        if not ids or not events:
+            return {SECTOR_EVENTS_PARAM: {}}
+        rows = lc._run(client, query, {"lc_ids": list(ids)})
+        refs = {str(x) for row in rows for x in (row.get("refs") or []) if x}
+        return {SECTOR_EVENTS_PARAM: {ref: events[ref] for ref in sorted(refs) if ref in events}}
+
+    return narrowed
+
+
+def _findings_visit(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+    """K21's lookup: the findings of the CVEs the run touched or created. A finding has no record of its own, so the
+    settle never sees one that ResilMesh adds: its links come with the next build. *values* is not read."""
+    cves = sorted(touched.of("CVE", created=True))
+    query = (
+        "UNWIND $lc_ids AS _id MATCH (c:CVE) WHERE elementId(c) = _id "
+        "MATCH (n:Vulnerability {cve_id: c.cve_id}) RETURN DISTINCT elementId(n) AS id"
+    )
+    return _ids(client, query, {"lc_ids": cves}) if cves else []
+
+
+def _sector_spec(kind: link_tlp.Kind, p: str, tagged: bool = False) -> lc.LinkKind:
+    """The spec of a sector kind; *tagged*: a sector tag on the MISP attribute states the link too (a fact)."""
+    rel_type, start, _ = kind
+    of_cve = kind == K21
+    source = "CVE" if of_cve else start
+    node, bind = (f"{p}cve", f"MATCH ({p}cve:CVE {{cve_id: n.cve_id}}) ") if of_cve else ("n", "")
+    has_input = f'any({p}z IN {native_as_list(p + "l.zones")} WHERE {p}z <> "global")'
+    has_input += f" OR {p}l.link_facts IS NOT NULL" if tagged else ""
+    starts = f"MATCH (n:{start})-[{p}l:SOURCED_FROM]->(:Source) WHERE {has_input} RETURN DISTINCT n"
+    if of_cve:
+        starts = "MATCH (n:Vulnerability) WHERE n.cve_id IS NOT NULL RETURN n"
+    lookup = "the findings of the CVE, by its id" if of_cve else ""
+    generators = [
+        lc.Generator(
+            gid="zones",
+            body=bind + _sector_body("zones", rel_type, p, node),
+            starts=starts,
+            reads=(lc.Reads(source, "item-edge records with a sector (z, sz, sr)", created=of_cve, lookup=lookup),),
+            report_feeds=link_tlp.REPORT_FEEDS,
+        )
+    ]
+    if tagged:
+        generators.append(
+            lc.Generator(
+                gid="facts",
+                body=bind + _facts_body(p + "f_", "Sector", "", node=node),
+                starts=starts,
+                reads=(
+                    lc.Reads(source, f"link_facts with t = {rel_type} and to = Sector", created=of_cve, lookup=lookup),
+                ),
+                report_feeds=link_tlp.REPORT_FEEDS,
+            )
+        )
+    return lc.LinkKind(
+        *kind,
+        generators=tuple(generators),
+        params=(SECTOR_EVENTS_PARAM,),
+        read_params=read_sector_params,
+        visit_lookup=_findings_visit if of_cve else None,
+        batch_params=_sector_batch_params(start, of_cve),
+    )
+
+
+K17_SPEC = _sector_spec(K17, "_k17_", tagged=True)
+K18_SPEC = _sector_spec(K18, "_k18_")
+K19_SPEC = _sector_spec(K19, "_k19_")
+K22_SPEC = _sector_spec(K22, "_k22_", tagged=True)
+K21_SPEC = _sector_spec(K21, "_k21_", tagged=True)
+
+
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
 # the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
 # the sync would drop its rows and nothing would compile it, or the reverse.
@@ -2156,6 +2343,11 @@ _SPECS = (
     K11_SPEC,
     K8_SPEC,
     K9_SPEC,
+    K17_SPEC,
+    K18_SPEC,
+    K19_SPEC,
+    K22_SPEC,
+    K21_SPEC,
 )
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")

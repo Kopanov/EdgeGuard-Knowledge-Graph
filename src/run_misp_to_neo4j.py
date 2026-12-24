@@ -72,6 +72,7 @@ from cvss_selection import CVSS_VERSIONS, cvss_attack_vector, select_cvss
 from feed_facts import fold as feed_facts_fold
 from feed_facts import parse as feed_facts_parse
 from graph_member_keys import MISP_TO_GRAPH_TYPE, indicator_graph_type, read_max_attr_value_bytes
+from graph_shape_checks import SECTOR_ZONES
 from indicator_aging import BASIS_MISP_RECORDED, BASIS_SOURCE_DATE
 from misp_health import MISPHealthCheck
 from neo4j_client import (
@@ -95,7 +96,6 @@ from sector_evidence import report_zone_entry as sector_report_zone_entry
 from sector_evidence import report_zone_pairs as sector_report_zone_pairs
 from sector_evidence import stated_refs as sector_stated_refs
 from sector_evidence import stated_zones as sector_stated_zones
-from sector_evidence import zone_refs as sector_zone_refs
 from source_registry import (
     CURATED_OTHER_LABEL,
     canonical_source_id,
@@ -470,7 +470,7 @@ def _row_item_levels(*items: Dict[str, Any]) -> List[Any]:
     """The levels a link row reads from its items (2026-11-29, ``link_tlp``): each item's ``tlp`` and its F level
     (``link_tlp.F_TLP_KEY``: every ``tlp:`` tag of the attribute and its event, folded over the copies of the value in
     the event). ``_link_row_level`` takes the most restrictive for an R row and for a row built without the attribute's
-    tags (the cross-item rows)."""
+    tags."""
     return [level for item in items for level in (item.get("tlp"), item.get(link_tlp.F_TLP_KEY))]
 
 
@@ -1239,10 +1239,8 @@ def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
 def _without_compiled_rows(relationships: Optional[List[Dict]]) -> Tuple[List[Dict], Dict[str, int]]:
     """The link rows the sync writes itself (2026-12-22): *relationships* without those of a kind the link compiler
     writes (``link_tlp.COMPILED_KINDS``, by the row's own type, start and end label), and the number left out per kind
-    (``link_tlp.kind_label``). It does not see the CVE kind of ``AFFECTS``: the sync's row says ``Vulnerability`` and the
-    writer writes it on both labels, so the change that compiles it also has to split that row
-    (``tests/test_link_compiler_wiring.py`` fails until it does). An indicator's ``EXPLOITS`` row says ``Vulnerability``
-    too; both of its kinds are compiled, from the one fact the row gives."""
+    (``link_tlp.kind_label``). A CVE's sector tag and an indicator's CVE tag say ``Vulnerability``; both kinds of each are
+    compiled, from the one fact the row gives."""
     kept: List[Dict] = []
     left_out: Dict[str, int] = {}
     for rel in relationships or []:
@@ -1366,7 +1364,7 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
     """
     Deduplicate parsed items within a single MISP event (keys match former global dedupe).
 
-    Used so cross-item relationship building only sees one row per logical entity per event.
+    One row per logical entity per event reaches the merges.
     """
     seen = set()
     unique_items: List[Dict] = []
@@ -1406,8 +1404,7 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
             _kept_by_key[key] = item
         else:
             # 2026-10: the same entity listed in several OTX pulses of one event keeps
-            # every report id, so report-scoped linking links it to all of them
-            # (``_build_cross_item_relationships`` reads ``pulse_id`` + ``report_ids``).
+            # every report id (``pulse_id`` + ``report_ids``), so its record cites all of them.
             kept = _kept_by_key.get(key)
             if kept is not None:
                 # the duplicate's own pulse id plus any report ids it already carried
@@ -2448,6 +2445,8 @@ class MISPToNeo4jSync:
             "curated_claims_unregistered_source": 0,
             "curated_claims_subject_missing": 0,
             "tool_sector_tag_rows_dropped": 0,
+            # 2026-12-23: sector tag facts that name a sector EdgeGuard has no node for (kept as facts, no link).
+            "sector_tags_untracked": 0,
             # 2026-12-23: curated package attributes whose facts were not written (a batch that failed for good). The
             # fact is the only carrier of a technique claim, so this count fails the run.
             "curated_facts_failed": 0,
@@ -2613,6 +2612,11 @@ class MISPToNeo4jSync:
         self.neo4j.create_constraints()
         self.neo4j.create_indexes()
         self.neo4j.ensure_sources()
+        if not self.neo4j.ensure_sectors():
+            logger.error("[ERR] The Sector nodes could not be created: the reports' sector links need them")
+            self.neo4j_circuit.record_failure()
+            record_collection_failure("neo4j", "Sector nodes")
+            return False
 
         logger.info("[OK] Database connections established")
 
@@ -3641,126 +3645,6 @@ class MISPToNeo4jSync:
                     cves.append(match.group(1).upper())
         return cves
 
-    def _build_cross_item_relationships(self, items: List[Dict], event_tags: Optional[List[str]] = None) -> List[Dict]:
-        """
-        Build the zone relationships of the items of **exactly one** MISP event.
-
-        **Contract (do not violate):** ``items`` must be the parsed rows for a **single**
-        ``full_event`` only — e.g. in ``run()``: ``_dedupe_parsed_items(event_items)``
-        where ``event_items`` came from that event's attributes only.
-
-        Relationship kinds produced:
-        - Indicator -> TARGETS -> Sector, Vulnerability -> AFFECTS -> Sector
-          (from each item's own ``zone``)
-
-        Every row names the item's own feed (``source``) and record ids (``source_refs``).
-
-        No longer produced here: the links two items share a report for. 2026-12-19 (S2c, build spec S2-6):
-        ``Indicator -> INDICATES -> Malware``, ``Indicator -> INDICATES -> CVE`` and ``Malware -> ATTRIBUTED_TO ->
-        ThreatActor`` are written by the link compiler only (``link_kinds``: from the report links, the items'
-        records and facts), in the sync's settle and in the relationship build; with them went the per-report caps
-        and the unchanged attributes an incremental run parsed as report context. ThreatActor ->
-        EMPLOYS_TECHNIQUE is compiled from the node's ``uses_techniques``, its facts and the report links;
-        Indicator -> EXPLOITS from the facts of its own CVE tags.
-
-        Args:
-            items: Parsed items for **one** event only.
-            event_tags: The event's tag names (2026-11-29): with the items' ``tlp``, they give each row its
-                provisional level (``_link_row_level``).
-
-        Returns:
-            List of relationship definitions to merge in Neo4j.
-        """
-        relationships: List[Dict] = []
-
-        # All items in this list share the same MISP event (single-event contract above).
-        # Stamp it on every constructed relationship for provenance.
-        _evt_id = ""
-        for _i in items:
-            _eid = _i.get("misp_event_id")
-            if _eid:
-                _evt_id = str(_eid)
-                break
-
-        # Build sector relationships from zone tags. Canonical edges:
-        #   Indicator     → Sector  via TARGETS
-        #   Vulnerability → Sector  via AFFECTS  (PR #33 round 12)
-        for item in items:
-            zones = item.get("zone", [])
-            if isinstance(zones, str):
-                zones = [zones]
-            # The zone tag is the item's own: the link names the item's feed and record ids.
-            _item_source = canonical_source_id(item.get("tag")) or "misp"
-            _item_refs = list(item.get("source_refs") or [])
-            # 2026-10-16 (sector evidence): the label and confidence follow from what the feed did,
-            # through one table (``sector_evidence``): a sector CISA's ICS advisory states is
-            # ``advisory_sector`` at 0.9 on AFFECTS; a sector an OTX pulse's own industries state is
-            # ``otx_industries`` at 0.6 on TARGETS (2026-10-18); every other sector is
-            # ``zone_classification`` at 0.5. A stated sector cites only the records that stated it
-            # (``stated_refs``: of a CISA item, the advisories that name the sector; of an OTX item, the
-            # pulses whose industries state it); a sector the item's feed inferred cites all of the item's
-            # references. ``build_relationships`` steps 7a-7d compute the same.
-            _item_stated = item.get("stated_zones")
-            _item_stated_refs = item.get("stated_refs")
-
-            # Map zones to sector names
-            for zone in zones:
-                if zone and zone != "global":
-                    sector_name = zone.lower()
-                    item_type = item.get("type", "")
-
-                    # Only MISP vulnerability rows become :Vulnerability AFFECTS (not arbitrary cve_id fields).
-                    if item_type == "vulnerability":
-                        cve_id = resolve_vulnerability_cve_id(item)
-                        if cve_id:
-                            _label, _conf = sector_link_evidence(_item_source, sector_name, _item_stated, "AFFECTS")
-                            relationships.append(
-                                {
-                                    "rel_type": "AFFECTS",
-                                    "from_type": "Vulnerability",
-                                    "from_key": {"cve_id": cve_id},
-                                    "to_type": "Sector",
-                                    "to_key": {"name": sector_name},
-                                    "confidence": _conf,
-                                    "match_type": _label,
-                                    "source": _item_source,
-                                    "source_refs": sector_zone_refs(_item_stated_refs, sector_name, _item_refs),
-                                    "_item_levels": _row_item_levels(item),
-                                    "misp_event_id": _evt_id,
-                                }
-                            )
-                    elif item.get("indicator_type") or item_type == "indicator":
-                        # Indicator → Sector — canonical TARGETS.
-                        value = item.get("value")
-                        indicator_type = item.get("indicator_type", "unknown")
-                        if value:
-                            _label, _conf = sector_link_evidence(_item_source, sector_name, _item_stated, "TARGETS")
-                            relationships.append(
-                                {
-                                    "rel_type": "TARGETS",
-                                    "from_type": "Indicator",
-                                    "from_key": {
-                                        "value": value,
-                                        "indicator_type": indicator_type,
-                                    },
-                                    "to_type": "Sector",
-                                    "to_key": {"name": sector_name},
-                                    "confidence": _conf,
-                                    "match_type": _label,
-                                    "source": _item_source,
-                                    "source_refs": sector_zone_refs(_item_stated_refs, sector_name, _item_refs),
-                                    "_item_levels": _row_item_levels(item),
-                                    "misp_event_id": _evt_id,
-                                }
-                            )
-
-        # 2026-11-29 (``link_tlp``): each row's kind and provisional level, from its items' levels and the event's
-        # tags; the attribute's own tags are not at hand here, the items' levels stand for them (``_row_item_levels``:
-        # each item's ``tlp`` and its F level, which holds every ``tlp:`` tag of its attribute copies).
-        for rel in relationships:
-            self._link_row_level(rel, rel.pop("_item_levels", []), None, event_tags)
-        return relationships
-
     def _link_row_level(
         self,
         rel: Dict[str, Any],
@@ -3831,8 +3715,8 @@ class MISPToNeo4jSync:
             item["source_refs"] = refs
         # 2026-10-16 (sector evidence): the zones the feed states itself (CISA ICS: every specific zone
         # of the attribute; OTX, 2026-10-18: those the industries of its pulses map to; an inferring feed:
-        # none). The writer keeps them on the node's SOURCED_FROM edge of this feed, and the zone rows of
-        # ``_build_cross_item_relationships`` read them.
+        # none). The writer keeps them on the node's SOURCED_FROM edge of this feed and in the
+        # attribute's record there (``z``, ``sz``, ``sr``), which the link compiler reads (K17 to K22).
         stated = sector_stated_zones(
             source, item.get("zone"), item.get("otx_industries"), item.get("report_stated_zones")
         )
@@ -3906,8 +3790,7 @@ class MISPToNeo4jSync:
         ``edgeguard_sync_feed_fact_values_dropped_total{source,reason}`` and one ``[FEED-FACT]`` WARNING per
         event naming the properties, reasons and the first attribute uuids, never a value. Not an error: MISP
         keeps every value, and the run's verdict is unchanged. ``drops`` (``_take_feed_fact_drops``) are counted
-        in place of what is pending; ``count=False`` discards what is pending (the parse of unchanged attributes
-        that only join the cross-item build, or what an event that failed left).
+        in place of what is pending; ``count=False`` discards what is pending (what an event that failed left).
 
         The event paths count after the event's writes have returned: an event that raises counts nothing (it
         is a failed event), and its retry in the same run counts its values once.
@@ -5807,14 +5690,24 @@ class MISPToNeo4jSync:
     def _count_record_inputs(self, items: List[Dict]) -> None:
         """Count the records the writes of *items* store (2026-12-19, S1b, build spec 0.2.1, S1-13): those keyed
         ``"<event id>/<attribute id>"`` (no canonical attribute uuid; ``records_without_uuid``, one WARNING per call
-        with the count and the first keys) and the record dates that did not parse (``record_dates_unparsed``, left
-        out of their entries). Counts and record keys only."""
+        with the count and the first keys), the record dates that did not parse (``record_dates_unparsed``, left
+        out of their entries) and the sector tags that name a sector EdgeGuard has no node for
+        (``sector_tags_untracked``, 2026-12-23: the fact is stored, the compiler gives it no link). Counts and record
+        keys only."""
         stats = self.__dict__.setdefault("stats", {})
         without_uuid: List[str] = []
         unparsed = 0
         tool_sector = 0
+        untracked_sectors = 0
         other_source: set = set()
         for item in items:
+            untracked_sectors += sum(
+                1
+                for fact in item.get("facts") or ()
+                if isinstance(fact, dict)
+                and fact.get("to") == "Sector"
+                and fact.get("k") not in (*SECTOR_ZONES, "global")
+            )
             for record in item.get("records") or ():
                 if not isinstance(record, dict):
                     continue
@@ -5829,6 +5722,8 @@ class MISPToNeo4jSync:
             ) + len(other_source)
         if tool_sector:
             stats["tool_sector_tag_rows_dropped"] = int(stats.get("tool_sector_tag_rows_dropped", 0) or 0) + tool_sector
+        if untracked_sectors:
+            stats["sector_tags_untracked"] = int(stats.get("sector_tags_untracked", 0) or 0) + untracked_sectors
         if without_uuid:
             stats["records_without_uuid"] = int(stats.get("records_without_uuid", 0) or 0) + len(without_uuid)
             logger.warning(
@@ -5861,23 +5756,25 @@ class MISPToNeo4jSync:
             int(stats.get("records_other_source_copy_dropped", 0) or 0),
         )
         # 2026-12-19 (S1b, S1-4, S1-13): the facts' counts; WARNING when a curated claim had no registered source.
-        unregistered, missing, tool_sector, skipped = (
+        unregistered, missing, tool_sector, skipped, untracked = (
             int(stats.get(k, 0) or 0)
             for k in (
                 "curated_claims_unregistered_source",
                 "curated_claims_subject_missing",
                 "tool_sector_tag_rows_dropped",
                 "curated_source_items_skipped",
+                "sector_tags_untracked",
             )
         )
         (logger.warning if unregistered or skipped else logger.info)(
             "[LINK-FACTS] curated claims under an unregistered source (no fact): %d; curated claims whose subject is "
             "not in the graph: %d; tool sector tag rows not stored: %d; curated source attributes without claims "
-            "(no node): %d",
+            "(no node): %d; tags of a sector without a node (no link): %d",
             unregistered,
             missing,
             tool_sector,
             skipped,
+            untracked,
         )
 
     def _sync_single_item(self, item: Dict) -> bool:
@@ -5925,18 +5822,6 @@ class MISPToNeo4jSync:
             self.stats["errors"] += 1
             return False
 
-    def _write_cross_item_relationships(self, cross_rels: List[Dict]) -> int:
-        """Write the builder's output with honest provenance (2026-10 review fix).
-
-        Every row names its own feed: report-scoped rows (same OTX pulse) carry
-        ``source = "alienvault_otx"`` and the pulse as ``source_refs``; the zone-derived
-        TARGETS / AFFECTS rows carry the item's own feed, since the zone tag is the item's
-        own. ``"misp"`` is only the fallback for a row without a feed.
-        """
-        if not cross_rels:
-            return 0
-        return self._create_relationships(cross_rels, "misp")
-
     def _count_relationship_writes(self, written: int) -> None:
         """Add one ``_create_relationships`` result to the run's counts (2026-11-02): its ``int`` value to
         ``relationship_rows_written`` and its ``created`` (0 for a plain ``int``) to
@@ -5959,8 +5844,7 @@ class MISPToNeo4jSync:
         the rows of permanently failed batches. Callers add it to the run's counts with
         ``_count_relationship_writes``.
 
-        2026-12-22: the one place every link row of the sync passes (the rows of an attribute, the zone rows of an
-        event and the technique rows alike). A row of a kind the link compiler writes (``link_tlp.COMPILED_KINDS``)
+        2026-12-22: the one place every link row of the sync passes. A row of a kind the link compiler writes (``link_tlp.COMPILED_KINDS``)
         is left out here, before anything else, and counted in one INFO line ``[REL-COMPILED-KIND]`` per kind
         (``_without_compiled_rows``, which names the two kinds it cannot see). An
         attribute's rows of such a kind end at the parse (they are facts there), so none of them is counted here.
@@ -6516,7 +6400,7 @@ class MISPToNeo4jSync:
         (``_process_large_event_paged``).
 
         Returns:
-            (parsed_items_count, cross_rels_count, error_count)
+            (parsed_items_count, link_rows_count, error_count); link rows: those read from the attributes' own tags
 
         Raises on unrecoverable errors so the caller can catch and continue.
         """
@@ -6654,15 +6538,12 @@ class MISPToNeo4jSync:
 
         unique_event_items = _dedupe_parsed_items(event_items)
 
-        cross_rels = self._build_cross_item_relationships(unique_event_items, event_tags=_event_tags_of(full_event))
-
         logger.info(
-            "Event %s: %s parsed -> %s unique items; %s embedded rel defs; %s cross-item rel defs",
+            "Event %s: %s parsed -> %s unique items; %s link rows read from the attributes",
             event_id,
             len(event_items),
             len(unique_event_items),
             len(event_embedded_rels),
-            len(cross_rels),
         )
 
         _s, ev_errors, _u = self.sync_to_neo4j(unique_event_items)
@@ -6676,12 +6557,9 @@ class MISPToNeo4jSync:
 
         if event_embedded_rels:
             self._count_relationship_writes(self._create_relationships(event_embedded_rels, "misp"))
-        if cross_rels:
-            # Every row names its own feed and record ids (``source`` / ``source_refs``): the item's feed.
-            self._count_relationship_writes(self._write_cross_item_relationships(cross_rels))
         self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
-        return len(event_items), len(cross_rels), ev_errors
+        return len(event_items), len(event_embedded_rels), ev_errors
 
     def _process_large_event_paged(self, event_id: str, full_event: Dict, all_attributes: List) -> Tuple[int, int, int]:
         """Process a large event by chunking its attributes into pages.
@@ -6693,36 +6571,10 @@ class MISPToNeo4jSync:
         import gc
 
         total_parsed = 0
-        # 2026-11-02: the cross-item relationship definitions (what the small-event path returns), and
-        # separately the relationship rows they wrote; this path returned the rows, so ``run()``'s
-        # "Sync totals" added rows of paged events to definitions of the others.
-        cross_rel_defs = 0
-        cross_rows_written = 0
+        link_rows = 0
         total_errors = 0
         page_size = self._ATTR_PAGE_SIZE
 
-        # Lightweight accumulator for the zone relationships built after all pages.
-        # Stores only the fields needed by _build_cross_item_relationships (~100 bytes/item
-        # vs ~2KB/item for full parsed items). ``misp_event_id`` is the provenance stamp.
-        _rel_items: List[Dict] = []
-        _REL_KEYS = (
-            "type",
-            "name",
-            "tag",
-            "indicator_type",
-            "value",
-            "zone",
-            "cve_id",
-            "source_refs",
-            "misp_event_id",
-            # 2026-10-16 (sector evidence): what the feed stated and which record stated it; without them
-            # the zone rows of a paged event labelled a CISA statement ``zone_classification`` at 0.5 and
-            # cited every advisory, unlike the same attribute in a smaller event.
-            "stated_zones",
-            "stated_refs",
-            # 2026-11-29: the item's level, which gives its zone rows their provisional level.
-            "tlp",
-        )
         total_attrs = len(all_attributes)
         num_pages = (total_attrs + page_size - 1) // page_size
         self._flush_feed_fact_drops(event_id, count=False)  # 2026-11-28: nothing pending of another event
@@ -6758,11 +6610,8 @@ class MISPToNeo4jSync:
                 total_parsed += len(page_items)
                 total_errors += page_errors
 
-                # Collect lightweight data for cross-item relationships (built after all pages)
-                for _item in unique_items:
-                    _rel_items.append({k: _item.get(k) for k in _REL_KEYS if _item.get(k) is not None})
-
                 if page_rels:
+                    link_rows += len(page_rels)
                     self._count_relationship_writes(self._create_relationships(page_rels, "misp"))
 
                 # Release page memory and pause before next page
@@ -6784,35 +6633,21 @@ class MISPToNeo4jSync:
         gc.collect()
 
         # 2026-11-28: the list-source values the event's pages did not lift, counted (one [FEED-FACT] line) once
-        # the cross-item writes below have returned.
+        # the event's writes have returned.
         feed_fact_drops = self._take_feed_fact_drops()
-        # Build the zone relationships across ALL pages (now that all nodes are in Neo4j).
-        # Uses the lightweight accumulator, not the full parsed items.
-        cross_rels = []
-        if _rel_items:
-            cross_rels = self._build_cross_item_relationships(_rel_items, event_tags=_event_tags_of(full_event))
-            if cross_rels:
-                logger.info("Event %s: building %s zone relationships from all pages...", event_id, len(cross_rels))
-                written = self._write_cross_item_relationships(cross_rels)
-                self._count_relationship_writes(written)
-                cross_rel_defs = len(cross_rels)
-                cross_rows_written = int(written)
-            del _rel_items
-            gc.collect()
         self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
         self.stats["events_processed"] += 1
         logger.info(
-            "Event %s: large-event streaming complete — %s total items, %s cross-item rel defs "
-            "(%s relationship rows written), %s errors",
+            "Event %s: large-event streaming complete — %s total items, "
+            "%s link rows read from the attributes, %s errors",
             event_id,
             total_parsed,
-            cross_rel_defs,
-            cross_rows_written,
+            link_rows,
             total_errors,
         )
 
-        return total_parsed, cross_rel_defs, total_errors
+        return total_parsed, link_rows, total_errors
 
     # ------------------------------------------------------------------ #
     # The report phase (2026-11-28, build spec PR4-4, PR4-5, §3.1-§3.8)
@@ -8347,7 +8182,7 @@ class MISPToNeo4jSync:
         """
         total_errors = 0
         total_parsed_items = 0
-        total_cross_rels_built = 0
+        total_link_rows = 0
         skipped_large: List[Dict] = []
         # Events that raised a transient error on the first pass. They get
         # one retry after the initial sweep finishes — gives MISP time to
@@ -8395,7 +8230,7 @@ class MISPToNeo4jSync:
             try:
                 ep, ecr, ee = self._process_listed_event(event, held_back)
                 total_parsed_items += ep
-                total_cross_rels_built += ecr
+                total_link_rows += ecr
                 total_errors += ee
                 self._consecutive_conn_failures = 0  # Reset on successful processing
             except Exception as exc:
@@ -8505,7 +8340,7 @@ class MISPToNeo4jSync:
                 try:
                     ep, ecr, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
-                    total_cross_rels_built += ecr
+                    total_link_rows += ecr
                     total_errors += ee
                     self._consecutive_conn_failures = 0
                 except Exception as exc:
@@ -8607,7 +8442,7 @@ class MISPToNeo4jSync:
                 try:
                     ep, ecr, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
-                    total_cross_rels_built += ecr
+                    total_link_rows += ecr
                     total_errors += ee
                     self._consecutive_conn_failures = 0
                     logger.info("Event %s recovered on retry", event_id)
@@ -8633,7 +8468,7 @@ class MISPToNeo4jSync:
 
                     gc.collect()
 
-        return total_parsed_items, total_cross_rels_built, total_errors
+        return total_parsed_items, total_link_rows, total_errors
 
     def run(self, incremental: bool = True, since: datetime = None, sector: str = None) -> bool:
         """
@@ -8843,10 +8678,9 @@ class MISPToNeo4jSync:
                 record_collection_success("misp_to_neo4j")
                 return True
 
-            # Per-event pipeline: cross-item links only within the same MISP event (no global O(n²) / false edges).
             total_errors = 0
             total_parsed_items = 0
-            total_cross_rels_built = 0
+            total_link_rows = 0
 
             # Throttle between event fetches — MISP needs time to free memory
             # after serving large events (e.g. 95K-attribute NVD event).
@@ -8910,7 +8744,7 @@ class MISPToNeo4jSync:
                     held_back=group_held_back,
                 )
                 total_parsed_items += ep
-                total_cross_rels_built += ecr
+                total_link_rows += ecr
                 total_errors += ee
 
             # 2026-11-28: the report phase, after every event loop of both groups (each group's first pass, deferred
@@ -8924,9 +8758,9 @@ class MISPToNeo4jSync:
             self._count_curated_claims()
 
             logger.info(
-                "Sync totals: %s parsed items across events; %s cross-item rel defs built (pre-Neo4j)",
+                "Sync totals: %s parsed items across events; %s link rows read from the attributes",
                 total_parsed_items,
-                total_cross_rels_built,
+                total_link_rows,
             )
 
             # Apply secondary sector labels (:Finance, :Healthcare, etc.) to all

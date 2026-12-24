@@ -441,7 +441,6 @@ def _written(path: str, attributes: list, monkeypatch) -> list:
     neo4j.merge_indicators_batch.side_effect = lambda items, source_id: (rows.extend(items), (len(items), 0))[1]
     sync = MISPToNeo4jSync(neo4j_client=neo4j)
     sync._create_relationships = lambda rels, source_id: 0
-    sync._write_cross_item_relationships = lambda rels: 0
     getattr(sync, path)("157", EVENT, attributes)
     return rows
 

@@ -1297,6 +1297,11 @@ class TestHealthyBaselinePasses:
             "EXPLOITS:Malware->CVE",
             "EXPLOITS:Indicator->Vulnerability",
             "EXPLOITS:Indicator->CVE",
+            "TARGETS:Indicator->Sector",
+            "TARGETS:ThreatActor->Sector",
+            "TARGETS:Malware->Sector",
+            "AFFECTS:CVE->Sector",
+            "AFFECTS:Vulnerability->Sector",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -1842,11 +1847,7 @@ _SYNC_ROWS = [
         "match_type": "m",
         "source": "threatfox",
     }
-    for rel_type, src, dst in (
-        ("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),
-        ("TARGETS", _IND, ("Sector", {"name": "energy"})),
-        ("AFFECTS", _CVE, ("Sector", {"name": "energy"})),
-    )
+    for rel_type, src, dst in (("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),)
 ]
 _REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)\]->\(\w+\)")
 
@@ -2071,7 +2072,7 @@ class TestContractIsWhatTheWritersWrite:
         client._connection_healthy = True
         writer = "sync"
         written = client.create_misp_relationships_batch([dict(r) for r in _SYNC_ROWS], source_id="misp")
-        # every row reached its query; the AFFECTS row runs against two labels and counts once (2026-11-02)
+        # every row reached its query
         assert (written, written.failed) == (len(_SYNC_ROWS), 0)
         writer = "enrichment"
         enrichment_jobs.build_campaign_nodes(client)
@@ -2135,25 +2136,10 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 4 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5,
-        # 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 4
-        assert merged["build_relationships"] >= {"TARGETS"}
-        assert not merged["build_relationships"] & {
-            "EXPLOITS",
-            "IN_TACTIC",
-            "SUBTECHNIQUE_OF",
-            "EMPLOYS_TECHNIQUE",
-            "IMPLEMENTS_TECHNIQUE",
-            "USES_TECHNIQUE",
-            "USES_MALWARE",
-            "USES_TOOL",
-        }
-        assert merged["sync"] == {
-            "EMPLOYS_TECHNIQUE",  # a Campaign's
-            "TARGETS",
-            "AFFECTS",
-        }
+        # no statement of its own: step 2 runs none (no writer produces Malware.attributed_to); the other steps are the link
+        # compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert "build_relationships" not in by_writer
+        assert merged["sync"] == {"EMPLOYS_TECHNIQUE"}, "a Campaign's"
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
@@ -2209,8 +2195,8 @@ class TestContractIsWhatTheWritersWrite:
             if isinstance(node, ast.Dict)
             and any(isinstance(k, ast.Constant) and k.value == "rel_type" for k in node.keys)
         ]
-        # 2026-12-19 (S2c): 9 since the report rows (INDICATES, ATTRIBUTED_TO) left the builder
-        assert len(rows) >= 9
+        # 7 since 2026-12-23: the rows of the tag facts and a Campaign's technique row (no event-level row is built)
+        assert len(rows) >= 7
         assert all("match_type" in keys for keys in rows)
 
 
@@ -3590,10 +3576,13 @@ class TestSectorEvidence:
             "labels": ["advisory_sector", "otx_industries", "zone_classification"],
             "conf": {"zone_classification": 0.5, "otx_industries": 0.6, "advisory_sector": 0.9},
         }
-        assert "MATCH (n)-[sf:SOURCED_FROM]->(:Source {source_id: f})" in seen["NOT s.name IN"]
+        assert "MATCH (o)-[sf:SOURCED_FROM]->(:Source {source_id: f})" in seen["NOT s.name IN"]
         assert "WHERE sf.zones IS NOT NULL" in seen["NOT s.name IN"]
-        # the node sectors no feed gave are counted with the rule of build_relationships steps 7a-7d
-        assert "WHERE size(_feeds) = 0" in seen["zone_name AS sector"]
+        # the node sectors no feed gave: those the zones of no source edge of the node hold
+        assert (
+            "WHERE NOT EXISTS { MATCH (o)-[sf:SOURCED_FROM]->(:Source) WHERE zone_name IN "
+            in seen["zone_name AS sector"]
+        )
         assert "type(r) = 'AFFECTS' AND s:Sector AND (n:CVE OR n:Vulnerability)" in seen["AS advisory_links"]
         assert "sf.stated_zones" in seen["AS advisory_links"]
         # the records of a sector are read with the writer's format, "<zone>|<source>:<id>"
@@ -3774,6 +3763,8 @@ class TestOtxIndustriesLabel:
         monkeypatch.setattr(vfb, "_post", fake_post)
         vfb.run_checks(False, False, False)
         links, params = seen["AS otx_links"]
+        import link_records
+
         assert params == {"label": "otx_industries", "feeds": ["alienvault_otx"], "sep": "|"}
         assert "type(r) = 'TARGETS' AND s:Sector AND (n:Indicator OR n:ThreatActor OR n:Malware)" in links
         assert "sf.stated_zones" in links and "sf.stated_refs" in links and "r.source_refs" in links
@@ -3782,6 +3773,8 @@ class TestOtxIndustriesLabel:
             "label": "otx_industries",
             "feeds": ["alienvault_otx"],
             "labels": ["advisory_sector", "otx_industries", "zone_classification"],
+            "sep": "|",
+            **link_records.ENTRY_PARAMS,  # it reads whether every entry of the OTX edge can be read
         }
         assert "(n:Indicator OR n:ThreatActor OR n:Malware)" in stated and "OPTIONAL MATCH (n)-[r:TARGETS]->" in stated
         zoned, params = seen["AS with_stated_zones"]
@@ -4129,7 +4122,10 @@ class TestGraphShape:
         assert seen[gsc.IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES["Malware"]] == revoked
         assert seen[gsc.IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES["Tool"]] == revoked
         assert seen[gsc.USES_TECHNIQUE_COMPLETE_QUERY] == revoked
-        assert seen[gsc.SECTOR_LINKS_COMPLETE_QUERY] == {"sector_zones": ["energy", "finance", "healthcare"]}
+        assert seen[gsc.SECTOR_LINKS_COMPLETE_QUERY] == {
+            "sector_zones": ["energy", "finance", "healthcare"],
+            **gsc.ENTRY_PARAMS,
+        }
         assert seen[gsc.CVE_CVSS_COVERAGE_QUERY] in (None, {})
 
     def test_the_script_reads_the_source_rows_the_baseline_postcheck_reads(self, vfb, monkeypatch):

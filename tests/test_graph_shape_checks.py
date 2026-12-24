@@ -13,7 +13,6 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import pytest
 
@@ -21,7 +20,8 @@ import graph_shape_checks as gsc
 import link_compiler as lc
 import link_kinds as lk
 import link_tlp
-from relationship_provenance import as_list, native_as_list, zone_prov_with
+from config import VALID_ZONES
+from relationship_provenance import as_list, native_as_list
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -49,54 +49,6 @@ def test_the_cvss_types_are_the_writers():
     assert sorted(gsc.CVSS_REL_TYPES) == sorted(v.rel_type for v in cvss_selection.CVSS_VERSIONS)
     for rel_type in gsc.CVSS_REL_TYPES:
         assert rel_type in gsc.CVE_CVSS_COVERAGE_QUERY
-
-
-@pytest.fixture(scope="module")
-def writer_steps() -> List[Tuple[str, str]]:
-    """``(outer, inner)`` of every ``build_relationships`` step, rendered without a database."""
-    import build_relationships
-
-    steps: List[Tuple[str, str]] = []
-
-    class _Client:
-        def connect(self):
-            return True
-
-        def read_link_levels(self):
-            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
-            import link_tlp
-
-            return link_tlp.EMPTY_LINK_LEVELS
-
-        def close(self):
-            pass
-
-        def run(self, query, **kw):
-            return [{"count": 0, "c": 0}]
-
-    def _batched(client, label, outer, inner, stats, key, batch_size=5000, skip_query=None, params=None):
-        steps.append((outer, inner))
-        return True
-
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setattr(build_relationships, "Neo4jClient", _Client)
-        mp.setattr(build_relationships, "_safe_run_batched", _batched)
-        mp.setattr(build_relationships, "query_pause", lambda: None)
-        build_relationships.build_relationships()
-    finally:
-        mp.undo()
-    # 4 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d,
-    # 3a, 3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads,
-    # does not run.
-    assert len(steps) == 4
-    return steps
-
-
-def _step(steps: List[Tuple[str, str]], merge: str) -> Tuple[str, str]:
-    found = [(o, i) for o, i in steps if merge in i]
-    assert len(found) == 1, (merge, len(found))
-    return found[0]
 
 
 def _technique_kind(label: str, rel_type: str) -> link_tlp.Kind:
@@ -214,23 +166,16 @@ def test_subtechnique_statement_judges_what_the_link_compiler_states():
     assert "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) }" in statement
 
 
-def test_sector_statement_follows_steps_7a_to_7d():
-    import build_relationships as br
-
-    links: Dict[str, str] = {}
-    for statements in (br._Q7A_STATEMENTS, br._Q7B_STATEMENTS, br._Q7C_STATEMENTS, br._Q7D_STATEMENTS):
-        var = statements.outer.rsplit("RETURN ", 1)[1].strip()
-        rel_type = re.search(rf"MERGE \({var}\)-\[r:(\w+)\]->\(sec\)", statements.inner).group(1)
-        for label in re.findall(rf"\b{var}:(\w+)", statements.outer):
-            links[label] = rel_type
-        # the writer's zone rule, with the zones of config.VALID_ZONES
-        assert zone_prov_with(var, br._SECTOR_IN_LIST) in statements.inner
-    assert links == gsc.SECTOR_LINK_TYPES
-    assert set(re.findall(r'"(\w+)"', br._SECTOR_IN_LIST)) - {"global"} == set(gsc.SECTOR_ZONES)
+def test_sector_statement_judges_the_kinds_the_link_compiler_states():
+    assert set(gsc.SECTOR_ZONES) == set(VALID_ZONES) - {"global"}
+    kinds = [kind for kind in link_tlp.COMPILED_KINDS if kind[2] == "Sector"]
+    assert {start: rel_type for rel_type, start, _end in kinds} == gsc.SECTOR_LINK_TYPES
+    for kind in kinds:
+        (zones, *_facts) = lc.get_kind(kind).generators
+        assert zones.gid == "zones" and all(f'"{z}"' in zones.body for z in gsc.SECTOR_ZONES)
 
     statement = gsc.SECTOR_LINKS_COMPLETE_QUERY
-    assert zone_prov_with("n", "$sector_zones") in statement
-    assert gsc.sector_params() == {"sector_zones": list(gsc.SECTOR_ZONES)}
+    assert gsc.sector_params()["sector_zones"] == list(gsc.SECTOR_ZONES)
     for label, rel_type in gsc.SECTOR_LINK_TYPES.items():
         assert f"WHEN n:{label} THEN '{rel_type}'" in statement
 
@@ -355,14 +300,13 @@ def test_cvss_coverage_verdict(judged, scored, verdict):
     assert gsc.CVE_CVSS_COVERAGE_MIN_CVES == 100 and gsc.CVE_CVSS_COVERAGE_MIN_SHARE == 0.5
 
 
-def test_family_statement_judges_the_links_step_9_writes(writer_steps):
+def test_family_statement_judges_the_links_step_9_writes():
     """Step 9 (2026-12-19, S2c: K6's generator ``g9`` in the link compiler) links ``INDICATES`` to the nodes
     ``$family_targets`` names for the stored label and gives each assertion the label ``malware_family``; the statement
     looks the same label up in the same map and looks for that label on the link."""
     import link_compiler as lc
     import link_kinds
 
-    assert not any("$family_targets" in inner for _outer, inner in writer_steps), "no build step of its own"
     (g9,) = [g.body for g in lc.get_kind(link_kinds.K6).generators if g.gid == "g9"]
     assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name MATCH (e:Malware {name: _k6g_name})" in g9
     assert 'label: "malware_family"' in g9

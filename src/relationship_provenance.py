@@ -9,7 +9,7 @@ accumulating lists:
   (``alienvault_otx:<pulse id>``, ``threatfox:<IOC id>``, ``mitre_attck:G0016``);
 * ``r.misp_event_ids`` — the MISP events that carried it.
 
-A link to a ``Sector`` names only the feeds that gave that sector (2026-10-16, ``zone_prov_with``):
+A link to a ``Sector`` names only the feeds that gave that sector (2026-10-16):
 the node's zones are a union over its sources, and each source's own zones are kept on its
 ``SOURCED_FROM`` edge; of a feed that records which of its records stated which sector
 (``stated_refs``), the link cites only the records that gave its sector.

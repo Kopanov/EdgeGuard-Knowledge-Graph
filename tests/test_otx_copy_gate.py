@@ -191,7 +191,6 @@ class TestGate:
         )
         sync.fetch_event_details = lambda _event_id: copy.deepcopy(event)
         sync.sync_to_neo4j = lambda items: (len(items), 0, [])
-        sync._write_cross_item_relationships = lambda rels: 0
         sync._create_relationships = lambda rels, source: 0
         sync._count_relationship_writes = lambda written: None
         with caplog.at_level(logging.WARNING):

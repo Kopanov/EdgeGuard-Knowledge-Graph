@@ -60,15 +60,6 @@ def _syncer(attributes, since=SINCE):
     syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
     syncer.parse_attribute = lambda attr, event: (dict(_PARSED[attr["uuid"]], misp_event_id="7"), [])
     syncer.fetch_event_details = lambda event_id: {"Attribute": attributes, "Event": {"id": event_id}}
-    syncer.cross_input = []
-
-    real_build = MISPToNeo4jSync._build_cross_item_relationships
-
-    def build(items, event_tags=None):
-        syncer.cross_input.extend(items)
-        return real_build(syncer, items, event_tags=event_tags)
-
-    syncer._build_cross_item_relationships = build
     syncer.rels = []
     syncer._create_relationships = lambda rels, source_id: (syncer.rels.extend(rels), len(rels))[1]
     return syncer
@@ -126,8 +117,7 @@ class TestIncrementalWritesOnlyChangedAttributes:
         syncer._process_single_event("7", "EdgeGuard-test")
         assert _written_keys(syncer) == ["1.1.1.1"]
         assert parsed_uuids == ["ioc-new"], "no report context is parsed any more"
-        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1"]
-        assert not [r for r in syncer.rels if r["rel_type"] == "INDICATES"]
+        assert syncer.rels == []
 
     def test_paging_decision_uses_the_changed_count(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
@@ -145,8 +135,7 @@ class TestIncrementalWritesOnlyChangedAttributes:
         parsed, cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (2, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "MalA"]
-        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1", "MalA"]
-        assert cross == 0, "no report row (2026-12-19, S2c); the items have no zone"
+        assert cross == 0, "no link row"
 
     def test_paged_path_writes_only_the_changed_items_and_no_report_row(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 1)
@@ -155,8 +144,7 @@ class TestIncrementalWritesOnlyChangedAttributes:
         parsed, cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (3, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "9.9.9.9", "MalB"], "unchanged MalA is not rewritten"
-        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1", "9.9.9.9", "MalB"]
-        assert not [r for r in syncer.rels if r["rel_type"] == "INDICATES"]
+        assert syncer.rels == []
 
 
 class TestWholeEventBehaviourKept:

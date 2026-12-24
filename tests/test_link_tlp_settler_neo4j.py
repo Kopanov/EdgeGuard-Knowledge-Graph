@@ -148,7 +148,6 @@ def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
     None is ``itcampaign``)."""
     shapes = {
         "EMPLOYS_TECHNIQUE": ("Campaign", {"name": frm or "itcampaign"}),
-        "TARGETS": ("Indicator", {"value": "it.example", "indicator_type": "domain"}),
     }
     from_type, from_key = shapes[rel_type]
     row = {
@@ -169,15 +168,12 @@ def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
 
 
 TECHNIQUE = ("Technique", {"mitre_id": "T1566"})
-SECTOR = ("Sector", {"name": "energy"})
-# The links under test. The link compiler writes the technique links of actors, malware and indicators and the sync's
-# writer drops their rows, so the rows go to types the writer and the settler handle: a campaign's EMPLOYS_TECHNIQUE and
-# an indicator's TARGETS. Neither is report-joined: every kind of ``link_tlp.STATING_JOIN`` is the link compiler's, and so
-# is every kind a package's claim states: a claim here is on a campaign's link (``_campaign_claim``).
+# The links under test, of three campaigns: EMPLOYS_TECHNIQUE of a campaign is the one kind the sync's writer still
+# writes. Every other feed link is the link compiler's, and the writer drops its rows; so is every kind a package's claim
+# states, and a claim here is on a campaign's link (``_campaign_claim``).
 CAMP_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 CAMP2_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign2'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 CAMP3_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign3'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
-IND_SEC = f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})"
 
 
 def _write(client, rows, levels=None):
@@ -296,8 +292,17 @@ def test_a_record_that_turns_amber_leaves_the_open_lists_of_every_link(client, r
         client,
         [
             _row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "11", "white"),
-            _row("TARGETS", None, SECTOR, W, "11", "white"),
-            _row("TARGETS", None, SECTOR, "threatfox:77", "21", "white", source="threatfox", match_type="x"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, W, "11", "white"),
+            _row(
+                "EMPLOYS_TECHNIQUE",
+                "itcampaign3",
+                TECHNIQUE,
+                "threatfox:77",
+                "21",
+                "white",
+                source="threatfox",
+                match_type="x",
+            ),
         ],
     )
     _write(
@@ -323,18 +328,18 @@ def test_a_record_that_turns_amber_leaves_the_open_lists_of_every_link(client, r
     # Events are not keyed by record: the open list keeps them while an open assertion is left, and the restricted list
     # takes them all, the moved record's among them. Both reports state it: green.
     assert (r["misp_event_ids"], r.get("restricted_event_ids"), r["tlp"]) == (["13", "11"], ["13", "11"], "green")
-    r = _one(raw_driver, IND_SEC)
+    r = _one(raw_driver, CAMP3_TECH)
     assert r["source_refs"] == ["threatfox:77"] and r["restricted_refs"] == [f"amber|{W}"]
     assert (r["sources"], r["attribute_tlp"], r.get("tlp")) == (["threatfox"], "white", None)
     assert stats["link_tlp_refs_restricted"] == 3 and stats["link_tlp_refs_opened"] == 0
-    assert (stats["link_tlp_links_settled"]["EMPLOYS_TECHNIQUE"], stats["link_tlp_links_settled"]["TARGETS"]) == (2, 1)
+    assert stats["link_tlp_links_settled"]["EMPLOYS_TECHNIQUE"] == 3
     assert _stamp(raw_driver, W)["s"] == "amber"
     assert_checks_pass(raw_driver, monkeypatch)
     # The next settle visits every link that keeps a restricted record (here the links the settler itself restricted)
     # and changes nothing on them.
     before = rel_props(raw_driver, f"(:{LABEL})-[r]->(:{LABEL})")
     again = _settle(client)
-    assert (again["link_tlp_links_settled"]["EMPLOYS_TECHNIQUE"], again["link_tlp_links_settled"]["TARGETS"]) == (2, 1)
+    assert again["link_tlp_links_settled"]["EMPLOYS_TECHNIQUE"] == 3
     assert again["link_tlp_refs_restricted"] == 0 and again["link_tlp_refs_opened"] == 0
     assert rel_props(raw_driver, f"(:{LABEL})-[r]->(:{LABEL})") == before
 
@@ -354,15 +359,18 @@ def test_a_record_that_turns_amber_before_its_first_settle_is_carried(client, ra
 
 def test_a_restricted_record_raised_to_red_or_back_is_re_levelled(client, raw_driver, monkeypatch):
     # A record that stays restricted but changes level (amber to red, red to amber; a writer edit moves the event):
-    # its entry takes the new level, and a link it alone states follows (EMPLOYS_TECHNIQUE of a campaign, TARGETS).
+    # its entry takes the new level, and every link it alone states follows.
     _reports(client, raw_driver)
     _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "alienvault_otx", [A])
     _write(
         client,
-        [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, A, "12", "amber"), _row("TARGETS", None, SECTOR, A, "12", "amber")],
+        [
+            _row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, A, "12", "amber"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, A, "12", "amber"),
+        ],
     )
     _settle(client)
-    for pattern in (CAMP_TECH, IND_SEC):
+    for pattern in (CAMP_TECH, CAMP3_TECH):
         assert (_one(raw_driver, pattern)["restricted_refs"], _one(raw_driver, pattern)["tlp"]) == (
             [f"amber|{A}"],
             "amber",
@@ -370,7 +378,7 @@ def test_a_restricted_record_raised_to_red_or_back_is_re_levelled(client, raw_dr
     for level in ("red", "amber"):
         _retag(client, raw_driver, "ThreatReport", AMBER, _ae, _at, level)
         stats = _settle(client)
-        for pattern in (CAMP_TECH, IND_SEC):
+        for pattern in (CAMP_TECH, CAMP3_TECH):
             r = _one(raw_driver, pattern)
             assert (r["source_refs"], r["restricted_refs"], r["tlp"]) == ([], [f"{level}|{A}"], level), (level, pattern)
         assert stats["link_tlp_refs_restricted"] == 0 and stats["link_tlp_refs_opened"] == 0
@@ -489,17 +497,17 @@ def test_a_feed_without_report_nodes_keeps_its_write_level(client, raw_driver, c
     _write(
         client,
         [
-            _row("TARGETS", None, SECTOR, IW, "41", "amber", source="cisa_ics"),
-            _row("TARGETS", None, SECTOR, IA, "42", "white", source="cisa_ics"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, IW, "41", "amber", source="cisa_ics"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, IA, "42", "white", source="cisa_ics"),
         ],
     )
-    before = _one(raw_driver, IND_SEC)
+    before = _one(raw_driver, CAMP3_TECH)
     assert before["restricted_refs"] == [f"amber|{IW}"] and before["source_refs"] == [IA]
     with caplog.at_level(logging.INFO):
         stats = _settle(client)
     assert "[LINK-TLP-NO-REPORT-NODES] cisa_ics: its refs keep their write level" in caplog.text
     assert "[LINK-TLP-NO-REPORT-NODES] alienvault_otx" not in caplog.text
-    after = _one(raw_driver, IND_SEC)
+    after = _one(raw_driver, CAMP3_TECH)
     assert (after["source_refs"], after["restricted_refs"]) == ([IA], [f"amber|{IW}"])
     assert stats["link_tlp_missing_refs"]["cisa_ics"] == 0
     # 18a judges an R entry's level only for a feed that has report nodes (O-7): the write level stands here.
@@ -661,20 +669,20 @@ def test_an_advisory_s_entry_opens_while_the_advisory_is_white_and_stays_once_it
     _write(
         client,
         [
-            _row("TARGETS", None, SECTOR, IW, "41", "amber", source="cisa_ics"),
-            _row("TARGETS", None, SECTOR, IA, "42", "amber", source="cisa_ics"),
-            _row("TARGETS", None, SECTOR, "77", "45", "white", source="threatfox"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, IW, "41", "amber", source="cisa_ics"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, IA, "42", "amber", source="cisa_ics"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, "77", "45", "white", source="threatfox"),
         ],
         levels=link_tlp.LinkLevels({IW: "amber", IA: "amber"}, {}, ()),
     )
-    assert _one(raw_driver, IND_SEC)["restricted_refs"] == sorted([f"amber|{IA}", f"amber|{IW}"])
+    assert _one(raw_driver, CAMP3_TECH)["restricted_refs"] == sorted([f"amber|{IA}", f"amber|{IW}"])
     assert _settle(client)["link_tlp_refs_opened"] == 1
-    link = _one(raw_driver, IND_SEC)
+    link = _one(raw_driver, CAMP3_TECH)
     assert (link["restricted_refs"], IW in link["source_refs"]) == ([f"amber|{IA}"], True)
     assert client.delete_report_nodes("VulnerabilityAdvisory", [IA], "row_deleted").ok
     assert IA not in client.read_link_levels().as_param(), "nothing in the levels map names IA"
     assert _settle(client)["link_tlp_refs_opened"] == 0
-    after = _one(raw_driver, IND_SEC)
+    after = _one(raw_driver, CAMP3_TECH)
     assert after["restricted_refs"] == [f"amber|{IA}"] and IA not in after["source_refs"]
 
 
@@ -962,14 +970,14 @@ def test_a_link_citing_open_records_only_is_not_judged_and_one_citing_an_amber_a
         client,
         [
             _row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "11", "white"),
-            _row("TARGETS", None, SECTOR, IW, "41", "white", source="cisa_ics"),
+            _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, IW, "41", "white", source="cisa_ics"),
         ],
     )
     checks = _checks(raw_driver, monkeypatch)
     for name in _CHECK_NAMES[:2]:
         assert (checks[name]["ok"], checks[name]["detail"]["judged_edges"]) == (None, 0), checks[name]
     with raw_driver.session() as session:
-        session.run(f"MATCH {IND_SEC} SET r.source_refs = [$ref]", ref=IA).consume()
+        session.run(f"MATCH {CAMP3_TECH} SET r.source_refs = [$ref]", ref=IA).consume()
     checks = _checks(raw_driver, monkeypatch)
     z1, z2 = checks["feed_links_rest_on_an_open_record"], checks["source_refs_name_open_records_only"]
     assert (z1["ok"], z1["detail"]["judged_edges"], z1["detail"]["defects"]) == (False, 1, 1), z1

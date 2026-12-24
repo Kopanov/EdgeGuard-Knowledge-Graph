@@ -526,8 +526,7 @@ class TestThreatFoxRecords:
         # 2026-12-19 (S2c): the malware tag of the indicator is a fact only (the link compiler's K6 writes the link)
         assert rels == []
         assert [f["r"] for f in item["facts"] if f["t"] == "INDICATES"] == [refs], "the item's fact"
-        zone_rows = [r for r in sync._build_cross_item_relationships([item]) if r.get("to_type") == "Sector"]
-        assert zone_rows and all(r["source_refs"] == refs for r in zone_rows), "the zone rows"
+        assert [(r["z"], r["r"]) for r in item["records"]] == [(["finance"], refs)], "the record, for the sector link"
         _query, rows, _r = batch([dict(item)], "threatfox")
         assert rows[0]["source_refs"] == refs, "the row"
 
@@ -1008,16 +1007,8 @@ class TestValuesNotLifted:
         assert _feed_fact_lines(caplog) == [] and sync.stats["feed_facts_dropped"] == {}
         assert _dropped_sample("threatfox", "type") == before
 
-    @pytest.mark.parametrize(
-        "path,failing",
-        [
-            ("_process_event_attributes", "sync_to_neo4j"),
-            ("_process_event_attributes", "_build_cross_item_relationships"),
-            ("_process_large_event_paged", "sync_to_neo4j"),
-            ("_process_large_event_paged", "_build_cross_item_relationships"),
-        ],
-    )
-    def test_an_event_retried_in_the_same_run_counts_once(self, caplog, monkeypatch, path, failing):
+    @pytest.mark.parametrize("path", ["_process_event_attributes", "_process_large_event_paged"])
+    def test_an_event_retried_in_the_same_run_counts_once(self, caplog, monkeypatch, path):
         """``run()`` retries an event that raised; the values of the attempt that raised are not counted, the
         retry's once (the event's writes raise once, after its parse)."""
         from test_sync_loss_accounting import _run_sync
@@ -1038,6 +1029,7 @@ class TestValuesNotLifted:
         sync.neo4j.merge_indicators_batch.side_effect = lambda items, source_id="misp": (len(items), 0)
         if path == "_process_large_event_paged":
             monkeypatch.setattr(sync, "_ATTR_PAGE_SIZE", 1)
+        failing = "sync_to_neo4j"
         real = getattr(sync, failing)
         raised: List[str] = []
 

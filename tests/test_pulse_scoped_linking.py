@@ -293,7 +293,8 @@ class TestPulseScopedSteps:
         assert "[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)" in body
         assert "[LINK] 1/20 and 1b/20 " in body and "[LINK] 10/20 Tool → Technique: compiled in step 2d" in body
         assert "[LINK] 5/20, 5b/20, 6/20 and 6b/20 " in body, "one line for the technique links of actors and malware"
-        assert len(set(banners)) == 12, "every step but 1b, 2c, 3b, 5, 5b, 6, 6b and 9b keeps a banner of its own"
+        assert "[LINK] 7a/20 to 7d/20 " in body, "one line for the links to the sectors"
+        assert len(set(banners)) == 9, "one line per former step, or per group of steps"
 
     def test_acceptance_check_present(self):
         script = (_SRC.parent / "scripts" / "verify_fresh_baseline.py").read_text()

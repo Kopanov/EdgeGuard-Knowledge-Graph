@@ -1488,7 +1488,6 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     # 2026-10-16 (sector evidence): on a SOURCED_FROM edge, the zones the source's records gave the
     # node, those it stated itself and which record stated which; two edges of a folded node to one
     # Source keep the union, so a sector link still names that source and cites its records
-    # (``relationship_provenance.zone_prov_with``)
     "zones": "combine",
     "stated_zones": "combine",
     "stated_refs": "combine",

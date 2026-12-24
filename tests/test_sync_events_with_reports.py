@@ -212,7 +212,6 @@ def _processing_syncer(event: Dict[str, Any]) -> MISPToNeo4jSync:
     syncer.written: List[Dict[str, Any]] = []
     syncer.fetch_event_details = lambda _event_id: misp_event_object_to_event_dict(copy.deepcopy(event))
     syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer._write_cross_item_relationships = lambda rels: 0
     syncer._create_relationships = lambda rels, source: 0
     syncer._count_relationship_writes = lambda written: None
     return syncer

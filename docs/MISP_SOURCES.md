@@ -28,7 +28,7 @@ Collectors create/update MISP events whose **`Event.info`** looks like **`EdgeGu
 
 **Source labeling (Neo4j):** `source` reflects the **original** feed (e.g. `alienvault_otx`, `nvd`, `mitre_attck`). MISP is the staging hub, not labeled as `misp_*` for that provenance.
 
-**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event** (each copy of a value keeps its own record, "Records: how the sync reads an attribute" below); **cross-item** graph edges created during sync are scoped to **that event’s** item list (not a global list across all events). Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**; relationship flushes use **`EDGEGUARD_REL_BATCH_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)** and **`run_misp_to_neo4j._build_cross_item_relationships`** docstring.
+**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event** (each copy of a value keeps its own record, "Records: how the sync reads an attribute" below); the sync builds no link between two items of an event: the link compiler writes the links after the events, from the records and facts the items leave on their source edges. Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**; relationship flushes use **`EDGEGUARD_REL_BATCH_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)**.
 
 ---
 
@@ -343,6 +343,7 @@ _Last updated: 2026-12-24_
 ## History
 
 - 2026-12-24 — Attributes at amber, amber+strict and red have MISP distribution 0 (they had the event's, which every organisation on the MISP reads). With an organisation allowlist, the sync does not read an event of any other creator (the list decided only whether its dates were believed).
+- 2026-12-23 — The sync builds no link from an event's items any more; the last ones, to the sectors, are the link compiler's.
 - 2026-12-23 — An edited report: a link that only the old revision stated is deleted, and one with other inputs is written again from them (technique links of actors and malware included).
 - 2026-12-19 — Records (S1b): new section "Records: how the sync reads an attribute": the record key (the attribute uuid in lower case, else `<event id>/<attribute id>`, counted `records_without_uuid`), one entry per copy at its own level, tag rows as facts, the curated claim level (the most restrictive `tlp:` tag of the attribute and its event; it was the first tag found) and the re-read of the package events in every run; a copy of another feed stores no entry (counted); each package attribute of one subject writes its claims; a curated-source attribute without claims writes no node.
 - 2026-11-30 — Read by the sync: editing a report moves its event's timestamp, so the next incremental sync reads the edit; the acceptance script's 17o checks that no report row is newer than its event.

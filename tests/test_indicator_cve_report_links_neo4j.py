@@ -72,16 +72,6 @@ def _parsed(*pulses: Dict[str, Any]) -> List[Dict[str, Any]]:
     return items
 
 
-def _rows(parsed: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The sync's Indicator -> CVE rows for *parsed* (one event): none since S2c."""
-    syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-    return [
-        r
-        for r in syncer._build_cross_item_relationships(parsed)
-        if r["rel_type"] == "INDICATES" and r["to_type"] == "CVE"
-    ]
-
-
 def _report_links(driver, parsed: List[Dict[str, Any]], event_id: str) -> None:
     """The report nodes of the pulses *parsed* names, with their links to the items each pulse lists (the
     collector's ``pulse_id`` and ``report_ids``); a node the graph does not hold gets no link."""
@@ -162,8 +152,7 @@ def _links(driver) -> Dict[tuple, Dict[str, Any]]:
         return {(r["value"], r["cve"]): dict(r) for r in rows}
 
 
-def test_the_builder_writes_no_row_and_the_writer_drops_one(client, raw_driver):
-    assert _rows(client.parsed) == []
+def test_the_writer_drops_a_row(client, raw_driver):
     row = {
         "rel_type": "INDICATES",
         "from_type": "Indicator",

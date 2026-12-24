@@ -87,8 +87,6 @@ except ImportError:  # pragma: no cover — embedding without src/ on sys.path
         return None
 
 
-from query_pause import query_pause  # noqa: E402
-
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -634,10 +632,7 @@ class RelationshipBatchResult(int):
     or retries exhausted), so callers can account for the loss instead of treating the
     attempted row count as the written count.
 
-    2026-11-02: rows replayed against two labels (``AFFECTS``, from ``Vulnerability`` and from
-    ``CVE``) count once, in the ``int`` value when both statements
-    were written and in ``failed`` when either failed (they counted once per statement, so a
-    batch of AFFECTS rows reported twice its rows). ``created`` is what Neo4j reports the
+    ``created`` is what Neo4j reports the
     groups' statements created (``relationships_created`` of each result's counters), every
     group included: a row whose edge already existed, or whose end is missing, creates none.
 
@@ -1010,12 +1005,11 @@ def _sourced_zone_items(rel_var: str, zones_expr: str, stated_expr: str, stated_
     (``stated_refs``, ``"<zone>|<source ref>"``, ``sector_evidence.stated_refs``).
 
     ``zones`` accumulates with the node's rule (``global`` dropped once a sector is present, sorted),
-    so ``build_relationships`` steps 7a-7d name on a link to a Sector only the feeds that gave that
-    sector; a write without zones (``zones_expr`` null) leaves it as it is. ``stated_zones`` and
+    so a link to a Sector names only the feeds that gave that sector (the link compiler reads the same
+    three per record, from ``record_tlps``); a write without zones (``zones_expr`` null) leaves it as it is. ``stated_zones`` and
     ``stated_refs`` are written only when the record states a zone, as sorted sets that only grow; with
     ``stated_refs`` a sector link cites only the records that gave its sector, not every record of the
-    source (a CVE that an ICS advisory names for Energy and a medical advisory for Healthcare). All three
-    are read back by ``relationship_provenance.zone_prov_with``.
+    source (a CVE that an ICS advisory names for Energy and a medical advisory for Healthcare).
 
     2026-12-19 (S1b): the rule of an edge without record entries (``_sourced_value_items``); an edge with entries
     takes the three from them (``_sourced_entry_fold``), so they shrink when a record drops a zone.
@@ -4655,6 +4649,31 @@ class Neo4jClient:
             return False
 
     @retry_with_backoff(max_retries=3)
+    def ensure_sectors(self) -> bool:
+        """The ``Sector`` node of every sector a link may name (``link_compiler.ENSURE_SECTORS``, 2026-12-24): the report
+        links match a sector and never create one. False when it could not, and the sync does not start: its reports
+        would lose their sector links without an error."""
+        if not self.driver:
+            logger.error("Cannot ensure sectors: no connection")
+            return False
+        import link_compiler
+
+        try:
+            with self.driver.session() as session:
+                session.run(link_compiler.ENSURE_SECTORS, timeout=NEO4J_READ_TIMEOUT).consume()
+            return True
+        except (
+            neo4j_exceptions.ServiceUnavailable,
+            neo4j_exceptions.TransientError,
+            ConnectionError,
+            TimeoutError,
+        ):
+            raise  # let @retry_with_backoff handle transient errors
+        except Exception as e:
+            logger.error(f"Error ensuring sectors: {type(e).__name__}")
+            return False
+
+    @retry_with_backoff(max_retries=3)
     def apply_sector_labels(self) -> int:
         """
         Apply secondary sector labels (e.g. :Finance, :Healthcare) to all nodes that
@@ -7374,8 +7393,6 @@ class Neo4jClient:
         # 2026-12-23 (S3): only the Campaign's EMPLOYS_TECHNIQUE is written here; the technique links of actors, malware,
         # tools and indicators are the link compiler's (``link_tlp.COMPILED_KINDS``), from the node's facts and the report links.
         campaign_employs_rows: List[Dict[str, Any]] = []
-        tgt_ind_rows: List[Dict[str, Any]] = []
-        tgt_vuln_rows: List[Dict[str, Any]] = []
 
         _dropped_rels = 0
         # 2026-11-28 (build spec B37): rows of a type, or of a type and end, no group below writes, by
@@ -7407,8 +7424,7 @@ class Neo4jClient:
             elif to_type in ("Malware", "ThreatActor", "Campaign"):
                 tk = {**tk, **canonicalize_merge_key(to_type, tk)}
             conf = rel.get("confidence", 0.5)
-            # Originating MISP event id, stamped by parse_attribute /
-            # _build_cross_item_relationships. Threaded into each row dict so the
+            # Originating MISP event id, stamped by parse_attribute. Threaded into each row dict so the
             # Cypher MERGE can accumulate it on r.misp_event_ids[]. Empty/None →
             # the SET clause skips the array append (CASE expression).
             mev = str(rel.get("misp_event_id", "") or "")
@@ -7475,69 +7491,6 @@ class Neo4jClient:
                             "kind": row_kind,
                             "match_type": rel.get("match_type"),
                             "cited_ids": row_cited,
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
-            elif rt == "TARGETS":
-                # Canonical: Indicator → Sector. PR #33 round 12 split the
-                # Vulnerability→Sector path off into a separate ``AFFECTS``
-                # branch (below) — TARGETS now exclusively means
-                # Indicator → Sector.
-                sec = nonempty_graph_string(tk.get("name"))
-                if not sec:
-                    _dropped_rels += 1
-                    continue
-                sec_uuid = compute_node_uuid("Sector", {"name": sec})
-                ft = rel.get("from_type")
-                if ft == "Indicator":
-                    iv = nonempty_graph_string(fk.get("value"))
-                    if iv:
-                        tgt_ind_rows.append(
-                            {
-                                "value": iv,
-                                "sector": sec,
-                                "source": row_source,
-                                "source_refs": row_refs,
-                                "confidence": conf,
-                                "misp_event_id": mev,
-                                "tlp": row_tlp,
-                                "kind": row_kind,
-                                "match_type": rel.get("match_type"),
-                                "sector_uuid": sec_uuid,
-                            }
-                        )
-                    else:
-                        _dropped_rels += 1
-                else:
-                    # TARGETS with non-Indicator from_type is now invalid (Vuln/CVE
-                    # use AFFECTS, Tool→Sector is unsupported here).
-                    logger.debug("Dropping TARGETS row with non-Indicator from_type=%s — use AFFECTS for Vuln/CVE", ft)
-                    _dropped_rels += 1
-            elif rt == "AFFECTS":
-                # Canonical: Vulnerability/CVE → Sector. Replayed against BOTH
-                # labels (q_aff_vuln + q_aff_cve) — Mechanism B uuids mean one
-                # row dict serves both queries (each template reads its
-                # MATCHed node's .uuid directly).
-                sec = nonempty_graph_string(tk.get("name"))
-                if not sec:
-                    _dropped_rels += 1
-                    continue
-                sec_uuid = compute_node_uuid("Sector", {"name": sec})
-                cid = normalize_cve_id_for_graph(fk.get("cve_id"))
-                if cid:
-                    tgt_vuln_rows.append(
-                        {
-                            "cve_id": cid,
-                            "sector": sec,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            "match_type": rel.get("match_type"),
-                            "sector_uuid": sec_uuid,
                         }
                     )
                 else:
@@ -7623,55 +7576,9 @@ class Neo4jClient:
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
         {_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)")}
         """
-        q_tgt_ind = f"""
-        UNWIND $rows AS row
-        MERGE (s:Sector {{name: row.sector}})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = row.sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, row.sector_uuid)
-        WITH row, s
-        MATCH (i:Indicator {{value: row.value}})
-        {_set_clause("i", "s", "MERGE (i)-[r:TARGETS]->(s)")}
-        """
-        # PR #33 round 11 (bugbot LOW): Vulnerability/CVE → Sector edges use
-        # AFFECTS, not TARGETS. TARGETS is reserved for Indicator → Sector
-        # (see q_tgt_ind below + build_relationships.py 7a). Vuln/CVE → Sector
-        # is AFFECTS (build_relationships.py 7b + ARCHITECTURE.md edges table).
-        q_aff_vuln = f"""
-        UNWIND $rows AS row
-        MERGE (s:Sector {{name: row.sector}})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = row.sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, row.sector_uuid)
-        WITH row, s
-        MATCH (v:Vulnerability {{cve_id: row.cve_id}})
-        {_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)")}
-        """
-        q_aff_cve = f"""
-        UNWIND $rows AS row
-        MERGE (s:Sector {{name: row.sector}})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = row.sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, row.sector_uuid)
-        WITH row, s
-        MATCH (v:CVE {{cve_id: row.cve_id}})
-        {_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)")}
-        """
 
-        def _run_rows(
-            session: Any, label: str, query: str, rows: List[Dict[str, Any]], *, count_rows: bool = True
-        ) -> bool:
-            """Run one group; True when it was written. ``count_rows=False`` (a replayed group,
-            counted by ``_count_replayed``) leaves ``total`` / ``failed`` to the caller."""
+        def _run_rows(session: Any, label: str, query: str, rows: List[Dict[str, Any]]) -> bool:
+            """Run one group; True when it was written."""
             nonlocal total, failed, created
             if not rows:
                 return True
@@ -7701,8 +7608,7 @@ class Neo4jClient:
                     # retried or counted as that group's) or, for the last group, logged by the
                     # session's close and the rows counted as written.
                     created += _relationships_created(result.consume())
-                    if count_rows:
-                        total += len(rows)
+                    total += len(rows)
                     return True
                 except Exception as e:
                     last_exc = e
@@ -7715,8 +7621,7 @@ class Neo4jClient:
                             e,
                         )
                         _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
-                        if count_rows:
-                            failed += len(rows)
+                        failed += len(rows)
                         return False
                     if attempt >= max_retries:
                         break
@@ -7744,34 +7649,11 @@ class Neo4jClient:
                 last_exc,
             )
             _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
-            if count_rows:
-                failed += len(rows)
+            failed += len(rows)
             return False
-
-        def _count_replayed(rows: List[Dict[str, Any]], written: bool) -> None:
-            """Count rows replayed against two labels once: written when both statements were."""
-            nonlocal total, failed
-            if written:
-                total += len(rows)
-            else:
-                failed += len(rows)
 
         with self.driver.session() as session:
             _run_rows(session, "EMPLOYS_TECHNIQUE_campaign", q_campaign_employs, campaign_employs_rows)
-            if campaign_employs_rows:
-                query_pause()
-            _run_rows(session, "TARGETS_indicator", q_tgt_ind, tgt_ind_rows)
-            if tgt_vuln_rows:
-                # Same row payload replayed against two labels (Vulnerability + CVE).
-                # No per-label uuid swap is needed anymore — each template's SET
-                # reads its MATCHed node's bound .uuid directly (Mechanism B), so
-                # the same row dict works for both queries.
-                # 2026-11-02: the rows count once (``_count_replayed``), not once per label.
-                query_pause()
-                aff_vuln_ok = _run_rows(session, "AFFECTS_vulnerability", q_aff_vuln, tgt_vuln_rows, count_rows=False)
-                query_pause()
-                aff_cve_ok = _run_rows(session, "AFFECTS_cve", q_aff_cve, tgt_vuln_rows, count_rows=False)
-                _count_replayed(tgt_vuln_rows, aff_vuln_ok and aff_cve_ok)
 
         if failed:
             logger.warning(

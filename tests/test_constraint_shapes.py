@@ -541,6 +541,7 @@ class _RecordingClient:
     """A stand-in for ``Neo4jClient`` that records the schema calls of a startup path."""
 
     last: Optional["_RecordingClient"] = None
+    sectors_ok = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.calls: List[str] = []
@@ -564,6 +565,10 @@ class _RecordingClient:
         self.calls.append("ensure_sources")
         return True
 
+    def ensure_sectors(self) -> bool:
+        self.calls.append("ensure_sectors")
+        return self.sectors_ok
+
     def get_stats(self) -> Dict[str, Any]:
         return {}
 
@@ -579,7 +584,7 @@ class TestStartupPathsSetUpConstraintsFirst:
     Neo4j). Every startup path runs the constraints first."""
 
     def test_the_stand_in_has_the_clients_names(self):
-        for name in (*_SCHEMA_CALLS, "connect", "health_check", "get_stats", "close"):
+        for name in (*_SCHEMA_CALLS, "ensure_sectors", "connect", "health_check", "get_stats", "close"):
             assert callable(getattr(nc.Neo4jClient, name, None)), name
 
     def test_the_sync_connect(self, monkeypatch):
@@ -588,7 +593,18 @@ class TestStartupPathsSetUpConstraintsFirst:
         monkeypatch.setattr(sync, "check_services_available", lambda: (True, "available"))
         monkeypatch.setattr(sync, "health_check_misp", lambda: {"healthy": True})
         assert sync.connect() is True
-        assert client.calls == list(_SCHEMA_CALLS)
+        # 2026-12-24: the Sector nodes too, before any report link is written (the report links only match them).
+        assert client.calls == [*_SCHEMA_CALLS, "ensure_sectors"]
+
+    def test_a_sync_whose_sector_nodes_cannot_be_created_does_not_start(self, monkeypatch):
+        client = _RecordingClient()
+        client.sectors_ok = False
+        sync = rm.MISPToNeo4jSync(neo4j_client=client)
+        monkeypatch.setattr(sync, "check_services_available", lambda: (True, "available"))
+        monkeypatch.setattr(sync, "health_check_misp", lambda: {"healthy": True})
+        monkeypatch.setattr(rm, "record_collection_failure", lambda *a, **k: None)
+        monkeypatch.setattr(rm, "record_collection_success", lambda *a, **k: pytest.fail("no success"))
+        assert sync.connect() is False
 
     def test_the_connection_check(self, monkeypatch, capsys):
         monkeypatch.setattr(nc, "Neo4jClient", _RecordingClient)

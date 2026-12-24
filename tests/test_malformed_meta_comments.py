@@ -160,7 +160,6 @@ def test_one_malformed_attribute_no_longer_fails_its_event():
     written: list = []
     syncer.sync_to_neo4j = lambda items: (written.extend(items), (len(items), 0, []))[1]
     syncer._create_relationships = lambda rels, source_id: 0
-    syncer._write_cross_item_relationships = lambda rels: 0
     attributes = [
         _ioc("OTX_META:null", "203.0.113.1"),
         _ioc('OTX_META:["x"]', "203.0.113.2"),

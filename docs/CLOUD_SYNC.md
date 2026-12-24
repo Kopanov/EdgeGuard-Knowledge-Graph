@@ -207,23 +207,21 @@ Mechanism B requires the endpoint to be MERGEd by an upstream pass that
 stamps `n.uuid`. For nodes that are AUTO-CREATEd inside the same Cypher
 that builds an edge (where there's no upstream MERGE pass), the uuid
 must be precomputed in Python and injected as a parameter / Cypher CASE
-literal. Three places use this:
+literal. Two places use this:
 
-- **Sector** auto-CREATE in `create_misp_relationships_batch`, the sync's
-  writer: each `TARGETS` / `AFFECTS` row carries
-  `sector_uuid = compute_node_uuid("Sector", {"name": sec})`.
-- **Sector** auto-CREATE in `build_relationships.py` steps 7a–7d
-  (Indicator, ThreatActor and Malware TARGETS; Vulnerability/CVE AFFECTS) —
-  the sector uuids are precomputed at module load from `VALID_ZONES` and
-  embedded as a Cypher CASE expression (`_SECTOR_UUID_CASE`); `global` is
-  never linked.
+- **Sector** auto-CREATE in the link compiler (`link_compiler._sector_merge`:
+  `TARGETS` from Indicator, ThreatActor and Malware, `AFFECTS` from CVE and
+  Vulnerability), the sector uuids embedded as a Cypher CASE expression;
+  `global` is never linked. The sync creates the three sectors with the same
+  statement when it connects (`Neo4jClient.ensure_sectors`): the report links
+  match a sector and never create one.
 - **Campaign** auto-CREATE in `enrichment_jobs.build_campaign_nodes` —
   pre-fetch qualifying actor names, compute `compute_node_uuid("Campaign",
   {"name": f"{actor_name} Campaign"})` for each, pass as a `$campaign_uuids`
   map keyed by actor name. The MERGE looks it up via
   `c.uuid = $campaign_uuids[a.name]`.
 
-Same template pattern for all three: `ON CREATE SET <node>.uuid = <expr>`
+Same template pattern for both: `ON CREATE SET <node>.uuid = <expr>`
 plus an idempotent `SET <node>.uuid = coalesce(<node>.uuid, <expr>)`.
 
 ### What about SOURCED_FROM?
@@ -835,6 +833,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The `Sector` nodes of sector links are created in one place, the link compiler.
 - 2026-12-23 — The delta carries no deletions: the link compiler removes the technique links nothing states any more, also at the sync's settle.
 - 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact. Counts follow the code again (27 `<label>_uuid` indexes, 18 batch templates), the schema command runs with `src` on the path, and Recipe 3 runs the ingest as `python src/run_misp_to_neo4j.py`; the uuid example names the writers that stamp it (the six single-item helpers through `merge_node_with_source`, and the batch writers).
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.

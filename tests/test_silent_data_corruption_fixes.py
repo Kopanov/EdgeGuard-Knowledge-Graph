@@ -119,66 +119,30 @@ def test_stix_bundle_carries_no_wall_clock_and_no_env_switch(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _sector_step_inner(name: str) -> str:
-    """The rendered inner statement of a sector step (2026-10-16: one builder for steps 7a-7d)."""
+def test_the_sector_merge_stamps_edgeguard_managed():
+    """Pin: the one statement that creates a Sector node (2026-12-23: the link compiler's, for the TARGETS and AFFECTS
+    links) MUST set ``edgeguard_managed = true`` and the uuid when it creates it. Without the marker, every STIX bundle
+    silently drops the Sector SDO + the relationships to it (the exporter filters with WHERE s.edgeguard_managed = true).
+    On create only: a partner's Sector node of that name stays the partner's."""
+    import link_compiler
+    import link_tlp
+
+    merge = link_compiler._sector_merge("_lc_z")
+    assert merge.startswith("MERGE (e:Sector {name: _lc_z}) ")
+    on_create = merge.split("ON CREATE SET", 1)[1].split("ON MATCH", 1)[0]
+    assert "e.edgeguard_managed = true" in on_create and "e.uuid = " in on_create
+    kinds = [kind for kind in link_tlp.COMPILED_KINDS if kind[2] == "Sector"]
+    assert len(kinds) == 5
+    for kind in kinds:
+        assert merge.strip() in link_compiler.compile_statement(link_compiler.get_kind(kind)), kind
+
+
+def test_no_other_writer_merges_a_sector_for_a_link():
+    """The build and the batch writer merge no Sector node (the alert path keeps its own, with the same marker)."""
     import build_relationships
 
-    return getattr(build_relationships, name).inner
-
-
-def test_sector_merge_in_7a_stamps_edgeguard_managed():
-    """Pin: build_relationships 7a (Indicator → Sector TARGETS) MUST set ``sec.edgeguard_managed = true``
-    on the Sector MERGE. Without it, every STIX bundle silently drops the Sector SDO + the TARGETS SRO
-    (exporter filters with WHERE s.edgeguard_managed = true). Since 2026-10-16 the steps are built by
-    ``_sector_link_statements``, so the rendered statement is checked."""
-    inner = _sector_step_inner("_Q7A_STATEMENTS")
-    assert "MERGE (sec:Sector {name: zone_name})" in inner
-    assert "ON CREATE SET sec.uuid = " in inner and "sec.edgeguard_managed = true" in inner, (
-        "7a Sector MERGE must set sec.edgeguard_managed = true — STIX exporter's WHERE filter drops Sectors without it"
-    )
-
-
-def test_sector_merge_in_7b_stamps_edgeguard_managed():
-    """Same contract for 7b (Vulnerability/CVE → Sector AFFECTS), and for 7c / 7d (actor and malware
-    TARGETS)."""
-    for name in ("_Q7B_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"):
-        inner = _sector_step_inner(name)
-        assert "MERGE (sec:Sector {name: zone_name})" in inner, name
-        assert "sec.edgeguard_managed = true" in inner, f"{name} Sector MERGE must set sec.edgeguard_managed = true"
-
-
-def test_sector_edgeguard_managed_set_on_write():
-    """PR (S5) pre-release cleanup: the sector-backfill migration was
-    deleted (no production graph to migrate — pre-release framework,
-    fresh baseline). The write-time guarantee is now enforced in the
-    code itself: ``build_relationships.py`` sets
-    ``<var>.edgeguard_managed = true`` on every Sector MERGE. This
-    test pins the code-path fix directly instead of pinning a
-    migration artifact that is no longer needed.
-
-    The variable name is intentionally not pinned — both ``s:Sector``
-    and ``sec:Sector`` are valid Cypher; we only care that whatever
-    binding name is chosen also receives the ``edgeguard_managed``
-    stamp.
-    """
-    import re
-
-    path = os.path.join(os.path.dirname(__file__), "..", "src", "build_relationships.py")
-    with open(path) as fh:
-        src = fh.read()
-
-    # Find every Sector MERGE and capture the variable name used.
-    sector_merges = re.findall(r"MERGE \((\w+):Sector", src)
-    assert sector_merges, "build_relationships must MERGE Sector nodes (none found)"
-
-    # Every variable that binds to a Sector MERGE must also receive
-    # the edgeguard_managed = true stamp somewhere in the source —
-    # otherwise the STIX exporter's strict-equality filter drops it.
-    for var in set(sector_merges):
-        assert f"{var}.edgeguard_managed = true" in src, (
-            f"Sector MERGE binds variable '{var}' but '{var}.edgeguard_managed = true' "
-            "is missing — STIX exporter's WHERE filter would silently drop the node"
-        )
+    with open(build_relationships.__file__) as fh:
+        assert "MERGE (sec:Sector" not in (text := fh.read()) and ":Sector {name" not in text
 
 
 # ---------------------------------------------------------------------------

@@ -338,7 +338,6 @@ def _sync(client, attributes, path: str) -> None:
 
     sync = MISPToNeo4jSync(neo4j_client=client)
     sync._create_relationships = lambda rels, source_id: 0
-    sync._write_cross_item_relationships = lambda rels: 0
     getattr(sync, path)("41", EVENT, attributes)
 
 

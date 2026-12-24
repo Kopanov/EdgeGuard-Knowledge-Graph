@@ -19,14 +19,11 @@ import os
 import sys
 from unittest.mock import MagicMock
 
-import pytest
-
 _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from neo4j_client import Neo4jClient  # noqa: E402
-from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -181,83 +178,7 @@ class TestBatchMergeKeys:
 
 
 # ===========================================================================
-# 5. Cross-item relationship keys (from _build_cross_item_relationships)
-# ===========================================================================
-
-
-class TestCrossItemRelKeys:
-    """Verify _build_cross_item_relationships builds correct from_key/to_key.
-
-    Since 2026-12-19 (S2c) no pair is derived from co-membership in a pulse (the link compiler writes INDICATES and
-    ATTRIBUTED_TO from the report links); the builder keeps the zone rows. The key-shape invariant (no ``tag`` in
-    from/to keys) is unchanged for the rows that remain."""
-
-    def _build_rels(self, items):
-        syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        return syncer._build_cross_item_relationships(items)
-
-    def test_actor_technique_employs_not_emitted(self):
-        """Actor × Technique in the same pulse no longer yields
-        EMPLOYS_TECHNIQUE — the link compiler builds that edge from ATT&CK's
-        list of the node, the report links and the facts."""
-        items = [
-            {"type": "actor", "name": "APT28", "tag": "mitre_attck", "pulse_id": "p1"},
-            {"type": "technique", "mitre_id": "T1059", "name": "CLI", "tag": "mitre_attck", "pulse_id": "p1"},
-        ]
-        rels = self._build_rels(items)
-        assert not [r for r in rels if r["rel_type"] == "EMPLOYS_TECHNIQUE"]
-        assert rels == []
-
-    @pytest.mark.parametrize(
-        "items",
-        [
-            [
-                {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
-                {"type": "actor", "name": "TA542", "tag": "misp", "pulse_id": "p1"},
-            ],
-            [
-                {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
-                {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
-            ],
-            [
-                {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
-                {"type": "vulnerability", "cve_id": "CVE-2021-44228", "tag": "nvd", "pulse_id": "p1"},
-            ],
-        ],
-        ids=["malware-actor", "indicator-malware", "indicator-cve"],
-    )
-    def test_the_pulse_pairs_give_no_row(self, items):
-        """2026-12-19 (S2c, build spec S2-6): the pairs of one OTX pulse (ATTRIBUTED_TO, INDICATES to Malware and to
-        CVE) are the link compiler's K5-K7, from the report links; the builder writes no row for them (and never an
-        EXPLOITS row for an Indicator x CVE pair)."""
-        assert self._build_rels(items) == []
-
-    def test_vulnerability_sector_affects_no_tag(self):
-        """PR #33 round 12: Vulnerability → Sector emits ``rel_type="AFFECTS"``
-        (not TARGETS). TARGETS is now reserved exclusively for Indicator →
-        Sector — the dispatcher routes the AFFECTS rows through q_aff_vuln /
-        q_aff_cve which emit AFFECTS edges (canonical schema)."""
-        items = [
-            {
-                "type": "vulnerability",
-                "cve_id": "CVE-2021-44228",
-                "value": "CVE-2021-44228",
-                "tag": "nvd",
-                "zone": ["energy"],
-            },
-        ]
-        rels = self._build_rels(items)
-        aff = [r for r in rels if r["rel_type"] == "AFFECTS" and r["from_type"] == "Vulnerability"]
-        assert len(aff) == 1
-        assert "tag" not in aff[0]["from_key"], f"AFFECTS from_key (Vuln) has tag: {aff[0]['from_key']}"
-
-        # Negative: Vulnerability must NOT emit TARGETS anymore.
-        tgt_vuln = [r for r in rels if r["rel_type"] == "TARGETS" and r["from_type"] == "Vulnerability"]
-        assert len(tgt_vuln) == 0, "Vulnerability → Sector must use AFFECTS, not TARGETS"
-
-
-# ===========================================================================
-# 6. Dedup hypothesis: same entity from 3 sources produces 1 merge call
+# 5. Dedup hypothesis: same entity from 3 sources produces 1 merge call
 # ===========================================================================
 
 
@@ -291,88 +212,7 @@ class TestDedupHypothesis:
 
 
 # ===========================================================================
-# 7. source_id routing: embedded=misp, cross-item=otx_pulse
-# ===========================================================================
-
-
-class TestSourceIdRouting:
-    """Verify report-scoped (cross-item) rels use ``otx_pulse`` so they are
-    distinguishable from attribute-embedded ``misp`` edges (2026-10)."""
-
-    def test_process_event_attributes_source_id_split(self):
-        """Embedded rels → 'misp', cross-item rels → 'otx_pulse'."""
-        syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        syncer.neo4j = MagicMock()
-        syncer.neo4j.merge_indicators_batch.return_value = (2, 0)
-        syncer.stats = {
-            "events_processed": 0,
-            "events_failed": 0,
-            "indicators_synced": 0,
-            "vulnerabilities_synced": 0,
-            "relationships_created": 0,
-            "errors": 0,
-        }
-
-        # Mock _create_relationships to capture source_id
-        source_ids_used = []
-        original_create = syncer._create_relationships if hasattr(syncer, "_create_relationships") else None
-
-        def _mock_create_rels(rels, source_id):
-            source_ids_used.append((source_id, len(rels)))
-            return len(rels)
-
-        syncer._create_relationships = _mock_create_rels
-        syncer.sync_to_neo4j = MagicMock(return_value=(2, 0, []))
-        syncer._build_cross_item_relationships = MagicMock(
-            return_value=[{"rel_type": "INDICATES", "from_type": "Indicator", "to_type": "Malware", "report_id": "p1"}]
-        )
-
-        # Simulate parse_attribute returning items + embedded rels
-        def _mock_parse(attr, event):
-            return (
-                {"indicator_type": "ipv4", "value": attr["value"], "tag": "misp"},
-                [{"rel_type": "TARGETS", "embedded": True}],  # embedded rel
-            )
-
-        syncer.parse_attribute = _mock_parse
-
-        attributes = [
-            {"type": "ip-src", "value": "1.1.1.1"},
-            {"type": "ip-src", "value": "2.2.2.2"},
-        ]
-        full_event = {"Event": {"id": "1"}}
-
-        syncer._process_event_attributes("1", full_event, attributes)
-
-        # Should have 2 _create_relationships calls: embedded rels, then cross-item rels. Since
-        # 2026-10 (relationship provenance) every row names its own feed (``source``); the
-        # call-level id is only the fallback ("misp") for a row without one.
-        assert len(source_ids_used) == 2, f"Expected 2 _create_relationships calls, got {len(source_ids_used)}"
-        assert [s for s, _ in source_ids_used] == ["misp", "misp"]
-
-
-# ===========================================================================
-# 8. Type-based sampling caps
-# ===========================================================================
-
-
-class TestTypeSamplingCaps:
-    """2026-12-19 (S2c): the per-report caps (``_MAX_REPORT_*``) went with the report rows; a large pulse gives no row
-    at all (the link compiler's K6 reads its pairs from the report links)."""
-
-    def test_a_large_pulse_gives_no_row(self):
-        syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        items = [
-            {"type": "indicator", "indicator_type": "ipv4", "value": f"10.0.{i // 256}.{i % 256}", "pulse_id": "big"}
-            for i in range(3000)
-        ]
-        items.append({"type": "malware", "name": "TestMalware", "tag": "misp", "pulse_id": "big"})
-        assert syncer._build_cross_item_relationships(items) == []
-        assert not hasattr(MISPToNeo4jSync, "_MAX_REPORT_INDICATORS")
-
-
-# ===========================================================================
-# 9. Constraint definitions (regression guard)
+# 6. Constraint definitions (regression guard)
 # ===========================================================================
 
 

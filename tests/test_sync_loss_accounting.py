@@ -109,16 +109,6 @@ def _campaign_employs(i: int) -> dict:
     }
 
 
-def _targets(i: int) -> dict:
-    return {
-        "rel_type": "TARGETS",
-        "from_type": "Indicator",
-        "from_key": {"value": f"203.0.113.{i}", "indicator_type": "ipv4"},
-        "to_type": "Sector",
-        "to_key": {"name": "energy"},
-    }
-
-
 class _FakeResponse:
     def __init__(self, payload, status_code: int = 200):
         self.status_code = status_code
@@ -257,22 +247,18 @@ def test_single_item_merge_exception_returns_false_and_counts_one_error():
 
 
 def test_permanently_failed_relationship_rows_are_returned_as_failed():
-    client, calls = _rel_client("[r:TARGETS]")
-    rels = [_campaign_employs(1), _campaign_employs(2), _targets(1), _targets(2), _targets(3)]
-    result = client.create_misp_relationships_batch(rels, source_id="misp")
+    client, calls = _rel_client("[r:EMPLOYS_TECHNIQUE]")
+    result = client.create_misp_relationships_batch([_campaign_employs(i) for i in (1, 2, 3)], source_id="misp")
     assert isinstance(result, RelationshipBatchResult)
-    assert result == 2, "written rows keep the int semantics"
-    assert result.failed == 3
-    assert result + 1 == 3, "arithmetic on the result behaves like an int"
-    assert len(calls) == 2, "one UNWIND per populated group; the failing group is not retried"
+    assert (result, result.failed) == (0, 3), "no row was written and every row is counted"
+    assert len(calls) == 1, "the failing group is not retried"
 
 
 def test_fully_successful_relationship_batch_reports_zero_failed():
     client, _calls = _rel_client("no-query-matches-this")
-    rels = [_campaign_employs(1), _targets(1)]
-    result = client.create_misp_relationships_batch(rels, source_id="misp")
-    assert result == 2
-    assert result.failed == 0
+    result = client.create_misp_relationships_batch([_campaign_employs(1), _campaign_employs(2)], source_id="misp")
+    assert (result, result.failed) == (2, 0)
+    assert result + 1 == 3, "arithmetic on the result behaves like an int"
 
 
 def test_sync_records_relationships_failed_with_a_warning(monkeypatch, caplog):

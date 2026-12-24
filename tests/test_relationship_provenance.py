@@ -212,35 +212,6 @@ class TestSyncStampsFeedAndRecord:
         assert rows[0]["source"] == "misp"
         assert "source_refs" not in rows[0]
 
-    def test_no_report_rows_and_the_zone_rows_name_the_item_feed(self):
-        # 2026-12-19 (S2c): the report rows are gone (the link compiler writes INDICATES and ATTRIBUTED_TO).
-        sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        items = [
-            {
-                "type": "indicator",
-                "indicator_type": "ipv4",
-                "value": "1.2.3.4",
-                "pulse_id": "P1",
-                "tag": "alienvault_otx",
-                "misp_event_id": "9",
-                "source_refs": ["alienvault_otx:P1"],
-            },
-            {"type": "malware", "name": "emotet", "pulse_id": "P1", "tag": "alienvault_otx", "misp_event_id": "9"},
-            {
-                "type": "indicator",
-                "indicator_type": "url",
-                "value": "http://x",
-                "zone": ["energy"],
-                "tag": "urlhaus",
-                "misp_event_id": "9",
-                "source_refs": ["urlhaus:55"],
-            },
-        ]
-        rels = sync._build_cross_item_relationships(items)
-        assert not [r for r in rels if r["rel_type"] == "INDICATES"]
-        targets = [r for r in rels if r["rel_type"] == "TARGETS"]
-        assert targets and targets[0]["source"] == "urlhaus" and targets[0]["source_refs"] == ["urlhaus:55"]
-
     def test_dedupe_keeps_every_record_of_the_duplicates(self):
         items = [
             {
@@ -269,8 +240,7 @@ class TestSyncStampsFeedAndRecord:
 class TestWriters:
     def test_batch_writer_accumulates_feed_refs_and_events_never_a_single_source_id(self):
         client, calls = _client_with_fake_driver()
-        # 2026-12-19 (S2c): INDICATES Indicator->Malware is the link compiler's; an OTX row of a kind the writer
-        # still writes stands in.
+        # The Campaign's technique row is the one kind the batch writer writes.
         rows = [
             {
                 "rel_type": "EMPLOYS_TECHNIQUE",
@@ -284,12 +254,12 @@ class TestWriters:
                 "match_type": "otx_pulse",
             },
             {
-                "rel_type": "TARGETS",
-                "from_type": "Indicator",
-                "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-                "to_type": "Sector",
-                "to_key": {"name": "energy"},
-                "match_type": "zone_classification",
+                "rel_type": "EMPLOYS_TECHNIQUE",
+                "from_type": "Campaign",
+                "from_key": {"name": "operation two"},
+                "to_type": "Technique",
+                "to_key": {"mitre_id": "T1566"},
+                "match_type": "misp_attribute_tag",
             },
         ]
         client.create_misp_relationships_batch(rows, source_id="misp")
@@ -308,26 +278,17 @@ class TestWriters:
         )
 
     def test_batch_writer_canonicalises_the_feed_and_drops_source_id(self):
-        """2026-12-19 (S1b): the single-item sector writers are gone; the batch writer covers both sector links."""
         client, calls = _client_with_fake_driver()
-        indicator_row = {
-            "rel_type": "TARGETS",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
-            "match_type": "zone_classification",
+        row = {
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "Campaign",
+            "from_key": {"name": "operation one"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1059"},
+            "match_type": "otx_pulse",
         }
-        cve_row = {
-            "rel_type": "AFFECTS",
-            "from_type": "CVE",
-            "from_key": {"cve_id": "CVE-2024-1234"},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
-            "match_type": "zone_classification",
-        }
-        client.create_misp_relationships_batch([indicator_row], source_id="otx")
-        client.create_misp_relationships_batch([cve_row], source_id="cisa")
+        client.create_misp_relationships_batch([row], source_id="otx")
+        client.create_misp_relationships_batch([row], source_id="cisa")
         assert calls, "the batch writer ran no query"
         for query, _params in calls:
             assert "r.source_id" not in query
@@ -365,24 +326,9 @@ class TestWriters:
 
 # --------------------------------------------------------------------------- build steps
 class TestBuildSteps:
-    def test_every_step_writes_all_three_lists(self, monkeypatch):
-        steps = _render_build_steps(monkeypatch)
-        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5,
-        # 5b, 6, 6b, 8, 9, 9b and 10 are compiled by the link compiler (no APOC statement).
-        assert len(steps) == 4
-        for label, _outer, inner in steps:
-            assert ".sources = apoc.coll.toSet(" in inner, label
-            assert ".source_refs = apoc.coll.toSet(" in inner, label
-            assert ".misp_event_ids = apoc.coll.toSet(" in inner, label
-            assert "source_id =" not in inner and "source_ids" not in inner, label
-            assert "'" not in inner, f"{label}: inner queries run inside single quotes in apoc.periodic.iterate"
-
-    def test_steps_name_the_feed_that_asserts_them(self, monkeypatch):
-        steps = {label: inner for label, _o, inner in _render_build_steps(monkeypatch)}
-        # The same-pulse and family links, every technique link and ATT&CK's software links are the link compiler's.
-        assert not [k for k in steps if "USES_MALWARE" in k or "USES_TOOL" in k or '["mitre_attck"]' in steps[k]]
-        assert not [k for k in steps if "Technique" in k or "same pulse" in k or '["alienvault_otx"]' in steps[k]]
-        assert not [k for k in steps if "EXPLOITS" in k]
+    def test_no_step_writes_a_link_with_a_statement_of_its_own(self, monkeypatch):
+        """2026-12-23: the sector steps 7a-7d were the last; the link compiler writes the links of every step."""
+        assert _render_build_steps(monkeypatch) == []
 
     def test_event_cap_matches_the_build_constant(self):
         assert rp.MAX_EVENT_IDS_PER_EDGE == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE

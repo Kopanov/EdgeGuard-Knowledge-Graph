@@ -22,6 +22,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import link_records  # noqa: E402
 import link_tlp  # noqa: E402
+import source_registry  # noqa: E402
 from canonical_threat_actors import (  # noqa: E402
     OTX_REPORT_REF_PREFIX,
     canonical_actor_names,
@@ -72,6 +73,9 @@ class Edge:
     events: List[str] = field(default_factory=list)
     corrupt: List[str] = field(default_factory=list)
     corrupt_facts: List[str] = field(default_factory=list)
+    zones: Optional[List[str]] = None  # an edge without entries: the sectors its records gave (2026-12-23)
+    stated_zones: List[str] = field(default_factory=list)
+    stated_refs: List[str] = field(default_factory=list)
 
 
 def skips_entries(e: Edge) -> bool:
@@ -158,6 +162,9 @@ def folded(e: Edge) -> Dict[str, Any]:
         "source_refs": sorted({str(r) for x in recs for r in x.get("r") or []}),
         "misp_event_ids": sorted({str(x["e"]) for x in recs if x.get("e") is not None}),
         "tlp": link_tlp.strictest_total(x.get("l") for x in recs) if recs else None,
+        "zones": sorted({z for x in recs for z in x.get("z") or []}) or None,
+        "stated_zones": sorted({z for x in recs for z in x.get("sz") or []}) or None,
+        "stated_refs": sorted({z for x in recs for z in x.get("sr") or []}) or None,
     }
 
 
@@ -195,6 +202,8 @@ def write_world(driver, world: World, label: str) -> None:
                     props["source_refs"] = e.refs
                 if e.events:
                     props["misp_event_ids"] = e.events
+                if e.zones is not None:
+                    props.update(zones=e.zones, stated_zones=e.stated_zones, stated_refs=e.stated_refs)
                 session.run(
                     f"MATCH (n:{n.label}:{label} {{uuid: $u}}), (s:Source:{label} {{source_id: $f}}) "
                     "CREATE (n)-[r:SOURCED_FROM]->(s) SET r = $p",
@@ -300,15 +309,17 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
                 closed = link_records.is_closed_entry(x)
                 out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": closed})
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])), b=lost)
+                out[-1].update({k: list(x.get(k) or []) for k in ("z", "sz", "sr")})
                 out[-1]["states"] = True
         elif e.facts is None and not e.corrupt_facts:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
                 out.append({"l": level, "r": [ref] if ref else [], "x": False, "es": list(e.events)})
                 out[-1].update(f=e.feed, mf=None, pf=[], b=False, states=True)
+                out[-1].update(z=list(e.zones or []), sz=list(e.stated_zones), sr=list(e.stated_refs))
         if lost:
             out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
-            out[-1].update(f=e.feed, mf=None, pf=[], b=True, states=False)
+            out[-1].update(f=e.feed, mf=None, pf=[], b=True, states=False, z=[], sz=[], sr=[])
     return out
 
 
@@ -864,6 +875,78 @@ def tagged(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List
     """K8 and K9: the CVE tags of an indicator's own attribute. A fact says ``Vulnerability`` for both kinds; each end
     node with the CVE id gets a link, every finding of one CVE too."""
     return facts(world, kind, levels, names_of=lambda end: [end.props["cve_id"]], named="Vulnerability")
+
+
+def sectors(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """The sector kinds (2026-12-23): each record gives the sectors of its zones. A sector its source stated rests on the
+    refs that stated it (``sr``), any other on all refs of the record; a guess from the text of a record that cites
+    several reports reads at the strictest one's level, and when that is restricted rests on the reports of that level. An indicator's and a CVE's sector tag is a fact. A
+    finding (K21) has the sectors of its CVE."""
+    if kind[1] == "Vulnerability":
+        of_cve = sectors(world, ("AFFECTS", "CVE", "Sector"), levels)
+        cves = {n.uuid: n.props.get("cve_id") for n in world.of("CVE")}
+        findings = [n for n in world.of("Vulnerability") if n.props.get("cve_id")]
+        return {
+            (n.uuid, sector): [dict(x) for x in xs]
+            for (cve, sector), xs in of_cve.items()
+            for n in findings
+            if n.props["cve_id"] == cves[cve]
+        }
+    tagged_kind = kind[1] in ("Indicator", "CVE")
+    out = facts(world, kind, levels, names_of=lambda end: [end.name]) if tagged_kind else {}
+    ends = {n.name: n.uuid for n in world.of("Sector")}
+    for n in world.of(kind[1]):
+        for rec in records_of(n):
+            for zone in ("energy", "finance", "healthcare"):
+                if not rec["states"] or zone not in rec["z"]:
+                    continue
+                label, conf = "zone_classification", 0.5
+                if zone in rec["sz"] and (kind[0], rec["f"]) == ("TARGETS", OTX):
+                    label, conf = "otx_industries", 0.6
+                if zone in rec["sz"] and (kind[0], rec["f"]) == ("AFFECTS", "cisa_ics"):
+                    label, conf = "advisory_sector", 0.9
+                given = [x[len(zone) + 1 :] for x in rec["sr"] if x.startswith(zone + "|")]
+                for ref in given or rec["r"] or [None]:
+                    for y in asserted(rec, rec["b"] and covered(ref, rec["f"], levels)):
+                        lo = ord_of(y["l"])
+                        rp = world.reports.get(ref) if ref is not None and link_tlp.is_report_ref(ref) else None
+                        events = [str(v) for v in rp.events] if rp is not None else rec["es"]
+                        if ref is not None and link_tlp.is_report_ref(ref):
+                            level = levels.raised(y, ref, levels.map_ord(ref, lo))
+                            if not given:
+                                folded_in = [r for r in rec["r"] if link_tlp.is_report_ref(r)]
+                                strictest = max([level, *(levels.map_ord(r, lo) for r in folded_in)])
+                                if level < strictest and strictest >= AMBER:
+                                    continue
+                                level = strictest
+                            x = _a("zones", "R", ref, level, events, False, rec["f"], label, conf)
+                        else:
+                            level = max(lo, AMBER) if y["x"] else lo
+                            x = _a("zones", "F", ref or rec["f"], level, events, False, rec["f"], label, conf)
+                        _add(out, n.uuid, ends[zone], x)
+    return out
+
+
+def item_sector_links(*items: Mapping[str, Any]) -> Dict[Tuple[str, str], Tuple[str, float, List[str], List[str]]]:
+    """The sector links the kinds give one node that the sync's parsed *items* (one entity) write: by ``(type, sector)``
+    the label and confidence of the strongest assertion, the feeds and the record refs of all. Each item is an edge to its
+    feed with the record and the facts the sync puts on it (``item["records"]``, ``item["facts"]``)."""
+    labels = {"vulnerability": "CVE", "malware": "Malware", "actor": "ThreatActor"}
+    (label,) = {labels.get(str(i.get("type")), "Indicator") for i in items}
+    world = World()
+    node = world.add(label, "n")
+    for i in items:
+        feed = source_registry.canonical_source_id(i["tag"])
+        node.edges.append(Edge(feed, records=list(i["records"]), facts=list(i.get("facts") or [])))
+    for sector in ("energy", "finance", "healthcare"):
+        world.add("Sector", sector, sector)
+    rel_type = "AFFECTS" if label == "CVE" else "TARGETS"
+    out = {}
+    for (_n, sector), xs in sectors(world, (rel_type, label, "Sector"), Levels.of(link_tlp.EMPTY_LINK_LEVELS)).items():
+        best = max(xs, key=lambda x: (x["conf"], x["label"]))
+        refs = sorted({x["key"] for x in xs if x["key"] != x["feed"]})
+        out[(rel_type, sector)] = (best["label"], best["conf"], sorted({x["feed"] for x in xs}), refs)
+    return out
 
 
 def lazy(xs: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:

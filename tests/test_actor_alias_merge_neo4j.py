@@ -358,22 +358,22 @@ class TestMergeOnNeo4j:
         ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is stronger. Two
         equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two entries of one key
         keep the most restrictive. The merge combines no own link of a kind the link compiler writes (the compile after
-        the merge writes it from its inputs), so the rule is shown on one it does not write, an actor's ``TARGETS``. No writer
-        gives this kind cited ids; the test sets them, since the rule covers them."""
+        the merge writes it from its inputs), and the compiler writes every kind an actor has, so the rule is shown on
+        a partner's links (no ``edgeguard_managed``), an actor's ``TARGETS``. The test sets the values the rule covers."""
         client, driver = graph
         with driver.session() as session:
             session.run(
                 f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
                 "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, r.sources = ['alienvault_otx'], "
                 "r.source_refs = ['alienvault_otx:p3'], r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
-                "r.edgeguard_managed = true, r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
+                "r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
                 "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
                 "r.cited_ids = ['T1193'], r.created_at = datetime($open), r.imported_at = datetime($open)",
                 open=OPEN_TIME,
             )
             session.run(
                 f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
-                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
+                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
                 "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
                 "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated', "
                 "r.cited_ids = ['T9999'], r.created_at = datetime($amber), r.imported_at = datetime($amber)",
@@ -395,20 +395,16 @@ class TestMergeOnNeo4j:
             OPEN_TIME[:10],
             OPEN_TIME[:10],
         )
-        # L1-T17: 17z1, 17z2, 18a and 18b find no defect on the collapsed link.
-        from link_tlp_fixtures import assert_link_checks_pass
-
-        assert_link_checks_pass(driver, TARGETS_SECTOR)
 
     def test_an_amber_only_canonical_link_takes_the_open_duplicate_s_cited_ids_and_times(self, graph):
         """0.5: the roles of the test above swapped. The canonical's link rests only on an amber record, the duplicate's
-        on an open one: the collapsed link has the open edge's label, cited ids (none) and times."""
+        on an open one: the collapsed link has the open edge's label, cited ids (none) and times. A partner's links."""
         client, driver = graph
         with driver.session() as session:
             session.run(
                 f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
                 "SET r.match_type = 'coreideas_curated', r.confidence_score = 0.95, "
-                "r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
+                "r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
                 "r.restricted_refs = ['amber|alienvault_otx:pa'], r.restricted_event_ids = ['7'], "
                 "r.cited_ids = ['T9999'], r.created_at = datetime($amber), r.imported_at = datetime($amber)",
                 amber=AMBER_TIME,
@@ -417,7 +413,6 @@ class TestMergeOnNeo4j:
                 f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
                 "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, "
                 "r.sources = ['alienvault_otx'], r.source_refs = ['alienvault_otx:pw'], r.misp_event_ids = ['8'], "
-                "r.edgeguard_managed = true, "
                 "r.created_at = datetime($open), r.imported_at = datetime($open)",
                 open=OPEN_TIME,
             )

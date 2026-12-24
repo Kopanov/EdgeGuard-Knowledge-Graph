@@ -147,9 +147,9 @@ def test_the_single_item_merge_lands_on_the_stored_node(client, raw_driver):
 
 
 def test_every_link_writer_matches_the_stored_node(client, raw_driver):
-    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the pasted spelling reaches the sector through
-    # the batch writer. 2026-12-19 (S2c, S2-6): the link compiler writes INDICATES (K6, K7) from the stored node's
-    # records; the batch writer drops a row of it, whatever its spelling.
+    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone. 2026-12-19 (S2c, S2-6) and 2026-12-23: the link
+    # compiler writes every link of an indicator from the stored node's records; the batch writer drops its rows,
+    # whatever their spelling.
     written = client.create_misp_relationships_batch(
         [
             {
@@ -188,7 +188,7 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
         source_id="alienvault_otx",
     )
     assert written.failed == 0
-    assert written.unknown_type == 2, "both INDICATES rows dropped"
+    assert written.unknown_type == 3, "every row dropped"
     with raw_driver.session() as session:
         links = sorted(
             (r["t"], r["target"])
@@ -198,7 +198,7 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
                 v=STORED,
             )
         )
-    assert links == [("TARGETS", "finance")]
+    assert links == []
 
 
 def test_the_alert_path_merges_onto_the_stored_node(client, raw_driver):

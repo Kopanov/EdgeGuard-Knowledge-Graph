@@ -59,8 +59,6 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
@@ -72,32 +70,19 @@ if str(SRC) not in sys.path:
 # ===========================================================================
 
 
-class TestIndicatorCanonicalizationInBatchDispatch:
-    """When ``create_misp_relationships_batch`` builds row dicts for
-    Indicator-from relationships, the Indicator ``value`` MUST be
-    canonicalized via ``canonicalize_merge_key`` so it matches the
-    canonicalized value that ``merge_indicators_batch`` stored on
-    the node. Without this, mixed-case MISP data silently drops
-    edges."""
+class TestCampaignCanonicalizationInBatchDispatch:
+    """``create_misp_relationships_batch`` canonicalises the natural key of a row's ends with ``canonicalize_merge_key``,
+    so the MATCH finds the node the node writers stored. 2026-12-23: no row of the batch writer starts at an Indicator any
+    more (the link compiler reads the indicator's own records); the Campaign row stays."""
 
-    def _make_client(self):
-        """Build a ``Neo4jClient`` without connecting.  We don't need
-        a live driver — the dispatch loop runs in Python before any
-        Cypher is sent."""
+    def test_a_campaign_row_has_the_canonical_name(self):
         from neo4j_client import Neo4jClient
+        from node_identity import canonicalize_merge_key
 
-        client = Neo4jClient.__new__(Neo4jClient)
-        # Satisfy attribute access — the dispatch doesn't touch the driver.
-        client.driver = MagicMock()
-        # Make session.run capture the params dict passed to it
-        self._captured_rows: list = []
+        captured: list = []
 
         def capture(query, **kwargs):
-            # The batch helper passes ``rows=...``; capture and return
-            # a fake result with .consume() shape.
-            rows = kwargs.get("rows")
-            if rows is not None:
-                self._captured_rows.append((query, list(rows)))
+            captured.append((query, list(kwargs.get("rows") or [])))
             result = MagicMock()
             result.consume.return_value.counters.relationships_created = 0
             return result
@@ -106,59 +91,24 @@ class TestIndicatorCanonicalizationInBatchDispatch:
         session.run = capture
         session.__enter__ = lambda s: s
         session.__exit__ = lambda *a: False
+        client = Neo4jClient.__new__(Neo4jClient)
+        client.driver = MagicMock()
         client.driver.session.return_value = session
-        return client
-
-    def test_targets_sector_row_has_canonicalized_value(self):
-        """TARGETS Indicator→Sector: mixed-case IPv4 stays canonical
-        (already lowercase, but run the pipeline to prove no regression)."""
-        client = self._make_client()
-
-        relationships = [
-            {
-                "rel_type": "TARGETS",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "domain", "value": "Example.COM"},
-                "to_type": "Sector",
-                "to_key": {"name": "healthcare"},
-                "confidence": 0.6,
-                "misp_event_id": "17",
-            }
-        ]
-        client.create_misp_relationships_batch(relationships, source_id="otx")
-
-        tgt_rows = []
-        for query, rows in self._captured_rows:
-            if "TARGETS" in query and "Sector" in query:
-                tgt_rows.extend(rows)
-
-        assert tgt_rows
-        row = tgt_rows[0]
-        assert row["value"] == "example.com", (
-            f"Domain indicator value must be canonicalized (lowercase); got {row['value']!r}"
-        )
-
-    @pytest.mark.parametrize(
-        "kind, value",
-        [("sha1", "ABCDEF1234567890" * 2 + "BADF00D1"), ("sha256", "DEADBEEF" * 8)],
-        ids=["sha1", "sha256"],
-    )
-    def test_a_hash_row_has_canonicalized_value(self, kind, value):
-        """A mixed-case hash is lowercased before the MATCH. 2026-12-23: TARGETS is the batch writer's one Indicator row
-        (the link compiler writes INDICATES and EXPLOITS from the indicator's own records)."""
-        client = self._make_client()
         row = {
-            "rel_type": "TARGETS",
-            "from_type": "Indicator",
-            "from_key": {"indicator_type": kind, "value": value},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "Campaign",
+            "from_key": {"name": "  Operation One "},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1059"},
             "confidence": 0.6,
-            "misp_event_id": "99",
+            "misp_event_id": "17",
         }
-        client.create_misp_relationships_batch([row], source_id="nvd")
-        rows = [r for query, batch in self._captured_rows if "TARGETS" in query for r in batch]
-        assert [r["value"] for r in rows] == [value.lower()]
+        client.create_misp_relationships_batch([row], source_id="otx")
+        rows = [r for query, batch in captured if "EMPLOYS_TECHNIQUE" in query for r in batch]
+        assert [r["campaign"] for r in rows] == [
+            canonicalize_merge_key("Campaign", {"name": "  Operation One "})["name"]
+        ]
+        assert rows[0]["campaign"] != row["from_key"]["name"]
 
 
 # 2026-12-19 (S1b): the single-item link writers are gone; the batch dispatch below is the one path.

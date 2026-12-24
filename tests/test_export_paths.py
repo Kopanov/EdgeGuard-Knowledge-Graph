@@ -1271,6 +1271,11 @@ class TestDocumentation:
             ("EXPLOITS", "Malware", "CVE"),
             ("EXPLOITS", "Indicator", "Vulnerability"),
             ("EXPLOITS", "Indicator", "CVE"),
+            ("TARGETS", "Indicator", "Sector"),
+            ("TARGETS", "ThreatActor", "Sector"),
+            ("TARGETS", "Malware", "Sector"),
+            ("AFFECTS", "CVE", "Sector"),
+            ("AFFECTS", "Vulnerability", "Sector"),
         )
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):

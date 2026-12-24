@@ -360,15 +360,27 @@ def _partner_held(spec: LinkKind, start: str, end: str) -> str:
 
 
 def _sector_merge(zone: str) -> str:
-    """Cypher: ``MERGE`` the ``Sector`` named *zone* as ``e`` (0.6.2.2.4, as ``build_relationships`` steps 7a-7d do):
-    stamped EdgeGuard's on create only, its uuid the deterministic one of ``node_identity``."""
+    """Cypher: ``MERGE`` the ``Sector`` named *zone* as ``e`` (0.6.2.2.4): stamped EdgeGuard's on create only, its uuid
+    the deterministic one of ``node_identity``. 2026-12-23: an existing node is written only when it lacks its uuid, or
+    is a partner's not yet marked as enriched: every pair of every pass comes here, and a pass that changes no link
+    writes nothing."""
     uuid_case = f"CASE {zone} " + " ".join(f'WHEN "{z}" THEN "{u}"' for z, u in _sector_uuids().items()) + " END"
     return (
         f"MERGE (e:Sector {{name: {zone}}}) "
-        f"ON CREATE SET e.uuid = {uuid_case}, e.edgeguard_managed = true, e.first_imported_at = datetime() "
-        "ON MATCH SET e.edgeguard_enriched = CASE WHEN e.edgeguard_managed = true THEN e.edgeguard_enriched ELSE true END "
-        f"SET e.uuid = coalesce(e.uuid, {uuid_case}), e.last_updated = datetime() "
+        f"ON CREATE SET e.uuid = {uuid_case}, e.edgeguard_managed = true, e.first_imported_at = datetime(), "
+        "e.last_updated = datetime() "
+        "FOREACH (_lc_w IN CASE WHEN e.uuid IS NULL OR "
+        "(coalesce(e.edgeguard_managed, false) <> true AND coalesce(e.edgeguard_enriched, false) <> true) "
+        "THEN [1] ELSE [] END | "
+        f"SET e.uuid = coalesce(e.uuid, {uuid_case}), e.last_updated = datetime(), "
+        "e.edgeguard_enriched = CASE WHEN e.edgeguard_managed = true THEN e.edgeguard_enriched ELSE true END) "
     )
+
+
+# 2026-12-24: the ``Sector`` nodes of ``SECTOR_ZONES``, which ``Neo4jClient.ensure_sectors`` creates when the sync
+# connects. The report links only match a sector, and the report phase runs before the first compile: on an empty graph
+# they found none, and every report's sector link waited for the next full sync.
+ENSURE_SECTORS = f"UNWIND {_cy_list(SECTOR_ZONES)} AS _lc_z {_sector_merge('_lc_z')}RETURN count(e) AS sectors"
 
 
 def _pair_rows(spec: LinkKind, *, write: bool) -> str:

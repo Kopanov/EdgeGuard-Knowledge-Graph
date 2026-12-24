@@ -209,6 +209,11 @@ COMPILED_KINDS: Tuple[Kind, ...] = (
     ("EXPLOITS", "Malware", "CVE"),
     ("EXPLOITS", "Indicator", "Vulnerability"),
     ("EXPLOITS", "Indicator", "CVE"),
+    ("TARGETS", "Indicator", "Sector"),
+    ("TARGETS", "ThreatActor", "Sector"),
+    ("TARGETS", "Malware", "Sector"),
+    ("AFFECTS", "CVE", "Sector"),
+    ("AFFECTS", "Vulnerability", "Sector"),
 )
 
 # The defect classes of check 18e, in report order (2026-12-22: the one list, read by ``link_compiler.check_kind`` and

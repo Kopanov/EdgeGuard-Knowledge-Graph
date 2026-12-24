@@ -44,15 +44,13 @@ TYPE_ERROR = "Neo.ClientError.Statement.TypeError"  # terminal
 INDICATOR_BATCH = "MERGE (n:Indicator"
 MALWARE_MERGE = "MERGE (n:Malware"
 SOURCED_FROM_UPSERT = "MERGE (n)-[r:SOURCED_FROM]->(s)"
-# Two groups of the batch writer, in the order it runs them (the links of the link compiler's kinds have no group).
-FIRST_GROUP = "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"
-LAST_GROUP = "MERGE (i)-[r:TARGETS]->(s)"
+# The batch writer's one group (the links of the link compiler's kinds have none).
+GROUP = "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"
 
 
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch):
     monkeypatch.setattr(nc.time, "sleep", lambda *_a, **_k: None)
-    monkeypatch.setattr(nc, "query_pause", lambda *_a, **_k: None)
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda *_a, **_k: None)
     monkeypatch.delenv("EDGEGUARD_DISABLE_MERGE_COUNTER_INSPECTION", raising=False)
 
@@ -84,14 +82,12 @@ def _indicators(n: int = 3):
 
 
 def _relationships():
-    """Two campaign EMPLOYS_TECHNIQUE rows, then one indicator TARGETS row: two groups, run in that order."""
+    """Two campaign EMPLOYS_TECHNIQUE rows, the one kind of link the batch writer writes."""
     return [
         {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation one"},
          "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "misp_attribute_tag"},
         {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation two"},
          "to_type": "Technique", "to_key": {"mitre_id": "T1566"}, "match_type": "misp_attribute_tag"},
-        {"rel_type": "TARGETS", "from_type": "Indicator", "from_key": {"value": "203.0.113.1", "indicator_type": "ipv4"},
-         "to_type": "Sector", "to_key": {"name": "energy"}, "match_type": "zone_classification"},
     ]  # fmt: skip
 
 
@@ -458,48 +454,31 @@ class TestCveSubWrites:
 
 
 class TestRelationshipGroups:
-    """``create_misp_relationships_batch``: the groups share one session; each group's error is its own."""
+    """``create_misp_relationships_batch``: its one group's error is retried or counted. 2026-12-23: the sector groups,
+    which shared its session, are gone (the link compiler writes those links)."""
 
-    def test_a_deadlock_on_a_middle_group_retries_that_group(self, bolt):
-        server, client = bolt(fail(FIRST_GROUP, DEADLOCK))
+    def test_a_deadlock_is_retried(self, bolt):
+        server, client = bolt(fail(GROUP, DEADLOCK))
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (3, 0)
-        assert count(server.runs, FIRST_GROUP) == 2, "the first group is sent again, not the second"
-        assert count(server.committed, FIRST_GROUP) == 1
-        assert count(server.runs, LAST_GROUP) == 1
+        assert (int(result), result.failed) == (2, 0)
+        assert count(server.runs, GROUP) == 2
+        assert count(server.committed, GROUP) == 1
 
-    def test_a_deadlock_on_the_last_group_is_retried(self, bolt):
-        server, client = bolt(fail(LAST_GROUP, DEADLOCK))
-        result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (3, 0)
-        assert count(server.runs, LAST_GROUP) == 2
-        assert count(server.committed, LAST_GROUP) == 1
-
-    def test_a_terminal_error_is_charged_to_its_own_group(self, bolt, caplog):
-        server, client = bolt(fail(FIRST_GROUP, TYPE_ERROR))
+    def test_a_terminal_error_fails_the_rows_of_the_group(self, bolt, caplog):
+        server, client = bolt(fail(GROUP, TYPE_ERROR))
         with caplog.at_level(logging.ERROR, logger="neo4j_client"):
             result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (1, 2), "the two rows of the first group failed, the second was written"
-        assert count(server.committed, LAST_GROUP) == 1
+        assert (int(result), result.failed, result.created) == (0, 2, 0)
+        assert (count(server.runs, GROUP), count(server.committed, GROUP)) == (1, 0), "not sent again"
         (line,) = [r.getMessage() for r in caplog.records if "[BATCH-PERMANENT-FAILURE]" in r.getMessage()]
         assert "EMPLOYS_TECHNIQUE_campaign (2 rows)" in line
 
-    def test_a_terminal_error_on_the_last_group_is_counted(self, bolt):
-        server, client = bolt(fail(LAST_GROUP, TYPE_ERROR))
-        result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (2, 1)
-
-    def test_created_is_read_from_each_group_s_counters(self, bolt):
-        """2026-11-02: the fake server reports one relationship created per statement, so the two groups
-        (three rows) created 2; the ``int`` value stays the rows written."""
+    def test_created_is_read_from_the_counters(self, bolt):
+        """2026-11-02: the fake server reports one relationship created per statement, so the group's two rows created
+        1; the ``int`` value stays the rows written."""
         _server, client = bolt()
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed, result.created) == (3, 0, 2)
-
-    def test_a_failed_group_creates_nothing(self, bolt):
-        _server, client = bolt(fail(FIRST_GROUP, TYPE_ERROR))
-        result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed, result.created) == (1, 2, 1)
+        assert (int(result), result.failed, result.created) == (2, 0, 1)
 
 
 class TestOtherWrites:
@@ -509,6 +488,13 @@ class TestOtherWrites:
         monkeypatch.setattr(nc, "SOURCES", {"alienvault_otx": nc.SOURCES["alienvault_otx"]})
         server, client = bolt(fail("MERGE (s:Source {source_id: $source_id})", TYPE_ERROR))
         assert client.ensure_sources() is False
+
+    def test_ensure_sectors_reports_a_failed_write(self, bolt):
+        """2026-12-24: the sync does not start without its Sector nodes."""
+        _server, client = bolt(fail("MERGE (e:Sector {name: _lc_z})", TYPE_ERROR))
+        assert client.ensure_sectors() is False
+        _server, client = bolt()
+        assert client.ensure_sectors() is True
 
     def test_a_failed_constraint_is_charged_to_itself_and_the_next_is_created(self, bolt):
         server, client = bolt(fail("CREATE CONSTRAINT indicator_key", TYPE_ERROR))

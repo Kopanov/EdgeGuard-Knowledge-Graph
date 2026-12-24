@@ -8,8 +8,8 @@ A link to a ``Sector`` node says one of two things:
 
 The relationship types are unchanged (the ResilMesh contract). What a link rests on is its evidence
 label, ``r.match_type``, with a confidence that follows from the label through one fixed table
-(``LABEL_CONFIDENCE``), whoever writes the link: the MISP → Neo4j sync (one row per attribute and zone)
-and ``build_relationships`` (Q7a-Q7d, from the node's zones) therefore agree.
+(``LABEL_CONFIDENCE``). The link compiler writes the links (``link_kinds``, from the sectors of each
+source record and the sector tags).
 
 * ``zone_classification`` (0.5): EdgeGuard's own inference from text (sector keywords in an NVD
   description, CPE vendors and products, the KEV vendor and product, OTX pulse text, a feed's malware

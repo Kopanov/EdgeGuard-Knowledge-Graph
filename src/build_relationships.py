@@ -9,16 +9,15 @@ to prevent false positives (e.g., "APT" matching "AP").
 
 import os
 import sys
-from typing import Any, Dict, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import logging
 
-from config import VALID_ZONES
 from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures
-from node_identity import _REJECTED_PLACEHOLDER_NAMES, compute_node_uuid
+from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from query_pause import query_pause
 
 
@@ -73,11 +72,6 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
-from relationship_provenance import prov_set as _prov_set  # noqa: E402
-from relationship_provenance import zone_prov_with as _zone_prov_with  # noqa: E402
-from sector_evidence import cypher_params as _sector_cypher_params  # noqa: E402
-from sector_evidence import label_set as _sector_label_set  # noqa: E402
-from sector_evidence import label_with as _sector_label_with  # noqa: E402
 
 # MITRE's feed id (the ``Source`` node of the ATT&CK records). The family-name lookups of the former steps 9b and 2d
 # (an ATT&CK software id in a family name, the names the twin merge folded) moved to the link compiler with those
@@ -310,60 +304,12 @@ except ImportError:
 # set ``EDGEGUARD_QUERY_PAUSE_SECONDS=1`` (or whatever) without a code
 # change. See ``src/query_pause.py`` for the rationale.
 
-# Pre-computed Sector node uuids for the known zones — used in the TARGETS
-# (7a) and AFFECTS (7b) queries below to stamp ``sec.uuid`` on Sector nodes
-# auto-CREATEd by those MERGEs. Bugbot caught (PR #33 round 4) that without
-# this stamp ``sec.uuid`` was NULL and downstream ``r.trg_uuid = sec.uuid``
-# inherited NULL. APOC's apoc.create.uuid is random (v4) — no use for our
-# deterministic UUIDv5 — so we precompute in Python and embed as a Cypher
-# CASE expression literal in the query string.
-#
-# IMPORTANT (PR #33 round 6, bugbot HIGH): the CASE expression uses DOUBLE
-# quotes for both the WHEN labels and the THEN literals. The 7a/7b queries
-# are run via ``_safe_run_batched`` which wraps the inner query in SINGLE
-# quotes inside ``apoc.periodic.iterate('outer', 'inner', ...)``. Single
-# quotes inside the CASE would terminate the inner string early and break
-# the rendered Cypher. Cypher accepts both ' and " as string delimiters.
-#
-# PR #34 round 24 (bugbot MED): derive the zone set from ``VALID_ZONES`` in
-# ``config.py`` — the single source of truth for what counts as a valid
-# EdgeGuard zone. Previously the tuple was hardcoded here; adding a 5th
-# zone to ``VALID_ZONES`` without updating this file would silently drop
-# the new zone from both the CASE expression (Sector uuid stamping) and
-# the IN filter (zone-membership check in 7a/7b), producing Sector nodes
-# with NULL uuid. ``sorted(VALID_ZONES)`` fixes the iteration order so
-# the generated Cypher is stable across Python runs (frozenset iteration
-# order is implementation-defined).
-_SECTOR_UUIDS: dict = {z: compute_node_uuid("Sector", {"name": z}) for z in sorted(VALID_ZONES)}
-_SECTOR_UUID_CASE = (
-    "CASE zone_name " + " ".join(f'WHEN "{name}" THEN "{u}"' for name, u in _SECTOR_UUIDS.items()) + " END"
-)
-# PR #33 round 12: derive the zone IN list from _SECTOR_UUIDS keys so adding
-# a 5th zone only requires updating VALID_ZONES (single source of truth).
-# Same double-quote convention as the CASE expression.
-_SECTOR_IN_LIST = "[" + ", ".join(f'"{name}"' for name in _SECTOR_UUIDS) + "]"
-
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-class _SectorLinkStatements(NamedTuple):
-    """The statements of one step that links nodes to the Sector nodes (7a-7d)."""
-
-    outer: str
-    inner: str
-    skip: str
-    params: Dict[str, Any]
-
-
-# What a step's [SKIP] count means (``_safe_run_batched``): by default input rows whose target node is
-# missing; for the sector steps 7a-7d (2026-10-16) node sectors that no feed gave, which are not linked.
-_DEFAULT_SKIP_REASON = "input rows had no matching target node (likely missing prerequisite ingestion)"
-_SECTOR_SKIP_REASON = "(node, sector) pairs: a sector of the node's zone that no feed's SOURCED_FROM zones give"
-_SKIP_REASONS: Dict[str, str] = {
-    key: _SECTOR_SKIP_REASON
-    for key in ("indicator_targets_sector", "vuln_affects_sector", "actor_targets_sector", "malware_targets_sector")
-}
+# What a step's [SKIP] count means (``_safe_run_batched``).
+_SKIP_REASON = "input rows had no matching target node (likely missing prerequisite ingestion)"
 
 
 class _StepStats(dict):
@@ -407,60 +353,6 @@ def _summary_counts(stats: dict) -> Tuple[int, int, str]:
         f"{k}={v}/{created.get(k, '-')}{'[PARTIAL]' if k in partial else ''}" for k, v in sorted(stats.items())
     )
     return relationships_created, outer_rows, per_query
-
-
-def _sector_link_statements(node_var: str, outer_match: str, rel_type: str) -> _SectorLinkStatements:
-    """Steps 7a-7d (2026-10-16): link each node matched by ``outer_match`` (bound to ``node_var``) to the
-    Sector of each of its zones by ``rel_type``.
-
-    Per sector, only the feeds that gave it (``relationship_provenance.zone_prov_with``: the node's
-    ``SOURCED_FROM`` edges whose ``zones`` contain it, plus the legacy cases) go into ``r.sources``,
-    ``r.source_refs`` and ``r.misp_event_ids``, which accumulate (``prov_set``). Before 2026-10-16 every
-    link took every feed of the node: 2,639 of the 6,506 AFFECTS links of the 2026-10-16 graph named a
-    feed that never gave their sector. The label is the strongest statement label among the feeds that
-    stated the sector, else ``zone_classification``; a stored stronger label and a label outside the
-    table are kept, and the confidence is the table's value of the label kept (``sector_evidence``).
-    The unconditional ``r.confidence_score = 0.5`` of before is gone: it reset a stated link to 0.5 on
-    every run. ``global`` (the "no sector" marker) is never linked. A node sector no feed gave is not
-    linked; ``skip`` counts those pairs. Double quotes only: the statements run inside
-    ``apoc.periodic.iterate('outer', 'inner', ...)``.
-    """
-    n = node_var
-    inner = (
-        f"WITH ${n} AS {n} "
-        + _zone_prov_with(n, _SECTOR_IN_LIST)
-        + _sector_label_with(n)
-        + "MERGE (sec:Sector {name: zone_name}) "
-        # PR #37: ``edgeguard_managed`` on auto-created Sector nodes, or the STIX export (which reads
-        # Sector nodes with ``s.edgeguard_managed = true`` only) drops the Sector SDO and the link.
-        # 2026-10 shared-database contract: stamped on CREATE only; a Sector a partner created first
-        # gets ``edgeguard_enriched`` on the MATCH path. The uuid is the deterministic UUIDv5 embedded
-        # as a CASE literal (``_SECTOR_UUID_CASE``), so ``r.trg_uuid`` never inherits a NULL.
-        f"  ON CREATE SET sec.uuid = {_SECTOR_UUID_CASE}, sec.edgeguard_managed = true, sec.first_imported_at = datetime() "
-        "  ON MATCH SET sec.edgeguard_enriched = CASE WHEN sec.edgeguard_managed = true THEN sec.edgeguard_enriched ELSE true END "
-        f"  SET sec.uuid = coalesce(sec.uuid, {_SECTOR_UUID_CASE}), "
-        "      sec.last_updated = datetime() "
-        f"MERGE ({n})-[r:{rel_type}]->(sec) "
-        "ON CREATE SET r.created_at = datetime() "
-        + _sector_label_set(f"{n}, sec, r, _feeds, _prov_refs, _prov_events")
-        + ", r.updated_at = datetime(), r.edgeguard_managed = true, "
-        + _prov_set()
-        + f", r.src_uuid = coalesce(r.src_uuid, {n}.uuid), r.trg_uuid = coalesce(r.trg_uuid, sec.uuid)"
-    )
-    skip = f"{outer_match} " + _zone_prov_with(n, _SECTOR_IN_LIST, feeds_filter="= 0") + "RETURN count(*) AS c"
-    return _SectorLinkStatements(
-        outer=f"{outer_match} RETURN {n}", inner=inner, skip=skip, params=_sector_cypher_params(rel_type)
-    )
-
-
-_Q7A_STATEMENTS = _sector_link_statements("i", "MATCH (i:Indicator) WHERE size(coalesce(i.zone, [])) > 0", "TARGETS")
-_Q7B_STATEMENTS = _sector_link_statements(
-    "v", "MATCH (v) WHERE (v:Vulnerability OR v:CVE) AND size(coalesce(v.zone, [])) > 0", "AFFECTS"
-)
-# 7c / 7d (2026-10 sector-focus build): the sector was only a property of actors and malware, so
-# "which actors target energy" had no path in the graph.
-_Q7C_STATEMENTS = _sector_link_statements("a", "MATCH (a:ThreatActor) WHERE size(coalesce(a.zone, [])) > 0", "TARGETS")
-_Q7D_STATEMENTS = _sector_link_statements("m", "MATCH (m:Malware) WHERE size(coalesce(m.zone, [])) > 0", "TARGETS")
 
 
 def _assert_no_unsafe_empty_string_literal_in_outer_queries() -> None:
@@ -594,8 +486,7 @@ def _safe_run_batched(
     count input rows whose inner-MATCH target does NOT exist (the orphan
     rows that the inner action will silently drop). When > 0, an INFO
     ``[SKIP]`` log is emitted so the operator can see how many edges
-    were silently lost. What the count means is ``_SKIP_REASONS[stat_key]`` (2026-10-16: the sector
-    steps 7a-7d count the node sectors no feed gave), else a missing target node.
+    were silently lost.
 
     PR #34 round 20: replaces the broken ``expected_query`` semantics from
     round 13 — that compared APOC ``total`` (count of outer-query rows
@@ -711,7 +602,7 @@ def _safe_run_batched(
             # No comparison needed — skip_count IS the count of input rows
             # whose target doesn't exist.
             if skip_count is not None and skip_count > 0:
-                logger.info("  [SKIP] %s: %d %s", label, skip_count, _SKIP_REASONS.get(stat_key, _DEFAULT_SKIP_REASON))
+                logger.info("  [SKIP] %s: %d %s", label, skip_count, _SKIP_REASON)
             # PR #33 round 13: errorMessages now flips return value to False so
             # the caller's failures counter reflects partial APOC errors.
             return not errors
@@ -876,14 +767,15 @@ def build_relationships():
         # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
         # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE), Malware → Technique
         # (IMPLEMENTS_TECHNIQUE), Indicator → Technique (USES_TECHNIQUE), ThreatActor → Malware (USES_MALWARE),
-        # ThreatActor → Tool (USES_TOOL), and ThreatActor → CVE, Malware → CVE, Indicator → Vulnerability and Indicator →
-        # CVE (EXPLOITS), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report links, the records on the
-        # items' edges to their feeds and the facts (``link_kinds``), with the levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
+        # ThreatActor → Tool (USES_TOOL), ThreatActor → CVE, Malware → CVE, Indicator → Vulnerability and Indicator → CVE
+        # (EXPLOITS), and the links to the sectors (TARGETS from Indicator, ThreatActor and Malware, AFFECTS from CVE and
+        # Vulnerability), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node
+        # from the report links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the
+        # levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
-        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, the CVE tag's steps 3a and 3b,
-        # and the technique steps 5, 5b, 6, 6b and 8. Each
-        # kind that fails counts once in ``failures``.
+        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label), step 9b (the
+        # pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, the CVE tag's steps 3a and 3b, the sector steps 7a to
+        # 7d, and the technique steps 5, 5b, 6, 6b and 8. Each kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
@@ -912,74 +804,9 @@ def build_relationships():
             "(link compiler)"
         )
 
-        # 7a-7d. Links to the Sector nodes from each node's zones: Indicator, ThreatActor and Malware
-        # TARGETS (7a, 7c, 7d), Vulnerability / CVE AFFECTS (7b). 2026-10-16: one builder,
-        # ``_sector_link_statements``. Each link names only the feeds that gave its sector, carries the
-        # strongest evidence label among them and the confidence the label table gives it
-        # (``sector_evidence``); a sector no feed gave is counted ([SKIP]), not linked.
-        logger.info("[LINK] 7a/20 Indicator → Sector (TARGETS)...")
-        _q7a_outer = _Q7A_STATEMENTS.outer
-        _q7a_inner = _Q7A_STATEMENTS.inner
-        if not _safe_run_batched(
-            client,
-            "Indicator -> Sector (TARGETS)",
-            _q7a_outer,
-            _q7a_inner,
-            stats,
-            "indicator_targets_sector",
-            skip_query=_Q7A_STATEMENTS.skip,
-            params={**link_params, **_Q7A_STATEMENTS.params},
-        ):
-            failures += 1
-        query_pause()
-
-        logger.info("[LINK] 7b/20 Vulnerability/CVE → Sector (AFFECTS)...")
-        _q7b_outer = _Q7B_STATEMENTS.outer
-        _q7b_inner = _Q7B_STATEMENTS.inner
-        if not _safe_run_batched(
-            client,
-            "Vulnerability/CVE -> Sector (AFFECTS)",
-            _q7b_outer,
-            _q7b_inner,
-            stats,
-            "vuln_affects_sector",
-            skip_query=_Q7B_STATEMENTS.skip,
-            params={**link_params, **_Q7B_STATEMENTS.params},
-        ):
-            failures += 1
-        query_pause()
-
-        logger.info("[LINK] 7c/20 ThreatActor → Sector (TARGETS)...")
-        _q7c_outer = _Q7C_STATEMENTS.outer
-        _q7c_inner = _Q7C_STATEMENTS.inner
-        if not _safe_run_batched(
-            client,
-            "ThreatActor -> Sector (TARGETS)",
-            _q7c_outer,
-            _q7c_inner,
-            stats,
-            "actor_targets_sector",
-            skip_query=_Q7C_STATEMENTS.skip,
-            params={**link_params, **_Q7C_STATEMENTS.params},
-        ):
-            failures += 1
-        query_pause()
-
-        logger.info("[LINK] 7d/20 Malware → Sector (TARGETS)...")
-        _q7d_outer = _Q7D_STATEMENTS.outer
-        _q7d_inner = _Q7D_STATEMENTS.inner
-        if not _safe_run_batched(
-            client,
-            "Malware -> Sector (TARGETS)",
-            _q7d_outer,
-            _q7d_inner,
-            stats,
-            "malware_targets_sector",
-            skip_query=_Q7D_STATEMENTS.skip,
-            params={**link_params, **_Q7D_STATEMENTS.params},
-        ):
-            failures += 1
-        query_pause()
+        # 7a-7d. Links to the Sector nodes (TARGETS, AFFECTS): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``,
+        # from the sectors of each record and the sector tags). The slots keep their numbers.
+        logger.info("[LINK] 7a/20 to 7d/20 links to the Sector nodes: compiled in step 2d (link compiler)")
 
         # 8. Indicator → Technique (USES_TECHNIQUE): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, from the
         # OTX reports' links, exact per report, and the reports an indicator's own record still cites). The indicator's

@@ -10,7 +10,7 @@ When merging threat intelligence from multiple sources, quality management is cr
 
 **Code reference:** `src/neo4j_client.py` implements `MERGE` semantics, `Source` nodes, and **`SOURCED_FROM`** edges with per-source metadata — see `merge_node_with_source` (the single-item path of `merge_malware`, `merge_actor`, `merge_technique`, `merge_tactic`, `merge_tool` and `merge_cve`); Indicators are written by `merge_indicators_batch` (`merge_indicator` included) and the sync's CVEs by `merge_cves_batch`.
 
-**MISP→Neo4j ingest path:** **Per MISP event** — dedupe within the event, same-event cross-item edges, then batched UNWIND node merges plus optional Python-side chunking via **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**; **`0`** / **`all`** = single pass, OOM risk). Relationship writes are batched separately (**`EDGEGUARD_REL_BATCH_SIZE`**). Does not change merge semantics — only peak RAM / transaction size. See [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync) and [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md).
+**MISP→Neo4j ingest path:** **Per MISP event** — dedupe within the event, then batched UNWIND node merges plus optional Python-side chunking via **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**; **`0`** / **`all`** = single pass, OOM risk). Relationship writes are batched separately (**`EDGEGUARD_REL_BATCH_SIZE`**). Does not change merge semantics — only peak RAM / transaction size. See [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync) and [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md).
 
 ## Merge Strategy
 
@@ -132,6 +132,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Links to a sector: written by the link compiler from the source records.
 - 2026-12-23 — `cve_tag`: the link has its MISP attribute's confidence, at least 0.7 (it was 1.0), and the link compiler writes it.
 - 2026-12-23 — `otx_attack_ids`: the link compiler writes the links from the OTX report links.
 - 2026-12-23 — Malware ↔ Technique: the link compiler writes the links from ATT&CK's list, the OTX report links and the curated claims.

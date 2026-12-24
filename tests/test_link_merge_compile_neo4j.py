@@ -367,7 +367,8 @@ def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_drive
         assert statements.label == label and statements.compiled_close
         assert lc.merge_close_part(label) in statements.compiled_close
     k = link_kinds
-    of_actor, of_malware = (K5, k.K13, k.K3, k.K4, k.K10), (K5, K6, k.K15, k.K3, k.K11)
+    of_actor = (K5, k.K13, k.K3, k.K4, k.K10, k.K18)
+    of_malware = (K5, K6, k.K15, k.K3, k.K11, k.K19)
     assert {s.label for s in lc.merged_kinds("ThreatActor")} == {lc.get_kind(kind).label for kind in of_actor}
     assert {s.label for s in lc.merged_kinds("Malware")} == {lc.get_kind(kind).label for kind in of_malware}
 

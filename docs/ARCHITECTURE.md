@@ -264,8 +264,8 @@ When data is pushed to MISP, it gets tagged with:
 | `SUBTECHNIQUE_OF` | Technique → Technique | Sub-technique → parent technique (MITRE dotted id) |
 | `USES_MALWARE` | ThreatActor → Malware | MITRE explicit group → malware `uses`; also a curated package's claim (curated label, 0.85); the link compiler |
 | `USES_TOOL` | ThreatActor → Tool | MITRE explicit group → tool `uses`; also a curated package's claim (curated label, 0.85); the link compiler |
-| `TARGETS` | Indicator / ThreatActor / Malware → Sector | Node `zone` list → the sync (indicators) and `build_relationships.py` (indicators, actors and malware): `otx_industries`, 0.6, where an OTX pulse's own industries state the sector, else `zone_classification`, 0.5; never to `global`; each link names only the feeds whose `SOURCED_FROM.zones` give its sector (`src/sector_evidence.py`) |
-| `AFFECTS` | Vulnerability/CVE → Sector | Node `zone` list → the sync and `build_relationships.py`: `advisory_sector`, 0.9, where CISA's ICS advisory states the sector (the product is deployed in it), else `zone_classification`, 0.5; each link names only the feeds that gave its sector (`src/sector_evidence.py`) |
+| `TARGETS` | Indicator / ThreatActor / Malware → Sector | The sectors of the node's source records and its own sector tags → the link compiler: `otx_industries`, 0.6, where an OTX pulse's own industries state the sector, else `zone_classification`, 0.5; never to `global`; each link names only the records that give its sector (`src/link_kinds.py`, `src/sector_evidence.py`) |
+| `AFFECTS` | Vulnerability/CVE → Sector | The sectors of the CVE's source records (a `Vulnerability` takes those of its CVE) → the link compiler: `advisory_sector`, 0.9, where CISA's ICS advisory states the sector (the product is deployed in it), else `zone_classification`, 0.5; each link names only the records that give its sector |
 | `RUNS` | ThreatActor → Campaign | Built by `enrichment_jobs.build_campaign_nodes()` for an actor with an `ATTRIBUTED_TO` or `USES_MALWARE` link to a malware with an active indicator (`r.evidence_types`, `src/campaign_evidence.py`); an indicator of a malware many actors share counts only through a link that a record reporting it cites; a campaign whose actor has no campaign evidence left is deleted with its links |
 | `PART_OF_CAMPAIGN` | Malware / Indicator → Campaign | Built by `enrichment_jobs.build_campaign_nodes()`; a type of its own because `PART_OF` is ResilMesh's asset hierarchy |
 
@@ -539,6 +539,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: it writes the links to the sectors (`TARGETS`, `AFFECTS`) from the source records; the sync's rows and build steps 7a–7d are gone.
 - 2026-12-23 — Link compiler: it writes `EXPLOITS` from an Indicator too, from the CVE tags of its MISP attributes (build steps 3a and 3b only log).
 - 2026-12-23 — Link compiler: it writes `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from an actor or a malware too, from ATT&CK's lists and the curated claims (build steps 2b and 2c only log).
 - 2026-12-23 — `INDICATES` Indicator → Malware also from an OTX report that no longer lists the indicator, while the indicator's own record cites it; the record's pulse families count only for a report without a node.

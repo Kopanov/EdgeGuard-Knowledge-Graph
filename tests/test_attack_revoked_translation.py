@@ -44,7 +44,6 @@ import attack_revoked  # noqa: E402
 import build_relationships  # noqa: E402
 import link_tlp  # noqa: E402
 import run_misp_to_neo4j  # noqa: E402
-import sector_evidence  # noqa: E402
 import stix_exporter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
 
@@ -165,21 +164,15 @@ class TestBuildRelationships:
         assert build_relationships.build_relationships() is True
         return calls
 
-    def test_no_step_takes_the_map(self, monkeypatch):
+    def test_no_statement_takes_the_map(self, monkeypatch):
+        """No statement of the build itself names the map or a link type (step 2d's kinds read it: ``read_params``)."""
         calls = self._run_build(monkeypatch)
-        # 2026-11-30 (build spec L2-1): every step takes the levels map of feed links (empty here); 2026-10-16: steps
-        # 7a-7d also the sector evidence table.
-        iterate = [p["iterate_params"] for q, p in calls if "apoc.periodic.iterate" in q]
-        assert all(p["link_levels"] == {} for p in iterate)
-        others = [{k: v for k, v in p.items() if k != "link_levels"} for p in iterate]
-        sector_params = [sector_evidence.cypher_params(t) for t in ("AFFECTS", "TARGETS")]
-        assert len([p for p in others if p in sector_params]) == 4 and len(others) == 4
-        assert not [q for q, _p in calls if "$revoked" in q]
+        assert calls and not [q for q, _p in calls if "$revoked" in q or "apoc.periodic.iterate" in q]
 
     def test_a_missing_map_does_not_stop_the_build(self, monkeypatch, no_map, caplog):
-        with caplog.at_level(logging.WARNING, logger="attack_revoked"):
-            calls = self._run_build(monkeypatch)
-        assert sum(1 for q, _p in calls if "apoc.periodic.iterate" in q) == 4
+        with caplog.at_level(logging.INFO):
+            self._run_build(monkeypatch)
+        assert "[LINK] 10/20 " in caplog.text, "the build ran to its last step"
 
 
 # --------------------------------------------------------------------------- the sync: MISP tags

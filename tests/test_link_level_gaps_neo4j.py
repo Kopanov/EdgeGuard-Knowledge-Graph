@@ -307,11 +307,13 @@ def test_another_type_the_settler_writes_keeps_the_entry_too(client, raw_driver,
     world = campaign_world([W], [W])
     world.report(R, level, [EVENTS[R]], ["i1"])
     write(raw_driver, world)
-    # The kept entry does not depend on how the link was written: the shape the writers leave.
+    # The kept entry does not depend on how the link was written: the shape the writer of a campaign's technique leaves,
+    # the one feed link that is not the link compiler's.
     _run(
         raw_driver,
-        f"MATCH (i:Indicator:{LABEL}) CREATE (t:Sector:{LABEL} {{uuid: 't1', name: 'energy'}}) "
-        f"CREATE (i)-[r:TARGETS {{edgeguard_managed: true, sources: $s, source_refs: $refs, "
+        f"CREATE (c:Campaign:{LABEL} {{uuid: 'k1', name: 'a campaign'}}) "
+        f"CREATE (t:Technique:{LABEL} {{uuid: 't1', mitre_id: 'T1566'}}) "
+        f"CREATE (c)-[r:EMPLOYS_TECHNIQUE {{edgeguard_managed: true, sources: $s, source_refs: $refs, "
         "misp_event_ids: $events, restricted_refs: [$e], restricted_event_ids: ['502'], tlp: $tlp}]->(t)",
         s=[OTX] if beside else [],
         refs=[W] if beside else [],
@@ -319,11 +321,11 @@ def test_another_type_the_settler_writes_keeps_the_entry_too(client, raw_driver,
         e=f"{level}|{R}",
         tlp=None if beside else level,
     )
-    where = "TARGETS Indicator"
-    before = links(raw_driver, "TARGETS")[where]
+    where = "EMPLOYS_TECHNIQUE Campaign"
+    before = links(raw_driver, "EMPLOYS_TECHNIQUE")[where]
     for step in ("the deletion's settle", "a second settle"):
         settle(client, delete=[R] if step == "the deletion's settle" else ())
-        after = links(raw_driver, "TARGETS")[where]
+        after = links(raw_driver, "EMPLOYS_TECHNIQUE")[where]
         assert_kept(after, R, level, step)
         assert after == before, step
 

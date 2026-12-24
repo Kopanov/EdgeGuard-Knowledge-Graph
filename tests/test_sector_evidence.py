@@ -2,9 +2,9 @@
 
 CISA's ICS advisories state the critical-infrastructure sectors where the affected product is deployed
 (the CSAF note "Critical infrastructure sectors"). On the graph of 2026-10-16 every sector link was
-``zone_classification`` at 0.5, the label of a keyword guess, and ``build_relationships`` steps 7a-7d
-named every feed of the node on every sector link: 2,639 of the 6,506 AFFECTS links named a feed that
-never gave their sector. This module follows a CISA advisory from the collector to the sync rows:
+``zone_classification`` at 0.5, the label of a keyword guess, and named every feed of the node: 2,639 of
+the 6,506 AFFECTS links named a feed that never gave their sector. This module follows a CISA advisory from
+the collector to its links, by the link compiler's reference model (``link_kinds_model.item_sector_links``):
 
 * the table (``sector_evidence``): ``advisory_sector`` at 0.9 on AFFECTS only, above
   ``zone_classification``, checked at import;
@@ -12,13 +12,13 @@ never gave their sector. This module follows a CISA advisory from the collector 
   the sectors of each advisory (``advisory_zones``);
 * MISPWriter carries the advisory ids, CISA's own sector names and the zones of each advisory in
   ``NVD_META``, for CISA items only;
-* the sync states the sectors on the item (``stated_zones``), labels the AFFECTS rows ``advisory_sector``,
-  names on each row only the advisories that name its sector (``cisa_ics:<id>``, ``stated_refs``), in a
-  paged event as in a small one, and keeps everything else ``zone_classification``;
+* the sync states the sectors on the item (``stated_zones``); its AFFECTS links are ``advisory_sector`` and
+  name only the advisories that name their sector (``cisa_ics:<id>``, ``stated_refs``), in a paged event as
+  in a small one; everything else is ``zone_classification``;
 * the ``SOURCED_FROM`` writers record each source's zones, stated zones and which record stated which;
 * the STIX export links an advisory reference to cisa.gov.
 
-The rendered Cypher of steps 7a-7d runs against a real Neo4j in ``tests/test_sector_evidence_neo4j.py``.
+The compiler runs against a real Neo4j in ``tests/test_link_kinds_sectors_neo4j.py``.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import os
 import sys
 from itertools import permutations
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -42,6 +42,7 @@ for _p in (TESTS.parent / "src", TESTS):
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-sector-evidence")
 os.environ.setdefault("MISP_API_KEY", "test-key-sector-evidence")
 
+from link_kinds_model import item_sector_links, record  # noqa: E402
 from test_cisa_ics_collector import SAMPLE_ADVISORY  # noqa: E402  (the real CSAF 2.0 shape)
 
 import collectors.cisa_ics_collector as ics  # noqa: E402
@@ -338,9 +339,8 @@ class TestWriterCarriesTheAdvisories:
 
 
 # --------------------------------------------------------------------------- the sync
-def _cisa_attribute(writer) -> Dict[str, Any]:
-    item = ics.merge_items_per_cve(_advisory_items())[0]
-    attr = writer.create_vulnerability_attribute(item)
+def _cisa_attribute(writer, item: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    attr = writer.create_vulnerability_attribute(item or ics.merge_items_per_cve(_advisory_items())[0])
     attr["uuid"] = "6a1f0000-0000-4000-8000-000000000161"
     return attr
 
@@ -377,98 +377,79 @@ class TestSyncStatesTheSectors:
         Each row cites only the advisory that names its sector: the STIX export links every reference
         to its cisa.gov page, and a reader must not land on an advisory that does not name the sector."""
         item, _rels = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
-        rows = [r for r in syncer._build_cross_item_relationships([item]) if r["to_type"] == "Sector"]
-        assert {(r["rel_type"], r["to_key"]["name"]): r["source_refs"] for r in rows} == {
-            ("AFFECTS", "energy"): ["cisa_ics:ICSA-26-281-01"],
-            ("AFFECTS", "healthcare"): ["cisa_ics:ICSMA-26-283-01"],
+        assert item_sector_links(item) == {
+            ("AFFECTS", "energy"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSA-26-281-01"]),
+            ("AFFECTS", "healthcare"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSMA-26-283-01"]),
         }
-        for r in rows:
-            assert (r["match_type"], r["confidence"], r["source"]) == ("advisory_sector", 0.9, "cisa_ics")
-            assert r["misp_event_id"] == "161"
 
     def test_an_advisory_naming_several_sectors_is_cited_on_each(self, writer, syncer):
         item = ics.merge_items_per_cve(_advisory_items())[0]
         item["advisory_zones"] = {"ICSA-26-281-01": ["energy", "healthcare"], "ICSMA-26-283-01": ["healthcare"]}
-        parsed, _ = syncer.parse_attribute(writer.create_vulnerability_attribute(item), _EVENT)
-        rows = {r["to_key"]["name"]: r["source_refs"] for r in syncer._build_cross_item_relationships([parsed])}
-        assert rows == {
+        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
+        assert {sector: link[3] for (_t, sector), link in item_sector_links(parsed).items()} == {
             "energy": ["cisa_ics:ICSA-26-281-01"],
             "healthcare": ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01"],
         }
 
     def test_a_record_without_the_zones_of_its_advisories_cites_all_of_them(self, writer, syncer):
-        """An NVD_META without ``advisory_zones``: every row cites every advisory of the record (it cannot
-        tell them apart), as an edge without ``stated_refs`` does in ``build_relationships``."""
+        """An NVD_META without ``advisory_zones``: every link cites every advisory of the record (it cannot
+        tell them apart)."""
         item = ics.merge_items_per_cve(_advisory_items())[0]
         del item["advisory_zones"]
-        parsed, _ = syncer.parse_attribute(writer.create_vulnerability_attribute(item), _EVENT)
+        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
         assert "advisory_zones" not in parsed and "stated_refs" not in parsed
-        for r in syncer._build_cross_item_relationships([parsed]):
-            assert r["source_refs"] == ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01"]
+        links = item_sector_links(parsed)
+        assert sorted(sector for _t, sector in links) == ["energy", "healthcare"]
+        for link in links.values():
+            assert link[3] == ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01"]
 
-    def test_a_paged_event_gives_the_rows_a_small_event_gives(self, writer, syncer, monkeypatch):
-        """An event over ``_ATTR_PAGE_SIZE`` attributes builds its rows from a light copy of each item
-        (``_REL_KEYS``). Without the statement keys in that copy a CISA statement became
-        ``zone_classification`` at 0.5 citing every advisory; the CISA ICS event of a 730-day baseline
-        held 4,164 attributes, under the 5,000 of a page by little."""
+    def test_a_paged_event_gives_the_links_a_small_event_gives(self, writer, syncer, monkeypatch):
+        """Both paths hand the node writers the same items, so the same records on the nodes' edges, from which the link
+        compiler writes the sector links. (The CISA ICS event of a 730-day baseline held 4,164 attributes, under the
+        5,000 of a page by little.)"""
         attributes = [_cisa_attribute(writer), _nvd_attribute(writer)]
         attributes[1]["value"] = "CVE-2026-0002"
-        written: Dict[str, List[Dict[str, Any]]] = {}
+        written: Dict[str, Dict[str, Any]] = {}
 
-        def run(path: str, *args) -> None:
-            rows: List[Dict[str, Any]] = []
-            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda items: (len(items), 0, 0))
-            monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: 0)
-            monkeypatch.setattr(syncer, "_write_cross_item_relationships", lambda rels: rows.extend(rels) or len(rels))
-            getattr(syncer, path)("161", _EVENT, copy.deepcopy(attributes), *args)
-            written[path] = sorted(
-                (
-                    (r["rel_type"], r["from_key"].get("cve_id"), r["to_key"]["name"]),
-                    (r["match_type"], r["confidence"], r["source"], tuple(r["source_refs"])),
-                )
-                for r in rows
-                if r["to_type"] == "Sector"
-            )
+        def run(path: str) -> None:
+            items: List[Dict[str, Any]] = []
+            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
+            getattr(syncer, path)("161", _EVENT, copy.deepcopy(attributes))
+            written[path] = {item["cve_id"]: item_sector_links(item) for item in items}
 
         run("_process_event_attributes")
         monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", 1)
         run("_process_large_event_paged")
         assert written["_process_large_event_paged"] == written["_process_event_attributes"]
-        assert written["_process_event_attributes"] == [
-            (("AFFECTS", "CVE-2026-0002", "energy"), ("zone_classification", 0.5, "nvd", ())),
-            (("AFFECTS", "CVE-2026-0002", "finance"), ("zone_classification", 0.5, "nvd", ())),
-            (
-                ("AFFECTS", "CVE-2026-32645", "energy"),
-                ("advisory_sector", 0.9, "cisa_ics", ("cisa_ics:ICSA-26-281-01",)),
-            ),
-            (
-                ("AFFECTS", "CVE-2026-32645", "healthcare"),
-                ("advisory_sector", 0.9, "cisa_ics", ("cisa_ics:ICSMA-26-283-01",)),
-            ),
-        ]
+        assert written["_process_event_attributes"] == {
+            "CVE-2026-0002": {
+                ("AFFECTS", sector): ("zone_classification", 0.5, ["nvd"], []) for sector in ("energy", "finance")
+            },
+            "CVE-2026-32645": {
+                ("AFFECTS", "energy"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSA-26-281-01"]),
+                ("AFFECTS", "healthcare"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSMA-26-283-01"]),
+            },
+        }
 
     def test_nvd_rows_stay_zone_classification(self, writer, syncer):
         item, _rels = syncer.parse_attribute(_nvd_attribute(writer), _EVENT)
         assert "stated_zones" not in item and "advisory_ids" not in item and "ics_sectors" not in item
-        rows = [r for r in syncer._build_cross_item_relationships([item]) if r["to_type"] == "Sector"]
-        assert sorted(r["to_key"]["name"] for r in rows) == ["energy", "finance"]
-        assert {(r["match_type"], r["confidence"], r["source"]) for r in rows} == {("zone_classification", 0.5, "nvd")}
+        assert item_sector_links(item) == {
+            ("AFFECTS", sector): ("zone_classification", 0.5, ["nvd"], []) for sector in ("energy", "finance")
+        }
 
     def test_a_cisa_record_without_a_sector_states_none(self, writer, syncer):
         item = ics.merge_items_per_cve(_advisory_items())[0]
         item["zone"] = ["global"]
-        attr = writer.create_vulnerability_attribute(item)
-        parsed, _ = syncer.parse_attribute(attr, _EVENT)
+        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
+        assert parsed["records"], "a record, without a sector"
         assert parsed["zone"] == ["global"] and "stated_zones" not in parsed
-        assert not [r for r in syncer._build_cross_item_relationships([parsed]) if r["to_type"] == "Sector"]
+        assert item_sector_links(parsed) == {}
 
     def test_indicator_targets_never_take_the_advisory_label(self, syncer):
         # A CISA ICS source tag on an indicator (not a record the collector writes): TARGETS has no CISA ICS label.
-        item = {"type": "indicator", "indicator_type": "ipv4", "value": "203.0.113.7", "zone": ["energy"]}
-        item["tag"] = "cisa_ics"
-        item["stated_zones"] = ["energy"]
-        (row,) = [r for r in syncer._build_cross_item_relationships([item]) if r["to_type"] == "Sector"]
-        assert (row["rel_type"], row["match_type"], row["confidence"]) == ("TARGETS", "zone_classification", 0.5)
+        item = {"type": "indicator", "tag": "cisa_ics", "records": [record("7", "white", z=["energy"], sz=["energy"])]}
+        assert item_sector_links(item) == {("TARGETS", "energy"): ("zone_classification", 0.5, ["cisa_ics"], [])}
 
     def test_item_source_refs_for_cisa_ics(self):
         assert _item_source_refs({"advisory_ids": ["ICSA-24-123-01"]}, "cisa_ics") == ["cisa_ics:ICSA-24-123-01"]
@@ -607,29 +588,3 @@ class TestStixLinksTheAdvisory:
             "ICSMA-26-283-01"
         )
         assert ics.advisory_url("odd", {"references": []}, "raw") == "raw"
-
-
-# --------------------------------------------------------------------------- the build step's count
-class TestSectorStepsCountTheSectorsNoFeedGave:
-    def test_the_skip_line_says_what_was_not_linked(self, caplog):
-        import build_relationships
-
-        client = MagicMock()
-        client.run.side_effect = lambda query, *a, **k: (
-            [{"c": 3}] if "RETURN count(*) AS c" in query and "apoc.periodic.iterate" not in query else [{"count": 5}]
-        )
-        stmts = build_relationships._Q7B_STATEMENTS
-        with caplog.at_level("INFO", logger="build_relationships"):
-            assert build_relationships._safe_run_batched(
-                client,
-                "Vulnerability/CVE -> Sector (AFFECTS)",
-                stmts.outer,
-                stmts.inner,
-                {},
-                "vuln_affects_sector",
-                skip_query=stmts.skip,
-                params=stmts.params,
-            )
-        assert "[SKIP] Vulnerability/CVE -> Sector (AFFECTS): 3 (node, sector) pairs" in caplog.text
-        assert "no matching target node" not in caplog.text
-        assert "WHERE size(_feeds) = 0 RETURN count(*) AS c" in stmts.skip

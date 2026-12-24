@@ -420,21 +420,6 @@ _SYNC_ROWS = [
         "to_key": {"mitre_id": "T1"},
     }
     for t, k in (("Campaign", {"name": "c"}),)
-] + [
-    {
-        "rel_type": "TARGETS",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Sector",
-        "to_key": {"name": "energy"},
-    },
-    {
-        "rel_type": "AFFECTS",
-        "from_type": "Vulnerability",
-        "from_key": {"cve_id": "CVE-2024-0001"},
-        "to_type": "Sector",
-        "to_key": {"name": "energy"},
-    },
 ]
 # The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
 # for them.
@@ -544,6 +529,15 @@ _COMPILED_ROWS = [
         "to_type": "CVE",
         "to_key": {"cve_id": "CVE-2024-0001"},
     },
+] + [
+    {"rel_type": rel_type, "from_type": start, "from_key": key, "to_type": "Sector", "to_key": {"name": "energy"}}
+    for rel_type, start, key in (
+        ("TARGETS", "Indicator", {"value": "x", "indicator_type": "domain"}),
+        ("TARGETS", "ThreatActor", {"name": "a"}),
+        ("TARGETS", "Malware", {"name": "m"}),
+        ("AFFECTS", "CVE", {"cve_id": "CVE-2024-0001"}),
+        ("AFFECTS", "Vulnerability", {"cve_id": "CVE-2024-0001"}),
+    )
 ]
 _WRITTEN = (
     "sources",
@@ -578,9 +572,8 @@ class TestEveryTemplateWritesTheLevels:
     def test_every_feed_template(self):
         written, captured = _capture(_SYNC_ROWS, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        # 2026-12-23: 4 statements (a campaign's technique, TARGETS, AFFECTS twice); a curated claim and a CVE tag are
-        # facts only
-        assert len(captured) == 4
+        # 2026-12-23: 1 statement (a campaign's technique); every other link is the link compiler's
+        assert len(captured) == 1
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -597,7 +590,7 @@ class TestEveryTemplateWritesTheLevels:
         assert written.unknown_type == len(_COMPILED_ROWS) and written.failed == 0
 
     def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
-        rows = [dict(_SYNC_ROWS[2], source="threatfox", source_refs=["threatfox:1"])]
+        rows = [dict(_SYNC_ROWS[0], source="threatfox", source_refs=["threatfox:1"])]
         _, captured = _capture(rows)
         assert captured[0][1][0]["tlp"] == "white" and captured[0][1][0]["kind"] == "F"
         _, captured = _capture([dict(rows[0], tlp="tlp:ex")])
@@ -641,7 +634,7 @@ class TestRowLevels:
         rel = {"source": "misp"}
         sync._link_row_level(rel, ["white"], ["tlp:bogus"], [])
         assert rel["tlp"] == "amber", "a tlp: tag of no known level counts as amber"
-        # Built without the attribute's tags (the cross-item zone rows): the item's level stands for them.
+        # Built without the attribute's tags: the item's level stands for them.
         rel = {"source": "misp"}
         sync._link_row_level(rel, ["green"], None, ["tlp:white"])
         assert rel["tlp"] == "green"
@@ -671,37 +664,6 @@ class TestRowLevels:
         rows = [{"rel_type": "ATTRIBUTED_TO", "match_type": "misp_attribute_tag"}]
         _, out = sync._with_provenance(item, rows, attr["Tag"], {"Tag": [{"name": "tlp:white"}]})
         assert (out[0]["kind"], out[0]["tlp"]) == ("F", "green")
-
-    def test_the_cross_item_rows_carry_their_level(self):
-        sync = _sync()
-        items = [
-            {
-                "type": "indicator",
-                "indicator_type": "ipv4",
-                "value": "203.0.113.5",
-                "pulse_id": "P1",
-                "tag": "alienvault_otx",
-                "misp_event_id": "9",
-                "tlp": "white",
-            },
-            {
-                "type": "malware",
-                "name": "emotet",
-                "pulse_id": "P1",
-                "tag": "alienvault_otx",
-                "misp_event_id": "9",
-                "tlp": "amber",
-            },
-        ]
-        # 2026-12-19 (S2c): the report rows are gone (the link compiler writes INDICATES); a zone row carries its
-        # item's level and the event's tags.
-        items[0]["zone"] = ["energy"]
-        items[0]["tlp"] = "green"
-        rels = sync._build_cross_item_relationships(items, event_tags=["tlp:white"])
-        assert not [r for r in rels if r["rel_type"] in ("INDICATES", "ATTRIBUTED_TO")]
-        (row,) = [r for r in rels if r["rel_type"] == "TARGETS"]
-        assert (row["kind"], row["tlp"]) == ("F", "green"), "the item's level"
-        assert "_item_levels" not in row
 
     def test_the_report_rows_read_this_run_give_their_level(self):
         sync = _sync()
@@ -781,13 +743,13 @@ class TestTheItemFLevel:
         "attr_tags, event_tags, level",
         [([], ["tlp:amber"], "amber"), (["tlp:white", "tlp:red"], [], "red"), (["tlp:white"], [], "white")],
     )
-    def test_the_cross_item_sector_rows_take_the_f_level(self, attr_tags, event_tags, level):
-        sync = _sync()
-        event = _event(*event_tags)
-        item, _ = sync.parse_attribute(_partner_attribute("z.it.example", attr_tags), event)
-        rows = sync._build_cross_item_relationships([item], event_tags=[t["name"] for t in event["Tag"]])
-        targets = [r for r in rows if r["rel_type"] == "TARGETS"]
-        assert targets and all((r["kind"], r["tlp"], r["source"]) == ("F", level, "misp") for r in targets)
+    def test_the_record_and_the_sector_fact_take_the_f_level(self, attr_tags, event_tags, level):
+        """The link compiler reads a sector link's level from them (2026-12-23)."""
+        attribute = _partner_attribute("z.it.example", [*attr_tags, "target-sector:healthcare"])
+        item, rows = _sync().parse_attribute(attribute, _event(*event_tags))
+        (record,) = item["records"]
+        assert rows == [] and (record["z"], record["l"]) == (["healthcare"], level)
+        assert [(f["k"], f["q"], f["l"]) for f in item["facts"] if f["t"] == "TARGETS"] == [("healthcare", "F", level)]
 
     def test_raw_data_never_holds_the_f_level(self):
         assert link_tlp.F_TLP_KEY in neo4j_client._INDICATOR_RAW_DATA_EXCLUDED
@@ -1050,6 +1012,11 @@ class TestSettlerStatements:
             ("EXPLOITS", "Malware", "CVE"),
             ("EXPLOITS", "Indicator", "Vulnerability"),
             ("EXPLOITS", "Indicator", "CVE"),
+            ("TARGETS", "Indicator", "Sector"),
+            ("TARGETS", "ThreatActor", "Sector"),
+            ("TARGETS", "Malware", "Sector"),
+            ("AFFECTS", "CVE", "Sector"),
+            ("AFFECTS", "Vulnerability", "Sector"),
         )
         for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
@@ -1065,7 +1032,10 @@ class TestSettlerStatements:
             "NOT ((s:ThreatActor AND t:CVE) OR (s:Malware AND t:CVE) OR (s:Indicator AND t:Vulnerability) "
             "OR (s:Indicator AND t:CVE))"
         )
-        assert rp.settle_skips_compiled("TARGETS") == "true"
+        assert rp.settle_skips_compiled("TARGETS") == (
+            "NOT ((s:Indicator AND t:Sector) OR (s:ThreatActor AND t:Sector) OR (s:Malware AND t:Sector))"
+        )
+        assert rp.settle_skips_compiled("RUNS") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
     def test_a_type_must_be_a_plain_identifier(self, bad):
@@ -1528,9 +1498,9 @@ class TestTheDocsAndTheReviewRule:
             assert (
                 "a link the sync writes from feed records carries the least level of its assertions" in text.lower()
             ), path
-            # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; the remaining build steps
-            # not yet.
-            assert "The remaining links the relationship build derives set no level of their own yet" in text, path
+            # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; no build step writes a link
+            # without a level any more.
+            assert "remaining links the relationship build derives" not in text, path
             (compiled,) = re.findall(r"So do the links of the link compiler's kinds \((.*?)\)\.", text)
             for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
                 assert f"`{rel_type}`" in compiled, (path, rel_type)

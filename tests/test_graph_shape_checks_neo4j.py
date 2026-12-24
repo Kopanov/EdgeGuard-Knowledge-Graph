@@ -13,13 +13,12 @@ runs every statement on a small graph with stored nodes and edges and asserts ea
   successor that exists, a claim whose Technique does not exist, MITRE nodes without a claim;
 * indicators with ``attack_ids`` with and without their ``USES_TECHNIQUE``, stated by a report their OTX record cites or
   by none;
-* zoned nodes with their Sector link, with a link of the wrong type, without one, with a sector no feed gave,
+* zoned nodes with their Sector link, with a link of the wrong type, without one, with a sector no record gave,
   with ``global`` only;
 * NVD CVEs with and without a CVSS sub-node of each version, REJECTED ones (``status`` as a list and as a
   single value), CVEs only another feed delivered and CVEs EdgeGuard did not create.
 
-Then the writers (``build_relationships`` steps 7a-7d, through ``_safe_run_batched`` as production runs them, and the link
-compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and the technique links) build the
+Then the link compiler (``IN_TACTIC``, ``SUBTECHNIQUE_OF``, the technique links and the links to the sectors) build the
 links from the claims: every statement passes on what they wrote, and on a graph without a technique link the links the
 statements miss are the ones the writers build. Last, the acceptance script itself (``run_checks``) runs on the graph,
 its statements sent to this database, and reports these counters and the sizes of the sets its own statements judge.
@@ -48,12 +47,10 @@ from neo4j import READ_ACCESS  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import attack_software_names  # noqa: E402
-import build_relationships  # noqa: E402
 import graph_shape_checks as gsc  # noqa: E402
 import link_compiler  # noqa: E402
 import link_kinds  # noqa: E402
 import link_records  # noqa: E402
-import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 from attack_revoked import technique_successors  # noqa: E402
 
@@ -125,7 +122,7 @@ CREATE (a5)-[:SOURCED_FROM {{source: 'alienvault_otx', edgeguard_managed: true}}
 CREATE (m1:Malware:{LABEL} {{name: 'malware-one', source: ['mitre_attck'], zone: 'energy',
         uses_techniques: ['T1486', 'T1055']}})
 CREATE (m1)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1486)
-CREATE (m1)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
+CREATE (m1)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], edgeguard_managed: true}}]->(mitre)
 CREATE (:Malware:{LABEL} {{name: 'malware-two', source: ['threatfox']}})
 CREATE (m3:Malware:{LABEL} {{name: 'malware-three', source: ['mitre_attck', 'alienvault_otx'],
         uses_techniques: ['{REVOKED_ID}']}})
@@ -153,11 +150,11 @@ CREATE (r1)-[:REPORTS_TECHNIQUE {{edgeguard_managed: true}}]->(t1059)
 CREATE (r1)-[:REPORTS_TECHNIQUE {{edgeguard_managed: true}}]->(t1486)
 CREATE (i1)-[:TARGETS {{edgeguard_managed: true}}]->(energy)
 CREATE (i1)-[:AFFECTS {{edgeguard_managed: true}}]->(finance)
-// its feed gave energy, not its finance zone: that sector is not judged (check 10j reports it)
+// no record of its feeds gave its finance zone: that sector is not judged (check 10j reports it)
 CREATE (i2:Indicator:{LABEL} {{value: 'bad.example', source: ['threatfox'], zone: ['finance'], attack_ids: 'T1055'}})
 CREATE (i2)-[:USES_TECHNIQUE {{edgeguard_managed: true}}]->(t1055)
-CREATE (i2)-[:SOURCED_FROM {{source: 'threatfox', zones: ['energy'], edgeguard_managed: true}}]->(tf)
-CREATE (i2)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], edgeguard_managed: true,
+CREATE (i2)-[:SOURCED_FROM {{source: 'threatfox', zones: ['global'], edgeguard_managed: true}}]->(tf)
+CREATE (i2)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['global'], edgeguard_managed: true,
         source_refs: ['alienvault_otx:r2']}}]->(otx)
 CREATE (r2:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:r2', tlp: 'white', edgeguard_managed: true}})
 CREATE (r2)-[:REPORTS_TECHNIQUE {{edgeguard_managed: true}}]->(t1055)
@@ -426,27 +423,15 @@ def test_each_counter_follows_its_defect(graph):
 
 
 def _run_writers(driver) -> None:
-    """The writers of every link the statements judge, on the whole graph: the ``build_relationships`` steps 7a-7d, and
-    the link compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and each kind of technique claims."""
+    """The writers of every link the statements judge, on the whole graph: the link compiler for
+    ``IN_TACTIC``, ``SUBTECHNIQUE_OF``, each kind of technique claims and the sectors."""
     client = neo4j_client.Neo4jClient(
         URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
     )
     assert client.connect()
     try:
-        for step in _writer_steps():
-            stats: Dict[str, Any] = {}
-            ok = build_relationships._safe_run_batched(
-                client,
-                step["label"],
-                step["outer"],
-                step["inner"],
-                stats,
-                step["key"],
-                skip_query=step["skip"],
-                params=step["params"],
-            )
-            assert ok, step["label"]
-        for kind in (link_kinds.K1, link_kinds.K2, *COMPILED_CLAIMS.values(), link_kinds.K12):
+        sectors = (link_kinds.K17, link_kinds.K18, link_kinds.K19, link_kinds.K22, link_kinds.K21)
+        for kind in (link_kinds.K1, link_kinds.K2, *COMPILED_CLAIMS.values(), link_kinds.K12, *sectors):
             compiled = link_compiler.compile_kind(
                 client, link_compiler.get_kind(kind), {"link_levels": client.read_link_levels()}
             )
@@ -804,57 +789,11 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
     assert (rows["Malware"]["mitre_nodes"], rows["Tool"]["mitre_nodes"]) == (0, 0)
     assert gsc.technique_claims_verdict(rows["Malware"]) is None
 
-    # no node sector a feed gave: the zoned nodes keep only global
-    _write(graph, "MATCH (n) WHERE n.zone IS NOT NULL SET n.zone = ['global']")
+    # no sector in any record: the edges list only global
+    _write(graph, "MATCH ()-[sf:SOURCED_FROM]->() WHERE sf.zones IS NOT NULL SET sf.zones = ['global']")
     sector = _row(graph, gsc.SECTOR_LINKS_COMPLETE_QUERY, gsc.sector_params())
     assert sector == {"zoned_nodes": 0, "node_sectors": 0, "sector_link_missing": 0, "examples": []}
     assert gsc.sector_links_verdict(sector) is None
-
-
-def _writer_steps() -> List[Dict[str, Any]]:
-    """The ``build_relationships`` steps that build the links the statements judge (7a-7d; the link compiler's step 2d is
-    no batched step), rendered as the baseline renders them."""
-    steps: List[Dict[str, Any]] = []
-
-    class _Client:
-        def connect(self):
-            return True
-
-        def read_link_levels(self):
-            # 2026-11-30: the build reads the levels map of feed links before its first link step (``link_tlp``).
-            return link_tlp.EMPTY_LINK_LEVELS
-
-        def close(self):
-            pass
-
-        def run(self, query, **kw):
-            return [{"count": 0, "c": 0}]
-
-    def _batched(client, label, outer, inner, stats, key, batch_size=5000, skip_query=None, params=None):
-        steps.append({"label": label, "outer": outer, "inner": inner, "key": key, "skip": skip_query, "params": params})
-        return True
-
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setattr(build_relationships, "Neo4jClient", _Client)
-        mp.setattr(build_relationships, "_safe_run_batched", _batched)
-        mp.setattr(build_relationships, "query_pause", lambda: None)
-        build_relationships.build_relationships()
-    finally:
-        mp.undo()
-
-    sector_inners = {
-        s.inner
-        for s in (
-            build_relationships._Q7A_STATEMENTS,
-            build_relationships._Q7B_STATEMENTS,
-            build_relationships._Q7C_STATEMENTS,
-            build_relationships._Q7D_STATEMENTS,
-        )
-    }
-    chosen = [s for s in steps if s["inner"] in sector_inners]
-    assert len(chosen) == 4, [s["label"] for s in chosen]
-    return chosen
 
 
 def _script():
