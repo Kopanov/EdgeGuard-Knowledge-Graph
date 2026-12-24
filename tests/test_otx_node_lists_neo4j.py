@@ -509,7 +509,7 @@ def test_1c_runs_before_2d_and_an_amber_pulse_naming_two_actors_only_removes(cli
         ran = _build(monkeypatch, NODE_LIST_STEPS + STEP_2D)
     assert ran[:2] == list(NODE_LIST_STEPS) and ran[2] == STEP_2D[0], ran
     text = caplog.text
-    assert text.index("[OTX-NODE-LISTS] ThreatActor:") < text.index("[LINK] 2d/20")
+    assert text.index("[OTX-NODE-LISTS] ThreatActor:") < text.index("[LINK] 2d ")
     assert _lists(raw_driver, "Malware", "kazuar")[0] == [_pid(W)]
     assert _lists(raw_driver, "ThreatActor", "turla")[0] == [_pid(W)], "the amber pulse left the list"
     assert _lists(raw_driver, "ThreatActor", "gamaredon group")[0] is None

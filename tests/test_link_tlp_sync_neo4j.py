@@ -456,14 +456,7 @@ def test_the_fragments_hold_no_single_quote_and_plan_inside_periodic_iterate(raw
         + " SET "
         + rp.link_tlp_set("r", kind, "i", "m")
     )
-    prov = "WITH $i AS i " + rp.prov_with("i", rp.OTX_FEEDS) + "RETURN _prov_cands"
-    zone = "WITH $i AS i " + rp.zone_prov_with("i", '["energy"]') + "RETURN _prov_cands"
-    # The restricted unions of a derived link (L1-2.8), and a write wrapped in ``per_row`` (a CALL subquery per row,
-    # which the build steps of later changes run inside ``apoc.periodic.iterate`` too).
-    inherited = (
-        "WITH $i AS i MATCH (i)-[_x:INDICATES]->(m:Malware) MERGE (i)-[r:REFERS_TO]->(m) SET "
-        + rp.inherited_prov_set("r", ["_x"], replace=True, restricted=True)
-    )
+    # The restricted unions of a derived link (L1-2.8), and a write wrapped in ``per_row`` (a CALL subquery per row).
     aggregated = "WITH $i AS i MATCH (m:Malware) MERGE (i)-[r:REFERS_TO]->(m) SET " + rp.aggregated_prov_set(
         "r", "(i)-[_z:INDICATES]->(m)", "_z", replace=True, restricted=True
     )
@@ -484,7 +477,7 @@ def test_the_fragments_hold_no_single_quote_and_plan_inside_periodic_iterate(raw
             f"CREATE (:Indicator:{LABEL} {{value: 'it.example', zone: ['energy'], source: ['alienvault_otx'], tlp: 'white'}}) "
             f"CREATE (:Malware:{LABEL} {{name: 'itmalware'}})"
         ).consume()
-    for statement in (inner, prov, zone, wrapped, inherited, aggregated):
+    for statement in (inner, wrapped, aggregated):
         assert "'" not in statement
         with raw_driver.session() as session:
             session.run(f"EXPLAIN {statement}", i=None, link_levels={}).consume()
@@ -549,7 +542,7 @@ def test_a_write_that_replaces_a_feed_recomputes_that_feed_alone(client, raw_dri
 
 
 def test_a_derived_link_inherits_the_restricted_lists_apart(client, raw_driver, reports):
-    # L1-2.8: ``inherited_prov_set`` / ``aggregated_prov_set`` with ``restricted=True`` unite the restricted lists;
+    # L1-2.8: ``aggregated_prov_set`` with ``restricted=True`` unites the restricted lists;
     # a ref restricted on one of the links leaves the open refs, and a feed left with no open ref leaves ``sources``.
     with raw_driver.session() as session:
         session.run(
@@ -562,10 +555,11 @@ def test_a_derived_link_inherits_the_restricted_lists_apart(client, raw_driver, 
             a=A,
             ra=f"amber|{A}",
         ).consume()
-        inherited = rp.inherited_prov_set("r", ["_x", "_y"], replace=True, restricted=True)
+        path = "(i)-[_x:INDICATES]->(:Malware)-[_y:ATTRIBUTED_TO]->(a)"
+        both = rp.aggregated_prov_set("r", path, ["_x", "_y"], replace=True, restricted=True)
         session.run(
             f"MATCH (i:Indicator:{LABEL})-[_x:INDICATES]->(m:Malware)-[_y:ATTRIBUTED_TO]->(a:ThreatActor) "
-            f"MERGE (i)-[r:REFERS_TO]->(a) SET {inherited}"
+            f"MERGE (i)-[r:REFERS_TO]->(a) SET {both}"
         ).consume()
         aggregated = rp.aggregated_prov_set("r", "(m)-[_z:ATTRIBUTED_TO]->(a)", "_z", replace=True, restricted=True)
         session.run(

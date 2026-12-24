@@ -59,7 +59,6 @@ read-back path.
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -76,16 +75,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n10")
 # ===========================================================================
 # Fix #1 — placeholder-name reject
 # ===========================================================================
-
-
-def _link(src: str, step: str, after: int = 0) -> int:
-    """Position of the ``[LINK] <step>/<total>`` banner in ``src`` (``-1`` if absent).
-
-    The total is not pinned: adding or removing a step renumbers every banner, which used to
-    break ~30 assertions across these files for no behavioural reason (2026-10 checks audit #4).
-    """
-    m = re.search(rf"\[LINK\] {re.escape(step)}/\d+", src[after:])
-    return after + m.start() if m else -1
 
 
 class TestFix1PlaceholderNameReject:
@@ -161,14 +150,6 @@ class TestFix1PlaceholderNameReject:
         assert any("MERGE-REJECT" in r.message for r in caplog.records)
 
     # -- Cypher defense-in-depth in Q2/Q9 --
-
-    def test_q2_runs_no_query(self):
-        """Q2 (Malware.attributed_to → ThreatActor) runs no query since 2026-11-02: no writer produces
-        ``Malware.attributed_to``. Its placeholder filters went with it; Q9 keeps its own below."""
-        src = (SRC / "build_relationships.py").read_text()
-        step2_idx = _link(src, "2")
-        block = src[step2_idx : src.index("# 2b / 2c.", step2_idx)]
-        assert "_safe_run_batched(" not in block and "m.attributed_to" not in block
 
     def test_q9_outer_filters_placeholder_malware_family(self):
         """Since 2026-12-19 (S2c) step 9 is the link compiler's g9 (K6): it links a record's family label only to the
@@ -361,61 +342,6 @@ class TestQ2InnerAttributedToFilter:
         from build_rel_queries import assigned_queries
 
         assert not [q for q in assigned_queries("_inner") if "m.attributed_to" in q]
-
-
-class TestBugbotFollowupCypherStringEscaping:
-    """Low — _PLACEHOLDER_NAMES_CYPHER_LIST must escape ``\"`` and ``\\``
-    in entries so future blocklist additions can't break Cypher."""
-
-    def test_escape_helper_exists(self):
-        from build_relationships import _escape_cypher_double_quoted
-
-        # Backslash escapes first (order matters)
-        assert _escape_cypher_double_quoted("path\\to") == "path\\\\to"
-        # Double-quote escapes
-        assert _escape_cypher_double_quoted('say "hi"') == 'say \\"hi\\"'
-        # Combined — backslash must be escaped before the double-quote
-        # replacement introduces its own backslash
-        assert _escape_cypher_double_quoted('"\\') == '\\"\\\\'
-        # Safe values pass through
-        assert _escape_cypher_double_quoted("unknown") == "unknown"
-        assert _escape_cypher_double_quoted("") == ""
-
-    def test_cypher_list_uses_escape(self):
-        """Regression pin: _PLACEHOLDER_NAMES_CYPHER_LIST must build via
-        the escape helper, not raw f-string interpolation."""
-        import ast
-
-        src = (SRC / "build_relationships.py").read_text()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Assign):
-                continue
-            if not (
-                len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == "_PLACEHOLDER_NAMES_CYPHER_LIST"
-            ):
-                continue
-            rendered = ast.unparse(node)
-            assert "_escape_cypher_double_quoted" in rendered, "_PLACEHOLDER_NAMES_CYPHER_LIST must use escape helper"
-            return
-        raise AssertionError("_PLACEHOLDER_NAMES_CYPHER_LIST assignment not found")
-
-    def test_cypher_list_is_syntactically_valid_cypher(self):
-        """The generated list should be a valid Cypher literal list of
-        double-quoted strings. Smoke-test: parse it as a JSON-like array."""
-        import json
-
-        from build_relationships import _PLACEHOLDER_NAMES_CYPHER_LIST
-
-        # Cypher double-quoted strings align with JSON for the subset we emit
-        parsed = json.loads(_PLACEHOLDER_NAMES_CYPHER_LIST)
-        assert isinstance(parsed, list)
-        assert all(isinstance(x, str) for x in parsed)
-        # All current entries should pass through unchanged (none contain " or \)
-        assert "unknown" in parsed
-        assert "malware" in parsed  # PR-N10 follow-up addition
 
 
 # ===========================================================================

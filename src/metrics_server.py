@@ -519,7 +519,7 @@ SYNC_LINK_TLP_MISSING_REFS = Gauge(
 
 SYNC_LINK_TLP_UNJOINED = Gauge(
     "edgeguard_sync_link_tlp_unjoined_links",
-    "Links the settler of the most recent MISP->Neo4j sync run visited whose level failed closed: no report among "
+    "Links the settle of the most recent MISP->Neo4j sync run compiled whose level failed closed: no report among "
     "the records they cite states them through its report links",
     multiprocess_mode="mostrecent",
 )

@@ -415,7 +415,6 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
         "expected no _safe_run_batched call in build_relationships() and 22 compiled kinds; got "
         f"{batched} and {kinds}. If you added/removed a link query or kind, also check the denominators below."
     )
-    assert "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP]" in src, "step 2 keeps its slot"
     assert re.search(r'failures=%d/%d "', src), "[BUILD_RELATIONSHIPS SUMMARY]"
     assert '"Relationship types failed: %d/%d — partial success", failures, len(link_tlp.COMPILED_KINDS)' in src
     assert re.search(r"failures,\n\s+len\(link_tlp\.COMPILED_KINDS\),", src)

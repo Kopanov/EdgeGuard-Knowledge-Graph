@@ -42,7 +42,7 @@ per sector. A stating feed's records can each state other sectors (a CVE named b
 Energy and a medical advisory for Healthcare), so the feed's ``SOURCED_FROM`` edge also records which of its records stated which sector
 (the edge property ``stated_refs``, entries ``"<zone>|<source ref>"`` built by ``stated_refs``: the CISA ICS
 advisories, the OTX pulses whose industries state the sector), and a sector link takes the feed's
-references for its sector from there (``zone_refs``). A sector the feed records none for (an inferred one,
+references for its sector from there. A sector the feed records none for (an inferred one,
 an inferring feed, or an edge written before 2026-10-16) gives all of its references: a sector an OTX record
 inferred from its text cites every pulse of the record, since EdgeGuard records no per-pulse reference for a
 keyword hit. Only for a feed of ``STATING_FEEDS`` are the references recorded for a sector all the records
@@ -214,8 +214,7 @@ def stated_refs(stated: Optional[Iterable[str]], refs_by_zone: Mapping[str, Iter
     ``refs_by_zone`` maps a zone to the references of the records that gave it (CISA ICS: the advisories
     whose sector note names it, ``cisa_ics:<advisory id>``; OTX: the pulses whose industries state it,
     ``alienvault_otx:<pulse id>``); only the zones in ``stated`` are kept. The writer accumulates
-    the result on the feed's ``SOURCED_FROM`` edge (``stated_refs``), and ``zone_refs`` reads it back for
-    one sector.
+    the result on the feed's ``SOURCED_FROM`` edge (``stated_refs``).
     """
     stated_set = set(_zone_list(list(stated or [])))
     out = {
@@ -226,60 +225,3 @@ def stated_refs(stated: Optional[Iterable[str]], refs_by_zone: Mapping[str, Iter
         if isinstance(ref, str) and ref
     }
     return sorted(out)
-
-
-def zone_refs(stated: Optional[Iterable[str]], zone: str, default: Iterable[str]) -> List[str]:
-    """The references behind the sector ``zone``: those ``stated`` (``stated_refs`` entries) records for
-    the zone, in their sorted order, else ``default`` (all of the record's references: a sector the record
-    did not state, a feed that records none per sector, or a record written before 2026-10-16). The Cypher of
-    ``relationship_provenance.zone_prov_with`` applies the same rule to a ``SOURCED_FROM`` edge."""
-    prefix = f"{zone}{STATED_REF_SEPARATOR}"
-    recorded = [x[len(prefix) :] for x in (stated or []) if isinstance(x, str) and x.startswith(prefix)]
-    return recorded if recorded else list(default)
-
-
-def cypher_params(rel_type: str) -> Dict[str, Any]:
-    """The parameters the Cypher of ``label_with`` / ``label_set`` reads for ``rel_type``."""
-    return {
-        "sector_statements": dict(STATEMENT_LABELS[rel_type]),
-        "sector_confidence": dict(LABEL_CONFIDENCE),
-    }
-
-
-def label_with(node_var: str, carry: str = "zone_name, _feeds, _prov_refs, _prov_events") -> str:
-    """Cypher ``WITH``: binds ``_label``, the strongest statement label among the feeds that stated the
-    sector (``_stated_by``, bound by ``relationship_provenance.zone_prov_with``), else
-    ``zone_classification``. Reads ``$sector_statements`` / ``$sector_confidence`` (``cypher_params``).
-    The feeds are read in sorted order, so a tie between two labels of equal confidence does not depend
-    on the order of the node's ``SOURCED_FROM`` edges. Double quotes only (``apoc.periodic.iterate``)."""
-    return (
-        f"WITH {node_var}, {carry}, "
-        f'reduce(_b = "{ZONE_CLASSIFICATION}", _f IN apoc.coll.sort(_stated_by) | '
-        "CASE WHEN $sector_statements[_f] IS NOT NULL "
-        "AND $sector_confidence[$sector_statements[_f]] > $sector_confidence[_b] "
-        "THEN $sector_statements[_f] ELSE _b END) AS _label "
-    )
-
-
-def label_set(carry: str, rel_var: str = "r") -> str:
-    """Cypher placed right after the ``MERGE`` of the link ``rel_var``: a ``WITH`` that keeps the stronger
-    of the link's stored label and ``_label``, then the ``SET`` of the label and the confidence the
-    table gives it (the caller continues the ``SET`` with ``, ...``). ``carry`` lists the variables the
-    statement still needs, ``rel_var`` among them.
-
-    A stored label outside the table (a curated or partner label) is kept with its confidence; a stored
-    label of the table is kept only when it is stronger than the computed one, so a link CISA stated
-    keeps ``advisory_sector`` on a graph whose ``SOURCED_FROM`` edges predate ``stated_zones``. A link
-    without a label (written before every edge stated its evidence) takes the computed one. The
-    confidence is the table's value of the label kept: an old ``zone_classification`` link at 1.0 comes
-    back to 0.5, and a ``zone_classification`` link whose sector a feed now states takes the statement's
-    label (an OTX TARGETS link written before 2026-10-18, once the sync has recorded the pulse's
-    statement on the OTX ``SOURCED_FROM`` edge)."""
-    r = rel_var
-    return (
-        f"WITH {carry}, CASE "
-        f"WHEN {r}.match_type IS NOT NULL AND NOT {r}.match_type IN keys($sector_confidence) THEN {r}.match_type "
-        f"WHEN {r}.match_type IS NOT NULL AND $sector_confidence[{r}.match_type] > $sector_confidence[_label] "
-        f"THEN {r}.match_type ELSE _label END AS _kept "
-        f"SET {r}.match_type = _kept, {r}.confidence_score = coalesce($sector_confidence[_kept], {r}.confidence_score)"
-    )

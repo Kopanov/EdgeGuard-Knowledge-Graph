@@ -335,26 +335,13 @@ class TestBuildSteps:
 
     def test_fragments_use_double_quotes_only(self):
         for fragment in (
-            rp.prov_with("a", rp.MITRE_FEEDS),
-            rp.prov_with("i", rp.family_feeds("i")),
-            rp.prov_set("r"),
-            rp.inherited_prov_set("r", ["_ind", "_at"]),
             rp.aggregated_prov_set("r_runs", "(a)<-[_at:ATTRIBUTED_TO]-(:Malware)", "_at"),
-            rp.inherited_prov_set("r", ["_at"], replace=True),
             rp.aggregated_prov_set("r", "(i)-[_xi:INDICATES]->(:Malware)", ["_xi"], replace=True),
         ):
             assert "'" not in fragment
 
     def test_replace_assigns_the_source_links_provenance(self):
         # 2026-10: a derived link follows the removal and trimming of the links it rests on.
-        added = rp.inherited_prov_set("r", ["_at"])
-        assert (
-            "r.source_refs = " + rp.sorted_set("coalesce(r.source_refs, []) + coalesce(_at.source_refs, [])") in added
-        )
-        replaced = rp.inherited_prov_set("r", ["_at"], replace=True)
-        # ``[] +`` keeps a list when the source link holds a plain string
-        assert "r.source_refs = " + rp.sorted_set("[] + coalesce(_at.source_refs, [])") in replaced
-        assert "coalesce(r." not in replaced
         pattern = "(i)-[_xi:INDICATES]->(:Malware)-[_xa:ATTRIBUTED_TO]->(:ThreatActor)"
         agg = rp.aggregated_prov_set("r", pattern, ["_xi", "_xa"], max_events=7, replace=True)
         assert (
@@ -400,8 +387,6 @@ class TestBuildSteps:
         assert f"+ apoc.coll.sort([_ei IN _ids WHERE NOT {numeric}]))[0..5]][0]" in capped
         assert '"' not in capped and "'" not in capped
         for fragment in (
-            rp.inherited_prov_set("r", ["_at"], replace=True),
-            rp.inherited_prov_set("r", ["_at"]),
             rp.aggregated_prov_set("r", "_e IN links", "_e", replace=True),
             rp.aggregated_prov_set("r", "_e IN links", "_e"),
         ):
@@ -541,12 +526,3 @@ class TestEnrichment:
         assert "r.zone " not in edge_part and "r.zone)" not in edge_part and "r.aliases" not in edge_part
         assert "r.zones = CASE WHEN r.zones IS NULL THEN NULL" in edge_part
         assert "r.stated_zones = CASE WHEN r.stated_zones IS NULL THEN NULL" in edge_part
-
-    def test_family_label_feeds_are_the_feeds_that_set_malware_family(self):
-        # ThreatFox, MalwareBazaar and Feodo Tracker write ``malware_family``; URLhaus, SSL Blacklist,
-        # VirusTotal and OTX do not (2026-10: OTX was listed although its collector never writes one;
-        # its pulse families are linked by step 9b), so crediting them would over-attribute the link.
-        import ast as _ast
-
-        feeds = set(_ast.literal_eval(rp.FAMILY_LABEL_FEEDS))
-        assert feeds == {"threatfox", "malwarebazaar", "feodo_tracker"}

@@ -3425,10 +3425,9 @@ class MISPWriter:
                 # The families a pulse names travel as ``mf`` and its
                 # family/adversary pairs as ``pa`` (below); the sync reads
                 # them into ``pulse_malware_families`` /
-                # ``pulse_malware_actor_pairs``, which build_relationships
-                # steps 9b and 2d link. Q9 reads ``Indicator.malware_family``
-                # only, so OTX is no family-label feed
-                # (``relationship_provenance.FAMILY_LABEL_FEEDS``).
+                # ``pulse_malware_actor_pairs`` and into the record's facts,
+                # which the link compiler links (K6 g9b, K5). OTX is no
+                # family-label feed: its records carry no label (K6 g9).
                 "malware_family": indicator.get("malware_family", ""),
                 "attributed_to": indicator.get("attributed_to", ""),
                 # PR-N13 (2026-04-21 pre-baseline audit Fix #5): preserve

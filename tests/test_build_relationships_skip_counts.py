@@ -174,20 +174,10 @@ def test_no_step_sends_a_link_statement(monkeypatch):
     assert _sent_statements(monkeypatch) == []
 
 
-# --------------------------------------------------------------------------- step 2
-
-
-def test_step_2_keeps_its_slot_and_runs_no_query(monkeypatch, caplog):
-    with caplog.at_level(logging.INFO, logger=br.logger.name):
-        sent = _sent_statements(monkeypatch)
-    assert sent == []
+def test_no_kind_reads_an_attribution_property_of_the_malware():
+    """No writer sets ``Malware.attributed_to``."""
     for spec in map(link_compiler.get_kind, link_tlp.COMPILED_KINDS):
         assert not re.search(r"\bn\.attributed_to\b", link_compiler.compile_statement(spec)), spec.label
-    banners = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[LINK] 2/20 ")]
-    assert banners == [
-        "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP] no writer produces Malware.attributed_to; "
-        "no query runs"
-    ]
 
 
 # --------------------------------------------------------------------------- a failed [SKIP] count

@@ -10,7 +10,6 @@ compiler's kinds K3 / K4 (2026-12-23; build steps 2b / 2c before) with ``mitre_e
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -234,15 +233,7 @@ class TestBuildRelationshipsSteps:
 
     def test_the_build_leaves_both_to_step_2d(self):
         text = _BUILD_REL.read_text()
-        pos = [re.search(rf"\[LINK\] {s}/\d+ ", text).start() for s in ("2", "2b", "3a")]
-        assert pos == sorted(pos)
         assert "MERGE (a)-[r:USES_" not in text and '"uses_malware"' not in text and '"uses_tool"' not in text
-
-    def test_step_count_is_twenty(self):
-        text = _BUILD_REL.read_text()
-        banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 10  # the compiled steps share six lines
-        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 class TestAcceptanceScript:

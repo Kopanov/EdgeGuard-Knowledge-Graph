@@ -435,9 +435,7 @@ _CAMPAIGN_REL_TYPES = ("RUNS", "PART_OF_CAMPAIGN")
 # is the record) and no evidence label.
 _CVSS_REL_TYPES = ("HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40")
 REL_PROVENANCE_CONTRACT: Dict[str, Tuple[str, ...]] = {
-    # Every other provenance type is written by ``build_relationships``
-    # (``relationship_provenance.prov_set``) and/or the sync (``create_misp_relationships_batch``),
-    # both of which also state the evidence (``match_type``).
+    # Every other provenance type is written by the link compiler, which also states the evidence (``match_type``).
     **{
         t: _PROVENANCE_LISTS + ("match_type",)
         for t in PROVENANCE_REL_TYPES

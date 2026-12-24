@@ -8,7 +8,6 @@ sub-technique's own ``mitre_attck`` records; the live half is in ``test_link_kin
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -47,15 +46,6 @@ class TestBuildSteps:
     def test_the_build_writes_no_such_link_of_its_own(self):
         text = _BUILD_REL.read_text()
         assert "SUBTECHNIQUE_OF]" not in text and "_q1b_" not in text
-        assert re.search(r"\[LINK\] 1/20 and 1b/20 .*link compiler", text), "the banner says who writes it"
-
-    def test_the_step_total_is_twenty(self):
-        text = _BUILD_REL.read_text()
-        banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 10, (
-            "one line for 1 and 1b, 2b and 2c, 3a and 3b, 5, 5b, 6 and 6b, 7a to 7d, 9 and 9b"
-        )
-        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 class TestAcceptanceScript:

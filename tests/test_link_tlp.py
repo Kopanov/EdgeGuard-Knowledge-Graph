@@ -312,8 +312,6 @@ class TestFragments:
             ),
             rp.link_tlp_set("r", self.KIND, "i", "m"),
             rp.link_tlp_set("r"),
-            rp.prov_with("n", rp.OTX_FEEDS),
-            rp.zone_prov_with("n", '["energy"]'),
             rp.per_row("row, i, m", "MERGE (i)-[r:INDICATES]->(m)"),
             link_tlp.stated_pair_match(self.KIND, "i", "m", ref_prefix="alienvault_otx:"),
         ]
@@ -324,11 +322,11 @@ class TestFragments:
 
     def test_the_split_binds_what_the_set_items_read(self):
         split = rp.split_with(rp.row_candidates("row"), "r", "row, i, m")
-        for name in rp.SPLIT_VARS:
-            assert f"AS {name}" in split, name
         for fragment in (rp.split_prov_set("r"), rp.attribute_tlp_set("r")):
-            for name in re.findall(r"\b(_n_\w+|_open_\w+)\b", fragment):
-                assert name in rp.SPLIT_VARS, name
+            names = re.findall(r"\b(_n_\w+|_open_\w+)\b", fragment)
+            assert names
+            for name in names:
+                assert f"AS {name}" in split, name
 
     def test_the_join_runs_only_for_a_stating_kind_inside_a_case(self):
         joined = rp.link_tlp_expr("r", self.KIND, "i", "m")
@@ -381,32 +379,12 @@ class TestFragments:
         explicit = rp.open_view_set("r", '"cve_tag"', "1.0", "max", label_mode="explicit")
         assert explicit.startswith('r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("cve_tag"')
 
-    def test_prov_with_binds_the_feed_assertions_with_their_level(self):
-        prov = rp.prov_with("n", rp.MITRE_FEEDS)
-        assert "coalesce(_sfc.tlp, n.tlp)" in prov and "AS _prov_cands" in prov
-        assert rp.PROV_VARS == "_feeds, _prov_refs, _prov_events, _prov_cands"
-        zone = rp.zone_prov_with("n", '["energy"]')
-        assert "l: coalesce(_sf.tlp, n.tlp)" in zone and "AS _prov_cands" in zone
-        # The names the readers of zone_prov_with use stay.
-        for name in ("zone_name", "_feeds", "_prov_refs", "_prov_events", "_stated_by"):
-            assert f"AS {name}" in zone or f"AS {name} " in zone
-
-    def test_prov_set_is_unchanged_in_l1(self):
-        assert rp.prov_set("r") == (
-            "r.sources = apoc.coll.toSet(coalesce(r.sources, []) + _feeds), "
-            "r.source_refs = apoc.coll.toSet(coalesce(r.source_refs, []) + _prov_refs), "
-            "r.misp_event_ids = apoc.coll.toSet(coalesce(r.misp_event_ids, []) + _prov_events)"
-        )
-
 
 class TestInheritedRestricted:
-    def test_inherited_and_aggregated_union_the_restricted_lists(self):
-        inherited = rp.inherited_prov_set("r", ["_at"], restricted=True)
+    def test_aggregated_unions_the_restricted_lists(self):
         aggregated = rp.aggregated_prov_set("r", "(a)<-[_at:ATTRIBUTED_TO]-(:Malware)", "_at", restricted=True)
-        for fragment in (inherited, aggregated):
-            assert "r.restricted_refs = " in fragment and "r.restricted_event_ids = " in fragment
-            assert "'" not in fragment
-        assert "restricted_refs" not in rp.inherited_prov_set("r", ["_at"])
+        assert "r.restricted_refs = " in aggregated and "r.restricted_event_ids = " in aggregated
+        assert "'" not in aggregated
         assert "restricted_refs" not in rp.aggregated_prov_set("r", "(a)<-[_at:ATTRIBUTED_TO]-(:Malware)", "_at")
 
 
@@ -885,7 +863,7 @@ class TestSettlerStatements:
         # The type in the pattern gives the planner the seek by element id (tests/test_link_tlp_settler_neo4j.py).
         assert write.startswith(f"MATCH (s)-[r:{rel_type}]->(t) WHERE elementId(r) = _id ")
         assert "RETURN collect(elementId(r)) AS ids" in read
-        for column in ("refs_restricted", "refs_opened", "unjoined"):
+        for column in ("refs_restricted", "refs_opened"):
             assert f"AS {column}" in read
         # Only the R refs of a feed that has report nodes are re-levelled; F and C entries stay as they are.
         assert write.count("IN $settle_feeds") >= 2 and "$link_levels" in write
@@ -998,8 +976,7 @@ class TestSettlerStatements:
         assert set(link_tlp.STATING_JOIN) <= set(link_tlp.COMPILED_KINDS)
         for rel_type in link_tlp.FEED_LINK_TYPES:
             assert "REPORTS_" not in rp.settle_write_statement(rel_type), rel_type
-            read = rp.settle_visit_query(rel_type)
-            assert "REPORTS_" not in read and "sum(0) AS unjoined" in read, rel_type
+            assert "REPORTS_" not in rp.settle_visit_query(rel_type), rel_type
 
     def test_the_settler_leaves_the_compiled_kinds_to_the_link_compiler(self):
         """2026-12-19 (S2c, build spec S2-8): L1's settler visits no link of ``link_tlp.COMPILED_KINDS``, pinned by
@@ -1106,7 +1083,7 @@ class TestSettlerClient:
                 if rel_type == "USES_TOOL":
                     raise RuntimeError("boom")
                 ids = ["e1", "e2"] if rel_type in ("INDICATES", "TARGETS") else []
-                return _FakeResult([_Record(ids=ids, refs_restricted=1, refs_opened=2, unjoined=3)])
+                return _FakeResult([_Record(ids=ids, refs_restricted=1, refs_opened=2)])
             assert query.startswith("CALL apoc.periodic.iterate($outer, $inner")
             rel_type = params["inner"].split("[r:", 1)[1].split("]", 1)[0]
             seen.append(("write", rel_type))
@@ -1124,7 +1101,7 @@ class TestSettlerClient:
         assert [t for kind, t in seen if kind == "write"] == ["INDICATES", "TARGETS"]
         assert result.failed == [("INDICATES", "BatchFailed"), ("USES_TOOL", "RuntimeError")]
         # Only the type that succeeded counts its moves.
-        assert (result.refs_restricted, result.refs_opened, result.unjoined) == (1, 2, 3)
+        assert (result.refs_restricted, result.refs_opened) == (1, 2)
         assert result.settled["INDICATES"] == 2 and result.settled["TARGETS"] == 2 and "USES_TOOL" not in result.settled
 
     def test_the_reads_raise_instead_of_reading_nothing(self):
@@ -1170,7 +1147,7 @@ class _SettlerDouble:
     def settle_link_tlp(self, levels, visit):
         self._maybe("settle")
         self.visit = visit
-        return neo4j_client.LinkTlpSettleResult({"INDICATES": 4, "RUNS": 1}, 2, 1, 1, list(self.failed))
+        return neo4j_client.LinkTlpSettleResult({"INDICATES": 4, "RUNS": 1}, 2, 1, list(self.failed))
 
     def stamp_link_tlp_settled(self, changed):
         self._maybe("stamp")
@@ -1203,15 +1180,11 @@ class TestSettlerRun:
         stats = sync.stats
         assert stats["link_tlp_errors"] == 0
         assert stats["link_tlp_links_settled"]["INDICATES"] == 4 and stats["link_tlp_links_settled"]["USES_TOOL"] == 0
-        assert (stats["link_tlp_refs_restricted"], stats["link_tlp_refs_opened"], stats["link_tlp_unjoined"]) == (
-            2,
-            1,
-            1,
-        )
+        assert (stats["link_tlp_refs_restricted"], stats["link_tlp_refs_opened"]) == (2, 1)
         assert stats["link_tlp_missing_refs"] == {"alienvault_otx": 1, "cisa_ics": 0}
         assert (
             "[LINK-TLP] settled 5 link(s) over 0 kinds; 0 nodes visited; 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
-            "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed); "
+            "(alienvault_otx 1, cisa_ics 0); 0 link(s) without a stating report (fail closed); "
             "0 report-feed row(s) without a ref (attribute level); touched read 0.00 s; settle "
         ) in caplog.text
         # 2026-12-19 (S2c): the line ends with the seconds of the touched read and of the whole settle.
@@ -1355,9 +1328,10 @@ class TestLinkTlpMetrics:
         with caplog.at_level("INFO"):
             sync._settle_link_tlp()
         assert "; 3 report-feed row(s) without a ref (attribute level)" in caplog.text
+        sync.stats["link_tlp_unjoined"] = 7  # the compiled kinds' count (tests/test_link_compiler_wiring.py)
         sync._export_report_metrics()
         (settled, restricted, opened, missing, unjoined, errors), extra = seen[0]
-        assert settled["INDICATES"] == 4 and (restricted, opened, unjoined, errors) == (2, 1, 1, 0)
+        assert settled["INDICATES"] == 4 and (restricted, opened, unjoined, errors) == (2, 1, 7, 0)
         assert missing == {"alienvault_otx": 1, "cisa_ics": 0}
         assert extra == {"report_feed_rows_without_ref": 3}
 

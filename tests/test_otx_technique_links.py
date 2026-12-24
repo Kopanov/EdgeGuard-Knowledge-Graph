@@ -127,20 +127,6 @@ class TestTheLevelsMapReachesTheCompiler:
 # --------------------------------------------------------------------------- L2-T3: order and a failed levels read
 
 
-NUMBERED = [
-    "1",  # 1 and 1b: one line, compiled in step 2d
-    "2",
-    "2b",  # 2b and 2c: one line, compiled in step 2d
-    "2d",
-    "3a",  # 2026-12-23: one line for 3a and 3b, compiled in step 2d
-    "5",  # 2026-12-23: one line for 5, 5b, 6 and 6b, compiled in step 2d
-    "7a",  # 2026-12-23: one line for 7a to 7d, compiled in step 2d
-    "8",
-    "9",  # 2026-12-19 (S2c): one line for 9 and 9b, both compiled in step 2d
-    "10",
-]
-
-
 class TestTheOrder:
     def test_levels_first_and_no_statement_for_the_technique_links(self, monkeypatch):
         client = _Client()
@@ -184,10 +170,25 @@ class TestTheOrder:
         with caplog.at_level(logging.INFO, logger=br.logger.name):
             ok, _ = _run_build(monkeypatch, _Client())
         assert ok is True
-        numbers = re.findall(r"\[LINK\] (\w+)/20\b", caplog.text)
-        assert numbers == NUMBERED
+        # This client has no strict reads, so step 2d says that it compiles nothing; there is no other step line.
+        assert re.findall(r"\[LINK\] (\w+) ", caplog.text) == ["2d"]
         assert "failures=0/22" in caplog.text
-        assert "[LINK] 5/20, 5b/20, 6/20 and 6b/20" in caplog.text
+
+    def test_every_compiled_kind_has_its_line(self, monkeypatch, caplog):
+        import link_compiler as lc
+
+        client = _Client()
+        client.run_strict = lambda *a, **k: []
+        monkeypatch.setattr(lc, "compile_kind", lambda c, spec, *a, **k: lc.CompileResult(spec.label, k["pass_name"]))
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok, _ = _run_build(monkeypatch, client)
+        assert ok is True
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[LINK] ")]
+        total = len(link_tlp.COMPILED_KINDS)
+        assert lines == [
+            f"[LINK] 2d {link_tlp.kind_label(kind)} (link compiler, {n} of {total})..."
+            for n, kind in enumerate(link_tlp.COMPILED_KINDS, start=1)
+        ]
 
     def test_the_levels_log_line_holds_counts_only(self, monkeypatch, caplog):
         levels = link_tlp.LinkLevels(

@@ -58,7 +58,6 @@ investigation found THREE distinct bugs at three layers:
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -76,16 +75,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n7")
 # ===========================================================================
 
 
-def _link(src: str, step: str, after: int = 0) -> int:
-    """Position of the ``[LINK] <step>/<total>`` banner in ``src`` (``-1`` if absent).
-
-    The total is not pinned: adding or removing a step renumbers every banner, which used to
-    break ~30 assertions across these files for no behavioural reason (2026-10 checks audit #4).
-    """
-    m = re.search(rf"\[LINK\] {re.escape(step)}/\d+", src[after:])
-    return after + m.start() if m else -1
-
-
 class TestFix1QuoteEscapeBugEliminated:
     """Pre-fix 4 outer queries (steps 2, 3a, 3b, 9) contained
     ``<> ''`` which broke the apoc wrapper. Post-fix all use
@@ -94,25 +83,14 @@ class TestFix1QuoteEscapeBugEliminated:
     def _src(self) -> str:
         return (SRC / "build_relationships.py").read_text()
 
-    def test_step2_malware_threatactor_runs_no_query(self):
-        """Step 2: Malware → ThreatActor ATTRIBUTED_TO by ``m.attributed_to``. Since 2026-11-02 it
-        runs no query (no writer produces the property), so no step-2 outer query exists to carry
-        ``<> ''``; no assigned outer query reads ``m.attributed_to``."""
-        from build_rel_queries import assigned_queries
-
-        src = self._src()
-        assert _link(src, "2") != -1, "step 2 keeps its slot"
-        assert not [q for q in assigned_queries("_outer") if "m.attributed_to" in q]
-
     def test_step3a_3b_cve_no_unsafe_literal(self):
         """Steps 3a and 3b: Indicator → Vulnerability/CVE. Since 2026-12-23 they are the link compiler's K8 and K9 (the
-        indicator's CVE-tag facts): both keep their slot, no build query writes the link, and their statements hold no
-        single quote (the PR-N7 concern)."""
+        indicator's CVE-tag facts): no build query writes the link, and their statements hold no single quote (the PR-N7
+        concern)."""
         import link_compiler as lc
         import link_kinds as lk
 
         src = self._src()
-        assert _link(src, "3a") != -1, "the steps keep their slot"
         assert "r:EXPLOITS" not in src
         for kind in (lk.K8, lk.K9):
             assert "'" not in "".join(g.body for g in lc.get_kind(kind).generators), kind
@@ -247,13 +225,11 @@ class TestFix2Step4Removed:
     def _src(self) -> str:
         return (SRC / "build_relationships.py").read_text()
 
-    def test_step4_banner_and_queries_are_gone(self):
-        """Neither the step-4 log banner nor its ``_q4_outer`` /
-        ``_q4_inner`` assignments may exist any more."""
+    def test_step4_queries_are_gone(self):
+        """No ``_q4_outer`` / ``_q4_inner`` assignment may exist any more."""
         import ast
 
         src = self._src()
-        assert _link(src, "4") < 0, "step-4 banner must stay removed"
         tree = ast.parse(src)
         assert self._extract_string_constant(tree, "_q4_outer") is None, "_q4_outer must stay removed"
         assert self._extract_string_constant(tree, "_q4_inner") is None, "_q4_inner must stay removed"

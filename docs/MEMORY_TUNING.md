@@ -58,9 +58,9 @@ threshold prevents.
 The 730-day baseline loaded on 2026-10-16 has about 550K nodes and 2.7M
 relationships. Memory pressure shows up at:
 
-- **Build-relationships subprocess** — runs 20 linking steps, most of
-  them batched with `apoc.periodic.iterate`. At <4G heap, the batch
-  transactions spill to disk + slow to a crawl.
+- **Build-relationships subprocess** — compiles the 22 link kinds over
+  every start node, in batches. At <4G heap, the batch transactions
+  spill to disk + slow to a crawl.
 - **`full_neo4j_sync` task** — reads ~all MISP attributes in 500-item
   chunks; per-chunk commit needs ~200MB working memory at peak graph
   density.
@@ -285,10 +285,11 @@ references this document.
 
 ---
 
-_Last updated: 2026-10-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-10-23 — New section "730-day baseline profile" with the Neo4j, Airflow, MISP and host values the README listed, without the README's hardware claim, which conflicted with the about 48 GB of host RAM derived here; the 2026-04-20 entry links the planned event partitioning in ROADMAP.md, since MISP_TUNING.md no longer has a planned section.
 - 2026-10-17 — Main text restated as a guide to current behaviour; change history moved to this section.
 - 2026-10-17 — The sample doctor output gives the doctor's page-cache rationale (4G recommended, 8G for a 730-day baseline).

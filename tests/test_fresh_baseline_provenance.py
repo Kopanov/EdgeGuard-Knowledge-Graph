@@ -822,15 +822,12 @@ class TestBuildRelationshipsSource:
             assert all(f'label: "{label}", conf: 0.6' in g.body for g in joins), spec.kind
 
     def test_every_link_the_build_writes_carries_the_ownership_marker(self):
-        """2026-12-23: no step of the build has a MERGE statement of its own; every step's banner but step 2's (no writer
-        produces ``Malware.attributed_to``) says its links are compiled in step 2d, and the compiler's one statement
-        marks what it writes."""
+        """2026-12-23: no step of the build has a MERGE statement of its own; the compiler's one statement marks what it
+        writes."""
         import link_compiler
         import link_tlp
 
         assert [n for n, _ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b] == []
-        banners = re.findall(r"\[LINK\] (\d+[a-d]?)/20[^\"]*", _BUILD_REL.read_text())
-        assert banners == ["2d", "2d", "1", "2", "2b", "3a", "5", "7a", "8", "9", "10"]
         for kind in link_tlp.COMPILED_KINDS:
             assert "edgeguard_managed: true" in link_compiler.compile_statement(link_compiler.get_kind(kind)), kind
 

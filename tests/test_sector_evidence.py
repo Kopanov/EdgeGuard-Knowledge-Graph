@@ -163,32 +163,6 @@ class TestTable:
         assert se.stated_refs([], refs_by_zone) == [] and se.stated_refs(None, refs_by_zone) == []
 
     @pytest.mark.parametrize(
-        "zone, expected",
-        [
-            ("energy", ["cisa_ics:ICSA-26-281-01"]),
-            ("healthcare", ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01"]),
-            # no reference recorded for the zone: all of the record's references
-            ("finance", ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01", "cisa_ics:ICSA-26-300-01"]),
-        ],
-    )
-    def test_zone_refs_reads_the_zone_back(self, zone, expected):
-        stated = [
-            "energy|cisa_ics:ICSA-26-281-01",
-            "healthcare|cisa_ics:ICSA-26-281-01",
-            "healthcare|cisa_ics:ICSMA-26-283-01",
-        ]
-        default = ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01", "cisa_ics:ICSA-26-300-01"]
-        assert se.zone_refs(stated, zone, default) == expected
-        assert se.zone_refs(None, zone, default) == default, "a record without per-zone references: all of them"
-
-    def test_cypher_params_per_relationship_type(self):
-        assert se.cypher_params("AFFECTS") == {
-            "sector_statements": {"cisa_ics": "advisory_sector"},
-            "sector_confidence": {"zone_classification": 0.5, "otx_industries": 0.6, "advisory_sector": 0.9},
-        }
-        assert se.cypher_params("TARGETS")["sector_statements"] == {"alienvault_otx": "otx_industries"}
-
-    @pytest.mark.parametrize(
         "patch, message",
         [
             ({"LABEL_CONFIDENCE": {"zone_classification": 0.5, "advisory_sector": 0.5}}, "must be above"),
@@ -203,9 +177,6 @@ class TestTable:
             monkeypatch.setattr(se, name, value)
         with pytest.raises(ValueError, match=message):
             se._check_table()
-
-    def test_cypher_fragments_use_double_quotes_only(self):
-        assert "'" not in se.label_with("v") and "'" not in se.label_set("v, sec, r")
 
 
 # --------------------------------------------------------------------------- collector

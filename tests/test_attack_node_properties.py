@@ -407,7 +407,7 @@ class TestTheStep:
 
         node_lists = client.calls.index((br._node_list_count_query("Malware"), {"link_levels": {}}))
         assert len(revoked) == 8 and max(revoked) < node_lists, "two statements per label, before step 1c"
-        assert caplog.text.index("[ATTACK-REVOKED-IDS] set") < caplog.text.index("[LINK] 1/20 ")
+        assert caplog.text.index("[ATTACK-REVOKED-IDS] set") < caplog.text.index("[LINK] 2d ")
         sets = [p for q, p in client.calls if "SET n.revoked_ids" in q]
         assert {p["mitre_source"] for p in sets} == {"mitre_attck"}
         pairs = {pair["successor"]: pair["ids"] for p in sets for pair in p["pairs"]}
@@ -425,7 +425,7 @@ class TestTheStep:
             ok, client = run(answer)
         assert ok is False
         # every link step is the link compiler's (step 2d), which this client, without strict reads, does not run
-        assert "[LINK] 2d/20 " in caplog.text and "[LINK] 10/20 " in caplog.text, "the build went on to its last step"
+        assert "[LINK] 2d " in caplog.text, "the build went on to its last step"
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]

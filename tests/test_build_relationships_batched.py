@@ -167,29 +167,12 @@ class TestBatchedCompleteFailure:
 
 
 # ===========================================================================
-# 5. All 11 queries use _safe_run_batched (not _safe_run)
+# 5. The build sends its statements batched
 # ===========================================================================
 
 
 class TestAllQueriesUseBatched:
-    """Ensure build_relationships() calls _safe_run_batched for every query."""
-
-    def test_no_safe_run_calls_in_build_relationships(self):
-        """The body of build_relationships() must not call _safe_run (un-batched)."""
-        source = inspect.getsource(build_relationships.build_relationships)
-        # Remove the function definition line itself and any comments/strings mentioning _safe_run
-        # We specifically look for calls: _safe_run( but not _safe_run_batched(
-        import re
-
-        # Find all _safe_run( calls that are NOT _safe_run_batched(
-        unbatched_calls = re.findall(r"(?<!_batched)\b_safe_run\s*\(", source)
-        # Also filter out the function definition itself
-        # _safe_run is only defined at module level, not inside build_relationships,
-        # so any match here is an actual call
-        assert len(unbatched_calls) == 0, (
-            f"Found {len(unbatched_calls)} un-batched _safe_run() call(s) in build_relationships(). "
-            "All queries should use _safe_run_batched()."
-        )
+    """The build has no statement of its own outside the batched helper and the link compiler."""
 
     def test_the_build_sends_no_link_statement_itself(self):
         """2026-12-23: the link compiler writes the links of every step (step 2d, ``_compile_kinds_step``); the node lists
