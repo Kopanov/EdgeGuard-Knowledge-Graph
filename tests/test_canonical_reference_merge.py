@@ -381,6 +381,9 @@ def _fake_client(attack_rows, graph_rows, *, apply_exc=None):
         if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
             result.__iter__ = lambda s: iter([])
             return result
+        if "AS folded" in query:  # 2026-12-24: the partner links between two nodes of the label (none here)
+            result.single.return_value = {"links": []}
+            return result
         if "apoc.refactor.mergeNodes" in query:
             if apply_exc is not None:
                 raise apply_exc
@@ -445,7 +448,7 @@ class TestJob:
 
     def test_apply_accepts_reference_canonicals_and_never_a_mitre_duplicate(self, reference_file):
         query = enrichment_jobs._ACTOR_ALIAS_MERGE_APPLY_CYPHER
-        assert f"WHERE {cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals" in query
+        assert f"AND ({cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals)" in query
         assert f"AND NOT {cypher_fed_by('d', '$mitre_source')}" in query
         client, calls = _fake_client([], [graph_row("apt29", ("mitre_attck",)), graph_row("unc2452", ("mitre_attck",))])
         res = enrichment_jobs.merge_alias_duplicate_actors(client)

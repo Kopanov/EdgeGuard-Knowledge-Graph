@@ -44,6 +44,8 @@ WRITE_KINDS = ("apply", "restamp_out", "restamp_in", "normalise")
 CITATION_READ = "report_citations"
 # 2026-12-19 (S2c, build spec S2-14): the close of the compiled kinds' own links at the group's nodes, before the merge.
 COMPILED_CLOSE = "compiled_close"
+# 2026-12-24: the partner links between two nodes of the label, taken out before the merge and written again last.
+PARTNER_WITHIN, PARTNER_WITHIN_BACK = "partner_within", "partner_within_back"
 TRANSIENT = "Neo.TransientError.Transaction.LockClientStopped"
 TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
 
@@ -62,6 +64,10 @@ def _batch_kind(query: str) -> Optional[str]:
         return CITATION_READ
     if "AS _mc_id" in query:
         return COMPILED_CLOSE
+    if "AS folded" in query:
+        return PARTNER_WITHIN
+    if "UNWIND $links AS l" in query:
+        return PARTNER_WITHIN_BACK
     return _write_kind(query)
 
 
@@ -115,6 +121,8 @@ class _Graph:
         self.restamped: Set[str] = set()  # canonicals whose moved relationships carry their uuid
         self.transactions: List["_Transaction"] = []
         self.closed_rows: List[dict] = []  # what the close of the compiled kinds' own links returns
+        self.partner_links: List[dict] = []  # the partner links between two nodes of the label
+        self.partner_links_lost = 0  # of them, how many are not written again
 
     def maybe_fail(self, kind: str) -> None:
         self.seen[kind] = self.seen.get(kind, 0) + 1
@@ -126,6 +134,10 @@ class _Graph:
             return _Result(rows=[])  # no report links the duplicates (the report links: the Neo4j tests)
         if kind == COMPILED_CLOSE:
             return _Result(rows=self.closed_rows)  # none: nothing to compile (S2-T19: the Neo4j tests)
+        if kind == PARTNER_WITHIN:
+            return _Result({"links": self.partner_links})
+        if kind == PARTNER_WITHIN_BACK:
+            return _Result({"back": len(params["links"]) - self.partner_links_lost})
         if kind == "apply":
             return _Result({"merged": sum(len(g["duplicates"]) for g in params["groups"])})
         if kind in ("restamp_out", "restamp_in"):
@@ -293,7 +305,7 @@ def test_a_batch_is_one_transaction_with_a_transaction_timeout(job):
     assert len(graph.transactions) == 1
     tx = graph.transactions[0]
     assert tx.timeout == float(NEO4J_READ_TIMEOUT), "the timeout is the transaction's"
-    assert [kind for kind, _ in tx.statements] == [CITATION_READ, COMPILED_CLOSE, *WRITE_KINDS], (
+    assert [kind for kind, _ in tx.statements] == [CITATION_READ, COMPILED_CLOSE, PARTNER_WITHIN, *WRITE_KINDS], (
         "the citation read comes first, the close of the compiled kinds' own links right before the merge"
     )
     (citations,) = [params for kind, params in tx.statements if kind == "apply"]
@@ -316,7 +328,7 @@ def test_a_failed_batch_does_not_undo_or_add_to_the_counts_of_a_committed_one(jo
 
 
 @pytest.mark.parametrize("job", sorted(JOBS))
-@pytest.mark.parametrize("failing", (CITATION_READ, COMPILED_CLOSE) + WRITE_KINDS + ("commit",))
+@pytest.mark.parametrize("failing", (CITATION_READ, COMPILED_CLOSE, PARTNER_WITHIN) + WRITE_KINDS + ("commit",))
 def test_a_batch_that_reaches_its_transaction_timeout_is_logged_as_a_timeout(job, failing, caplog):
     """The batch's statements share one transaction timeout. ``_TimeoutSession`` logs
     ``[NEO4J-TIMEOUT]`` only for ``session.run``; the statements of an explicit transaction reach the
@@ -384,6 +396,18 @@ def test_a_merge_cut_short_after_a_committed_batch_is_a_failed_link_compile(job,
     assert failure.value.__cause__ is timeout
     committed = 2 if where in ("session close", "before the compile", "compile") else 1
     assert len(graph.commits) == committed and len(graph.pending) == 2 - committed
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+@pytest.mark.parametrize("job", sorted(JOBS))
+def test_a_batch_that_cannot_write_a_partner_s_links_again_is_rolled_back(job, lost):
+    """2026-12-24: the partner links between two nodes of the label come back in the batch's transaction, last."""
+    graph = _Graph(job, ONE_PAIR[job])
+    graph.partner_links = [{"type": "RELATED_TO", "props": {"id": "p"}, "s": "a", "e": "b"}] * 2
+    graph.partner_links_lost = lost
+    results = _run(job, graph)
+    assert (results["merged"], results["errors"]) == ((0, 1) if lost else (1, 0))
+    assert len(graph.commits) == (0 if lost else 1) and len(graph.pending) == lost
 
 
 @pytest.mark.parametrize("job", sorted(JOBS))

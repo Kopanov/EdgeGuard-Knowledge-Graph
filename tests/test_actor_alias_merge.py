@@ -101,6 +101,9 @@ def _fake_client(candidate_rows, *, apply_exc=None, restamped=0, candidate_exc=N
         if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
             result.__iter__ = lambda s: iter([])
             return result
+        if "AS folded" in query:  # 2026-12-24: the partner links between two nodes of the label (none here)
+            result.single.return_value = {"links": []}
+            return result
         if _is_apply_query(query):
             if apply_exc is not None:
                 raise apply_exc
@@ -230,7 +233,10 @@ class TestMergeBehaviour:
         # so two canonical actors can never be merged. Without the reference the
         # second branch of the canonical guard names no node: only a MITRE-sourced
         # canonical can be merged into.
-        assert f"WHERE {cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals\n" in query
+        # Both are nodes EdgeGuard created (2026-12-24).
+        mitre_or_named = f"{cypher_fed_by('c', '$mitre_source')} OR c.name IN $reference_canonicals"
+        assert f"WHERE c.edgeguard_managed = true AND ({mitre_or_named})\n" in query
+        assert "  AND d.edgeguard_managed = true\n" in query
         assert kwargs["reference_canonicals"] == []
         assert f"NOT {cypher_fed_by('d', '$mitre_source')}" in query
         assert "d <> c" in query
@@ -247,15 +253,20 @@ class TestMergeBehaviour:
         # Explainability (2026-10): the names folded in, apart from aliases (which mix every source's),
         # recorded before the merge and kept across merges ("combine", wrapped back into a list).
         # 2026-12-24 (S5): a duplicate no surface serves goes to the list no surface shows.
-        for prop, which in (("merged_from", ""), ("merged_from_restricted", "NOT ")):
-            names = f"coalesce([] + c.{prop}, []) + [d IN dups WHERE {which}{link_tlp.node_open('d')} | d.name]"
+        # The names folded into such a duplicate before go there with its own.
+        for prop, which, given in (
+            ("merged_from", "", "d.name"),
+            ("merged_from_restricted", "NOT ", "d.name + coalesce([] + d.merged_from, [])"),
+        ):
+            chosen = f"[d IN dups WHERE {which}{link_tlp.node_open('d')}]"
+            names = f"coalesce([] + c.{prop}, []) + reduce(_fn = [], d IN {chosen} | _fn + {given})"
             at = query.index(f"c.{prop} = [_l IN [apoc.coll.toSet({names})] WHERE size(_l) > 0][0]")
             assert at < merge_call
             assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY[prop] == "combine"
             assert prop in enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS
         # ... and first loses its values, before the ranking reads the descriptions: it keeps no value a record states.
         kept = enrichment_jobs._KEPT_OF_A_RESTRICTED_DUPLICATE
-        clear = query.index(enrichment_jobs._duplicates_give_only("ThreatActor"))
+        clear = query.index(enrichment_jobs._duplicates_give_only())
         assert alias_set < clear < query.index("AS described") < merge_call
         assert not set(kept) & {
             *node_view.GATED_PROPERTIES["ThreatActor"],
@@ -291,25 +302,25 @@ class TestMergeBehaviour:
         in_block = query.index(enrichment_jobs._strongest_on_parallel_edges("in"))
         assert out_block < merge_call and in_block < merge_call
         block = enrichment_jobs._strongest_on_parallel_edges("out")
-        # 2026-11-29: a feed link's strongest evidence is taken among the edges with an open assertion first.
-        assert (
-            f"ORDER BY CASE WHEN rel_type IN {enrichment_jobs._FEED_LINK_TYPES} AND size(coalesce(e.sources, [])) > 0 "
-            "THEN 0 ELSE 1 END,\n             coalesce(e.confidence_score, -1.0) DESC"
-        ) in block
+        assert "ORDER BY coalesce(e.confidence_score, -1.0) DESC" in block
+        # 2026-12-24 (build spec P-1): a partner's links are taken out before anything reads or changes a group, and
+        # come back after the merge, before the node's own values are set.
+        aside = [enrichment_jobs._partner_links_aside("ThreatActor", d) for d in ("out", "in")]
+        back = [enrichment_jobs._partner_links_back(d) for d in ("out", "in")]
+        assert all(query.count(part) == 1 for part in aside + back)
+        assert max(query.index(part) for part in aside) < min(out_block, in_block)
+        assert merge_call < min(query.index(part) for part in back)
         assert "SET e.confidence_score = best.confidence_score, e.match_type = best.match_type" in block
         # TLP (2026-10): never loosened on a node by a merge. The canonical takes the most restrictive level of
         # the group before mergeNodes (whose "discard" then keeps it); the ranking is the writers' own
-        # (_tlp_most_restrictive_clause). An edge group of a report or campaign link type takes the most restrictive
-        # level too; a feed link type (2026-11-29, ``link_tlp``) the least restrictive ``tlp`` and ``attribute_tlp``.
-        tlp_set = query.index("THEN c.tlp ELSE reduce(_t = c.tlp, _d IN dups | ")
+        # (_tlp_most_restrictive_clause). A group of parallel links takes the most restrictive level too.
+        tlp_set = query.index("c.tlp = reduce(_t = c.tlp, _d IN dups | ")
         assert tlp_set < merge_call
         assert neo4j_client._tlp_most_restrictive_clause("_t", "_d.tlp") in query
         assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["tlp"] == "discard"
         assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["attribute_tlp"] == "discard"
         assert neo4j_client._tlp_most_restrictive_clause("_t", "_e.tlp") in block
-        least = enrichment_jobs._least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
-        assert f"CASE WHEN rel_type IN {enrichment_jobs._FEED_LINK_TYPES} THEN {least}" in block
-        assert "e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END" in block
+        assert "e.tlp = tlp)" in block
 
     def test_every_list_property_is_wrapped_back_into_a_list_in_the_merge_statement(self):
         # 2026-10: "combine" stores equal values as one string (two OTX nodes of one actor both hold
@@ -335,6 +346,8 @@ class TestMergeBehaviour:
             if _is_citation_query(q)
             else "close"
             if "AS _mc_id" in q
+            else "within"
+            if "AS folded" in q
             else "apply"
             if _is_apply_query(q)
             else "normalise"
@@ -348,16 +361,17 @@ class TestMergeBehaviour:
         # comes first, with the merge statement's own groups and guards' parameters.
         # 2026-12-19 (S2c, build spec S2-14): the close of the compiled kinds' own links runs right before the merge,
         # with the merge statement's own groups and guards' parameters.
-        assert kinds == ["cand", "cite", "close", "apply", "restamp", "restamp", "normalise"]
+        assert kinds == ["cand", "cite", "close", "within", "apply", "restamp", "restamp", "normalise"]
         cite_q, cite_kw = calls[1]
-        assert cite_kw["groups"] == calls[3][1]["groups"] and cite_kw["mitre_source"] == "mitre_attck"
-        assert calls[2][1]["groups"] == calls[3][1]["groups"] and calls[2][1]["mitre_source"] == "mitre_attck"
-        assert calls[3][1]["report_citations"] == {}, "no report link moves: nothing to cite"
-        norm_q, norm_kw = calls[6]
+        assert cite_kw["groups"] == calls[4][1]["groups"] and cite_kw["mitre_source"] == "mitre_attck"
+        assert calls[2][1]["groups"] == calls[4][1]["groups"] and calls[2][1]["mitre_source"] == "mitre_attck"
+        assert calls[3][1]["groups"] == calls[4][1]["groups"] and calls[3][1]["mitre_source"] == "mitre_attck"
+        assert calls[4][1]["report_citations"] == {}, "no report link moves: nothing to cite"
+        norm_q, norm_kw = calls[7]
         assert norm_kw["canonicals"] == ["apt29", "mustang panda"]
         assert "ELSE [c.zone] END" in norm_q and "ELSE [r.sources] END" in norm_q
-        out_q, out_kw = calls[4]
-        in_q, in_kw = calls[5]
+        out_q, out_kw = calls[5]
+        in_q, in_kw = calls[6]
         assert "-[r]->()" in out_q and "SET r.src_uuid = c.uuid" in out_q
         assert "<-[r]-()" in in_q and "SET r.trg_uuid = c.uuid" in in_q
         assert out_kw["canonicals"] == ["apt29", "mustang panda"]
@@ -618,7 +632,11 @@ class TestPropertyStrategy:
         )
         stamp = enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP
         assert stamp in query and query.index(stamp) < query.index("CALL apoc.refactor.mergeNodes(")
-        assert query.index("RETURN count(*) AS parallel_groups_in") < query.index(stamp)
+        # 2026-12-24: before any link of the duplicate is taken out (a report's only one may be a partner's)
+        aside = [
+            enrichment_jobs._partner_links_aside(name, d) for name in ("ThreatActor", "Malware") for d in ("out", "in")
+        ]
+        assert query.index(stamp) < min(query.index(part) for part in aside if part in query)
         assert stamp.startswith("CALL (dups) {") and "RETURN" not in stamp, "a unit subquery"
         assert "MATCH (rep:ThreatReport)-[:REPORTS_ACTOR|REPORTS_MALWARE]->(dup)" in stamp
         assert "SET rep.links_updated_at = datetime()" in stamp
@@ -632,8 +650,8 @@ class TestPropertyStrategy:
         report link of the label's type the ``cited_names`` of ``$report_citations`` (computed in Python from the
         batch's citation read): matched by element id, only links to the canonical or a duplicate of the group, only
         EdgeGuard's. The read uses the merge statement's own groups and guards; it returns the names of every
-        duplicate of the group, EdgeGuard's links only, and of every link between the report and the group (a
-        partner's among them) only the level the merge statement gives them all, by the merge's own expression."""
+        duplicate of the group and the report's links to it, and leaves out a report a partner's link of the type joins
+        to the group (2026-12-24: the merge leaves that pair to the partner)."""
         statements = (
             enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS
             if label == "ThreatActor"
@@ -659,19 +677,13 @@ class TestPropertyStrategy:
         )
         assert f"rep.{stated} AS stated" in read and "rep.tlp AS report_tlp" in read
         assert "[d IN dups | d.name] AS duplicates" in read, "every node the merge folds"
-        group_level = enrichment_jobs._strongest_on_parallel_edges("in")
-        merge_rule = f"reduce(_t = null, _e IN group | {neo4j_client._tlp_most_restrictive_clause('_t', '_e.tlp')})"
-        assert merge_rule in group_level and f"{merge_rule} AS group_tlp" in read, "the merge's own level"
-        assert (
-            "[e IN group WHERE e.edgeguard_managed = true | "
-            "{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}] AS edges" in read
-        )
+        assert "WHERE all(e IN group WHERE coalesce(e.edgeguard_managed, false) = true)\n" in read
+        assert "[e IN group | {id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}] AS edges" in read
         assert not re.search(r"\b(SET|MERGE|CREATE|DELETE|REMOVE)\b", read[len(groups) :]), "a read"
 
     def test_the_citations_are_computed_in_python_per_canonical(self):
         """``_report_link_citations``: per (canonical, report) row of the read, the links whose ``cited_names`` differ
-        from ``report_links.merged_cited_names``; a restricted report or link, or a group the merge raises to a
-        restricted level (a partner's amber link), is counted and gets nothing. Reports count once per kind, however
+        from ``report_links.merged_cited_names``; a restricted report or link is counted and gets nothing. Reports count once per kind, however
         many canonicals of the batch they link duplicates of."""
 
         class _Tx:
@@ -693,7 +705,6 @@ class TestPropertyStrategy:
                 "report_tlp": "white",
                 "stated": ["Bureau 121", "BlueNoroff", "Cozy Bear"],
                 "duplicates": ["bluenoroff"],
-                "group_tlp": "white",
                 "edges": [edge("e1", ["Bureau 121"]), edge("e2")],
             },
             # the same report links a duplicate of the batch's other canonical: one report, three links
@@ -703,7 +714,6 @@ class TestPropertyStrategy:
                 "report_tlp": "white",
                 "stated": ["Bureau 121", "BlueNoroff", "Cozy Bear"],
                 "duplicates": ["cozy bear"],
-                "group_tlp": "white",
                 "edges": [edge("e8")],
             },
             # already as planned: nothing to send
@@ -749,16 +759,6 @@ class TestPropertyStrategy:
                 "duplicates": ["cozy bear"],
                 "edges": [edge("e7")],
             },
-            # white report and link, but a partner's amber link to the group: the merge makes them all amber
-            {
-                "canonical": "apt38",
-                "report": "r6",
-                "report_tlp": "white",
-                "stated": ["BlueNoroff"],
-                "duplicates": ["bluenoroff"],
-                "group_tlp": "amber",
-                "edges": [edge("e10")],
-            },
         ]
         tx = _Tx(rows)
         groups = [
@@ -776,7 +776,7 @@ class TestPropertyStrategy:
             ],
             "apt29": [{"id": "e8", "names": ["Cozy Bear"]}],
         }
-        assert counts == {"links": 3, "reports": 1, "restricted": 3}, "distinct reports: r1; r3, r4 and r6"
+        assert counts == {"links": 3, "reports": 1, "restricted": 2}, "distinct reports: r1; r3 and r4"
         ((query, sent),) = tx.calls
         assert query == enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS.report_citations
         assert sent == {"groups": groups, **params}

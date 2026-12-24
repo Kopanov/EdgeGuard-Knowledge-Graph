@@ -454,6 +454,8 @@ _FAMILY_INDICATES_ROW = {
 import attack_software_names  # noqa: E402
 import report_graph_checks as rgc  # noqa: E402
 import report_records as _rr  # noqa: E402
+from family_resolution import CYPHER_MALWARE_NAMES_READ  # noqa: E402
+from report_links import CYPHER_LINK_ACTORS_READ  # noqa: E402
 
 _TR, _VA = rgc.THREAT_REPORT, rgc.VULNERABILITY_ADVISORY
 _REPORT_NODES = {_TR: 3151, _VA: 1030}
@@ -743,7 +745,7 @@ def _shape_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]
         return [dict(_FAMILY_INDICATES_ROW)]
     if "i.malware_family AS family" in s:
         return [dict(r) for r in _FAMILY_FIXTURE["families"]]
-    if "RETURN m.name AS name, m.aliases AS aliases" in s:
+    if s == CYPHER_MALWARE_NAMES_READ:
         return [dict(r) for r in _FAMILY_FIXTURE["malware"]]
     if "t.mitre_id AS mitre_id" in s:
         return [dict(r) for r in _FAMILY_FIXTURE["tools"]]
@@ -1159,6 +1161,8 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [dict(r) for r in _GRAPH_MITRE_MALWARE]
     if s == attack_software_names.CYPHER_FOLDED_FAMILIES_READ:
         return [dict(r) for r in _GRAPH_FOLDED_MALWARE]
+    if s == CYPHER_LINK_ACTORS_READ:  # K5's pair table (2026-12-24): the actors' folded names
+        return [{"name": "turla", "merged_from": ["snake"]}]
     if "b.name IN $bases" in s:
         return []
     if "m.name IN $names RETURN m.name AS name" in s:  # link_kinds.LIVE_MALWARE_NAMES_QUERY: no folded name has a node
@@ -1621,6 +1625,20 @@ class TestRealBreakageStillFails:
             ),
         )
         assert [c["check"] for c in rep.failed] == ["ownership_marker_on_edges"]
+
+    @pytest.mark.parametrize("own, ok", [(0, True), (1, False)])
+    def test_a_partner_s_edge_is_shown_and_not_judged(self, vfb, monkeypatch, own, ok):
+        """2026-12-24: a link without the marker and without what every EdgeGuard writer sets is a partner's."""
+        rows_of = [{"type": "EMPLOYS_TECHNIQUE", "c": 5, "own": own}, {"type": "SEEN_WITH", "c": 7, "own": 7}]
+        rep = _run(
+            vfb,
+            monkeypatch,
+            override=lambda st, rows: rows_of if "r.edgeguard_managed IS NULL RETURN type(r)" in st else rows,
+        )
+        check = _check(rep, "ownership_marker_on_edges")
+        assert check["ok"] is ok
+        assert check["detail"]["partner_edges"] == {"EMPLOYS_TECHNIQUE": 5 - own}
+        assert check["detail"]["missing_by_type"] == ([] if ok else rows_of[:1])
 
     def test_mangled_entries_failure_names_the_manual_prerequisite(self, vfb, monkeypatch):
         rep = _run(
@@ -4668,7 +4686,7 @@ class TestFeedFamilyIndicates:
         rep, seen = self._seen_run(
             vfb,
             monkeypatch,
-            {"i.malware_family AS family": families, "RETURN m.name AS name, m.aliases AS aliases": malware},
+            {"i.malware_family AS family": families, CYPHER_MALWARE_NAMES_READ: malware},
         )
         assert seen[gsc.FAMILY_INDICATES_COMPLETE_QUERY]["family_targets"]["RedLineStealer"] == ["redline stealer"]
         detail = _check(rep, "family_indicates_complete")["detail"]

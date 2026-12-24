@@ -190,7 +190,11 @@ def test_the_node_write_statement_contract(label):
     assert re.search(r"AS keep, n\.tlp AS old_tlp\n", query)
     if rl.LINK_TYPES[label]:
         assert restamp and restamp in query
-        assert query.index("SET n += row.props") < query.index(restamp) < query.index("MERGE (n)-[r:SOURCED_FROM]")
+        assert (
+            query.index("SET n += row.props")
+            < query.index(restamp)
+            < query.index("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]")
+        )
         assert "x.edgeguard_managed = true" in restamp and "SET e.tlp = row.props.tlp" in restamp
         # every stated text of the label's link types (``RESTRICTED_EDGE_TEXT``), only while the row is restricted
         stated = set().union(*(rl.RESTRICTED_EDGE_TEXT[t] for t in rl.LINK_TYPES[label]))
@@ -205,7 +209,7 @@ def test_the_node_write_statement_contract(label):
     assert "tlp" not in rest
     assert not re.search(r"\bn\.tlp\s*=", query), "the node's tlp comes from row.props alone"
     # the SOURCED_FROM edge
-    assert "MERGE (n)-[r:SOURCED_FROM]->(s)" in query
+    assert "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in query
     assert "r.source = row.source_id" in query and not re.search(r"r\.source_id\s*=", query)
     assert "r.source_refs = [row.record_ref]" in query
     assert "r.misp_event_ids = row.props.misp_event_ids" in query

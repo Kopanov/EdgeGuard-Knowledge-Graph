@@ -622,7 +622,9 @@ def test_a_kev_edit_reaches_the_cve_node(env):
     calls = [(c[0][0], c[1]) for c in session.run.call_args_list]
     (merge_query, merge_params) = next((q, p) for q, p in calls if q.lstrip().startswith("MERGE (n:CVE"))
     assert "n.cisa_action_due = $cisa_action_due" in merge_query and merge_params["cisa_action_due"] == "2026-08-29"
-    (edge_query, edge_params) = next((q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q)
+    (edge_query, edge_params) = next(
+        (q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in q
+    )
     assert "r.raw_data = $raw_data" in edge_query.split("ON CREATE SET", 1)[1].split("SET r.confidence", 1)[1]
     assert json.loads(edge_params["raw_data"])["cisa_action_due"] == "2026-08-29"
 
@@ -693,7 +695,11 @@ def test_only_a_cve_write_refreshes_the_edge_record():
         {"indicator_type": "ipv4", "value": "203.0.113.7", "tag": "alienvault_otx", "zone": ["global"]},
         source_id="alienvault_otx",
     )
-    (edge_query,) = [c[0][0] for c in session.run.call_args_list if "MERGE (n)-[r:SOURCED_FROM]->(s)" in c[0][0]]
+    (edge_query,) = [
+        c[0][0]
+        for c in session.run.call_args_list
+        if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in c[0][0]
+    ]
     # 2026-11-28: ``merge_indicator`` writes through the batch statement, which sets ``raw_data`` on creation only.
     assert edge_query.count("r.raw_data = item.raw_data") == 1, "an Indicator's edge keeps the record that created it"
     assert edge_query.index("r.raw_data = item.raw_data") < edge_query.index("SET r.confidence")

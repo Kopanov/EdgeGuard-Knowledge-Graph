@@ -2888,15 +2888,12 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
 
 # 17p's hint when a sampled ThreatReport's links differ from its plan (2026-11-28): the plan resolves actor and family
 # names against the graph as it is now, the links against the graph of their last rebuild; the merges set the names of
-# the links they move (``enrichment_jobs._report_link_citations``), but ``apoc.refactor.mergeNodes`` also collapses a
-# partner's link of the report to the group with EdgeGuard's (its names joined, its level the most restrictive).
+# the links they move (``enrichment_jobs._report_link_citations``).
 _REPORT_LINK_SAMPLE_HINT = (
     "run 17p after a DAG run's enrichment task has finished: an actor or family name whose node a source re-created "
     "resolves to that node in the plan while its link points at the node the alias or twin merge folded it into, "
     "until the merge folds it again; a link citing other names than the plan (cited_names) was moved by a merge that "
-    "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild, or "
-    "the merge collapsed a partner's link of the report with ours (the partner's names joined to ours, and none of "
-    "ours when the partner's link was restricted)"
+    "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild"
 )
 # 17p's hint when a sampled VulnerabilityAdvisory's links differ from its plan (review fix 2026-11-28): an advisory
 # links CVE and Sector nodes only, which no enrichment merge folds, so none of the ThreatReport causes above applies.
@@ -3087,11 +3084,20 @@ def run_checks(
         not eg_nodes_missing,
         {"missing_by_label": nodes, "examined_nodes": stats.get("nodeCount")},
     )
+    # 2026-12-24 (build spec P-T4): a link of an EdgeGuard type without the marker is a partner's, shown and not judged,
+    # unless it carries what every EdgeGuard writer sets (the uuids of its ends, ``source_refs``): then a writer omitted
+    # the marker.
     edges = _post(
-        "MATCH ()-[r]->() WHERE r.edgeguard_managed IS NULL RETURN type(r) AS type, count(*) AS c ORDER BY c DESC"
+        "MATCH ()-[r]->() WHERE r.edgeguard_managed IS NULL RETURN type(r) AS type, count(*) AS c, "
+        "count(coalesce(r.src_uuid, r.trg_uuid, r.source_refs)) AS own ORDER BY c DESC"
     )
-    eg_edges_missing = [x for x in edges if x["type"] in EDGEGUARD_REL_TYPES]
-    rep.add("ownership_marker_on_edges", not eg_edges_missing, {"missing_by_type": edges, **edgeguard_edges})
+    eg_edges_missing = [x for x in edges if x["type"] in EDGEGUARD_REL_TYPES and x.get("own", x["c"])]
+    partner_edges = {x["type"]: x["c"] - x.get("own", x["c"]) for x in edges if x["c"] > x.get("own", x["c"])}
+    rep.add(
+        "ownership_marker_on_edges",
+        not eg_edges_missing,
+        {"missing_by_type": eg_edges_missing, "partner_edges": partner_edges, **edgeguard_edges},
+    )
 
     # 8b. The Vulnerability label (2026-11-28, ``constraint_shapes``): ResilMesh's scanner finding, of which several
     #     share one cve_id. EdgeGuard's old key on it (``vulnerability_key``) is gone, a RANGE index on
@@ -3377,10 +3383,11 @@ def run_checks(
     #       from the record MITRE delivered) or of that base name exists, or, for software without one (an ATT&CK
     #       tool), when a node of its base name exists: the enrichment job ``merge_malware_attack_twins``
     #       folds it into that node. The decision is the job's own (``attack_software_names.
-    #       plan_twin_folds``), so a twin the job leaves (no such node) is reported, not failed; an
+    #       plan_twin_folds``, over the nodes EdgeGuard created), so a twin the job leaves (no such node) is reported, not failed; an
     #       ambiguous one fails (a decision is needed).
     twins = _post(
-        f"MATCH (d:Malware) WHERE d.name IS NOT NULL AND NOT {_fed_by('d', 'mitre_attck')} "
+        "MATCH (d:Malware) WHERE d.edgeguard_managed = true AND d.name IS NOT NULL "
+        f"AND NOT {_fed_by('d', 'mitre_attck')} "
         "WITH d, CASE WHEN d.aliases IS NULL THEN [] "
         "WHEN apoc.meta.cypher.type(d.aliases) STARTS WITH 'LIST' THEN d.aliases ELSE [d.aliases] END AS aliases "
         "WHERE d.name =~ $suffixed OR any(x IN aliases WHERE toString(x) =~ $suffixed) "
@@ -3390,7 +3397,7 @@ def run_checks(
     attack_ids: Dict[str, Optional[str]] = {}
     if twins:
         for row in _post(
-            f"MATCH (c:Malware) WHERE {_fed_by('c', 'mitre_attck')} "
+            f"MATCH (c:Malware) WHERE c.edgeguard_managed = true AND {_fed_by('c', 'mitre_attck')} "
             "OPTIONAL MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) "
             "WITH c, head(collect(sf.raw_data)) AS attack_raw RETURN c.name AS name, c.mitre_id AS attack_id, attack_raw"
         ):

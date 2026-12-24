@@ -206,7 +206,7 @@ def write_world(driver, world: World, label: str) -> None:
                     props.update(zones=e.zones, stated_zones=e.stated_zones, stated_refs=e.stated_refs)
                 session.run(
                     f"MATCH (n:{n.label}:{label} {{uuid: $u}}), (s:Source:{label} {{source_id: $f}}) "
-                    "CREATE (n)-[r:SOURCED_FROM]->(s) SET r = $p",
+                    "CREATE (n)-[r:SOURCED_FROM]->(s) SET r = $p, r.edgeguard_managed = true",
                     u=n.uuid,
                     f=e.feed,
                     p=props,

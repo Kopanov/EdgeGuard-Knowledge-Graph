@@ -466,7 +466,7 @@ def _recording_client():
 
 
 def _sourced_from(calls):
-    return [(q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
+    return [(q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in q]
 
 
 class TestSourcedFromRecordsTheZones:
@@ -515,7 +515,7 @@ class TestSourcedFromRecordsTheZones:
     def test_batch_writers_send_the_zones_and_the_stated_zones(self, method, item):
         client, calls = _recording_client()
         getattr(client, method)([dict(item)], source_id=item["tag"])
-        queries = [(q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
+        queries = [(q, p) for q, p in calls if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in q]
         assert queries, f"{method} wrote no SOURCED_FROM edge"
         query, params = queries[0]
         assert self.ZONES_SET.format(z="item.zone") in query

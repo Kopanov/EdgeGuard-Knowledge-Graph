@@ -322,6 +322,7 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
         cta.REPORT_ACTORS_QUERY,
         cta.INDICATOR_MARKED_RECORDS_QUERY,
         lk.CYPHER_FOLDED_FAMILIES_READ,
+        lk.CYPHER_LINK_ACTORS_READ,
         lk.PAIR_TABLE_QUERY,
     ], "no statement only counts the skipped entries (2026-12-21)"
 

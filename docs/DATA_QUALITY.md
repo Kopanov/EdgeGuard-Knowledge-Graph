@@ -42,7 +42,7 @@ SOURCED_FROM edge, in two statements. Indicators are written by
 //
 //   MATCH (n:Indicator {indicator_type: $type, value: $value})
 //   MATCH (s:Source {source_id: $source_id})  // e.g. 'nvd', 'alienvault_otx', 'mitre_attck'
-//   MERGE (n)-[r:SOURCED_FROM]->(s)
+//   MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)
 //     ON CREATE SET r.imported_at = datetime(), r.raw_data = $raw
 //   SET r.confidence = $confidence,
 //       r.source_reported_first_at = <MIN CASE>,  // earliest claim wins

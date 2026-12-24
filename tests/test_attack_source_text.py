@@ -638,7 +638,11 @@ class TestTheSyncReadsTheNewTagsSafely:
         assert getattr(client, _MERGES[kind])(item, source_id="mitre_attck") is True
         (node,) = _statements(server, f"MERGE (n:{_LABELS[kind]} {{")
         assert node["ranked_description"] == expected
-        (edge,) = [p for p in _statements(server, "MERGE (n)-[r:SOURCED_FROM]->(s)") if "raw_data" in p]
+        (edge,) = [
+            p
+            for p in _statements(server, "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)")
+            if "raw_data" in p
+        ]
         assert json.loads(edge["raw_data"])["description"] == expected
 
     def test_the_chunk_merges_only_the_items_own_nodes(self, bolt):

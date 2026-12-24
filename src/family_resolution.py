@@ -47,10 +47,11 @@ the pipeline's environment.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Set
 
-from link_records import cypher_feeds
+from link_records import cypher_feeds, cypher_folded_names
 from node_identity import is_placeholder_name
 
 # The source id of the MITRE ATT&CK collector (``source`` of the nodes it delivered).
@@ -63,10 +64,13 @@ CYPHER_FEED_FAMILIES_READ = (
     "MATCH (i:Indicator) WHERE i.malware_family IS NOT NULL RETURN i.malware_family AS family, count(*) AS indicators"
 )
 # The names and aliases of the Malware nodes (``source``: ``tool_named_malware`` leaves the MITRE ones out;
-# ``source`` and ``mitre_id``: the ATT&CK node rule 2 prefers to OTX-only twins).
+# ``source`` and ``mitre_id``: the ATT&CK node rule 2 prefers to OTX-only twins). ``folded`` holds the names a merge
+# folded into the node (2026-12-24), as long as no node has them: one only restricted records give is no alias.
 CYPHER_MALWARE_NAMES_READ = (
     "MATCH (m:Malware) WHERE m.name IS NOT NULL "
-    f"RETURN m.name AS name, m.aliases AS aliases, {cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
+    f"RETURN m.name AS name, m.aliases AS aliases, [_mf IN {cypher_folded_names('m')} "
+    "WHERE NOT EXISTS { (:Malware {name: _mf}) }] AS folded, "
+    f"{cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
 )
 
 # Separators a family name is written with or without: "Salat Stealer", "Salat-Stealer", "salat_stealer",
@@ -171,10 +175,13 @@ def resolve_feed_families(labels: Iterable[Any], nodes: Iterable[Mapping[str, An
 
     ``labels`` — the ``Indicator.malware_family`` values (``CYPHER_FEED_FAMILIES_READ``; duplicates and
     non-strings are ignored, and so is a label that is blank once stripped, which step 9 never reads);
-    ``nodes`` — rows ``{"name", "aliases", "source", "mitre_id"}`` of the ``Malware`` nodes
+    ``nodes`` — rows ``{"name", "aliases", "folded", "source", "mitre_id"}`` of the ``Malware`` nodes
     (``CYPHER_MALWARE_NAMES_READ``; an alias stored as a single value counts as one alias, a blank or non-string
-    one as none; ``source`` and ``mitre_id`` decide only where rule 2 finds several nodes).
+    one as none; a name in ``folded`` counts as an alias when one node holds it; ``source`` and ``mitre_id`` decide only
+    where rule 2 finds several nodes).
     """
+    nodes = list(nodes)
+    folded = Counter(key for row in nodes for key in {family_key(x) for x in _as_list(row.get("folded"))})
     exact: Dict[str, Set[str]] = {}
     by_separator_free_name: Dict[str, Set[str]] = {}
     attack_ids: Dict[str, str] = {}  # name -> ATT&CK software id, for the nodes that carry one
@@ -183,7 +190,8 @@ def resolve_feed_families(labels: Iterable[Any], nodes: Iterable[Mapping[str, An
         name = row.get("name")
         if not isinstance(name, str) or not family_key(name) or is_placeholder_name(name):
             continue
-        for key in {family_key(x) for x in [name, *_as_list(row.get("aliases"))] if isinstance(x, str)}:
+        merged = [x for x in _as_list(row.get("folded")) if folded[family_key(x)] == 1]
+        for key in {family_key(x) for x in [name, *_as_list(row.get("aliases")), *merged] if isinstance(x, str)}:
             if key:
                 exact.setdefault(key, set()).add(name)
         bare = separator_free(name)

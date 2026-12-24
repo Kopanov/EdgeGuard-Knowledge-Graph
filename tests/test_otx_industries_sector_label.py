@@ -656,7 +656,7 @@ class TestSourcedFromRecordsTheStatement:
         indicator = _synced(_pulse())["indicator"]
         client, calls = _recording_client()
         client.merge_indicators_batch([indicator], source_id="alienvault_otx")
-        (params,) = [p for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
+        (params,) = [p for q, p in calls if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in q]
         (row,) = params["batch"]
         assert sorted(row["zone"]) == ["energy", "healthcare"]
         assert row["stated_zones"] == ["energy"] and row["stated_refs"] == [f"energy|{PULSE_REF}"]
@@ -666,6 +666,6 @@ class TestSourcedFromRecordsTheStatement:
         item = _synced(_pulse())[kind]
         client, calls = _recording_client()
         getattr(client, method)(item, source_id="alienvault_otx")
-        (params,) = [p for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
+        (params,) = [p for q, p in calls if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in q]
         assert params["stated_zones"] == ["energy"] and params["stated_refs"] == [f"energy|{PULSE_REF}"]
         assert sorted(params["zones"]) == ["energy", "healthcare"]

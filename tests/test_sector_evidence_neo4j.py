@@ -170,6 +170,13 @@ def _sourced_from(driver, cve_id: str) -> Dict[str, Dict[str, Optional[List[str]
 
 
 # ================================================================ the writers and the compiler
+# A merge takes the nodes EdgeGuard created only (2026-12-24): the actors of a fixture, and their links, are ours.
+MARK_AS_OURS = (
+    f"MATCH (a:ThreatActor:{LABEL}) SET a.edgeguard_managed = true "
+    "WITH a MATCH (a)-[r]->() SET r.edgeguard_managed = true"
+)
+
+
 class TestCisaStatementsAndInferences:
     def test_a_sector_only_cisa_states_is_advisory_sector(self, client, raw_driver):
         _cve_node(raw_driver, "CVE-2026-32645")
@@ -366,11 +373,11 @@ class TestActorTargetsAndTheAliasMerge:
             zone: ['energy', 'finance']}})
     CREATE (d:ThreatActor:{LABEL} {{name: 'conti team', uuid: 'u-team', source: ['alienvault_otx'],
             zone: $team_zones}})
-    CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['finance'], source_refs: ['alienvault_otx:p1'], tlp: 'white',
+    CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'alienvault_otx', zones: ['finance'], source_refs: ['alienvault_otx:p1'], tlp: 'white',
             stated_refs: ['finance|alienvault_otx:p1']}}]->(otx)
-    CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], tlp: 'white',
+    CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'mitre_attck', zones: ['energy'], tlp: 'white',
             source_refs: ['mitre_attck:G0102']}}]->(mitre)
-    CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: $team_zones, source_refs: ['alienvault_otx:p2'], tlp: 'white',
+    CREATE (d)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'alienvault_otx', zones: $team_zones, source_refs: ['alienvault_otx:p2'], tlp: 'white',
             stated_refs: [z IN $team_zones | z + '|alienvault_otx:p2']}}]->(otx)
     """
 
@@ -398,6 +405,7 @@ class TestActorTargetsAndTheAliasMerge:
     def test_a_folded_edge_keeps_the_union_of_the_zones_as_a_list(self, client, raw_driver, team_zones, expected):
         with raw_driver.session() as session:
             session.run(self.FIXTURE, team_zones=team_zones)
+            session.run(MARK_AS_OURS)
             results = {"merged": 0, "restamped_edges": 0, "errors": 0, "apoc_missing": 0}
             assert enrichment_jobs._run_alias_merge_batches(
                 session,
@@ -628,6 +636,7 @@ class TestOtxIndustriesStatements:
             """,
         )
         with raw_driver.session() as session:
+            session.run(MARK_AS_OURS)
             results = {"merged": 0, "restamped_edges": 0, "errors": 0, "apoc_missing": 0}
             assert enrichment_jobs._run_alias_merge_batches(
                 session,

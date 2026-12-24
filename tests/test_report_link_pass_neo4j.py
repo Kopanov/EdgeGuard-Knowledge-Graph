@@ -525,12 +525,12 @@ def _attack_raw(name: str, attack_id: str) -> str:
 
 MERGE_FIXTURE = f"""
 MATCH (mitre:Source {{source_id: 'mitre_attck'}})
-CREATE (apt29:ThreatActor:{LABEL} {{name: 'apt29', uuid: 'u-apt29', source: ['mitre_attck'],
+CREATE (apt29:ThreatActor:{LABEL} {{name: 'apt29', uuid: 'u-apt29', edgeguard_managed: true, source: ['mitre_attck'],
         aliases: ['APT29', 'Cozy Bear'], merged_from: ['the dukes']}})
-CREATE (:ThreatActor:{LABEL} {{name: 'cozy bear', uuid: 'u-cb', source: ['alienvault_otx'], merged_from: ['cozyduke']}})
-CREATE (cs:Malware:{LABEL} {{name: 'cobalt strike', uuid: 'u-cs', source: ['mitre_attck']}})
+CREATE (:ThreatActor:{LABEL} {{name: 'cozy bear', uuid: 'u-cb', edgeguard_managed: true, source: ['alienvault_otx'], merged_from: ['cozyduke']}})
+CREATE (cs:Malware:{LABEL} {{name: 'cobalt strike', uuid: 'u-cs', edgeguard_managed: true, source: ['mitre_attck']}})
 CREATE (cs)-[:SOURCED_FROM {{source: 'mitre_attck', raw_data: $cs_raw, src_uuid: 'u-cs'}}]->(mitre)
-CREATE (:Malware:{LABEL} {{name: 'cobalt strike - s0154', uuid: 'u-twin', source: ['alienvault_otx']}})
+CREATE (:Malware:{LABEL} {{name: 'cobalt strike - s0154', uuid: 'u-twin', edgeguard_managed: true, source: ['alienvault_otx']}})
 """
 
 
@@ -650,13 +650,13 @@ def test_t5_15_merges_collapse_report_links_into_one_edge_each_and_stamp_the_rep
 # which a report cites already.
 D1_FIXTURE = f"""
 MATCH (mitre:Source {{source_id: 'mitre_attck'}})
-CREATE (:ThreatActor:{LABEL} {{name: 'apt38', uuid: 'u-apt38', source: ['mitre_attck'],
+CREATE (:ThreatActor:{LABEL} {{name: 'apt38', uuid: 'u-apt38', edgeguard_managed: true, source: ['mitre_attck'],
         aliases: ['APT38', 'BlueNoroff', 'Stardust Chollima'], merged_from: ['bureau 121']}})
-CREATE (:ThreatActor:{LABEL} {{name: 'bluenoroff', uuid: 'u-bn', source: ['alienvault_otx'], merged_from: ['bluenoroff apt']}})
-CREATE (:ThreatActor:{LABEL} {{name: 'stardust chollima', uuid: 'u-sc', source: ['alienvault_otx']}})
-CREATE (cs:Malware:{LABEL} {{name: 'cobalt strike', uuid: 'u-cs', source: ['mitre_attck']}})
+CREATE (:ThreatActor:{LABEL} {{name: 'bluenoroff', uuid: 'u-bn', edgeguard_managed: true, source: ['alienvault_otx'], merged_from: ['bluenoroff apt']}})
+CREATE (:ThreatActor:{LABEL} {{name: 'stardust chollima', uuid: 'u-sc', edgeguard_managed: true, source: ['alienvault_otx']}})
+CREATE (cs:Malware:{LABEL} {{name: 'cobalt strike', uuid: 'u-cs', edgeguard_managed: true, source: ['mitre_attck']}})
 CREATE (cs)-[:SOURCED_FROM {{source: 'mitre_attck', raw_data: $cs_raw, src_uuid: 'u-cs'}}]->(mitre)
-CREATE (:Malware:{LABEL} {{name: 'cobaltstrike - s0154', uuid: 'u-twin', source: ['alienvault_otx']}})
+CREATE (:Malware:{LABEL} {{name: 'cobaltstrike - s0154', uuid: 'u-twin', edgeguard_managed: true, source: ['alienvault_otx']}})
 """
 
 
@@ -732,8 +732,8 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
     ``plan_links`` gives with the context after the merges: two alias links collapsing into one keep the sorted union,
     a canonical or alias link citing an earlier folded name keeps it beside the new one, a stated name of a folded
     node the record's links predate is cited, the base name of a folded twin is cited, a restricted report cites
-    nothing, and a partner's link is left as it is; a partner's amber link to the group, which the merge collapses
-    with EdgeGuard's and makes every link of it amber, leaves EdgeGuard's names off.
+    nothing, and a partner's link is left as it is (2026-12-24: also one to the group beside EdgeGuard's, which yields:
+    the merge leaves the pair to the partner).
     Each merge batch logs its counts (links given names, distinct reports, distinct restricted reports) and no name.
     17p and ``verify_report_links.py`` pass on that graph, and both fail (counts only, no name) on a planted
     ``cited_names`` difference, of a white and of an amber record."""
@@ -818,12 +818,11 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         # text of this test's fixture statements in a notification (the partner links above: a cartesian product) once
         # an earlier test file of the same run has left the root logger at INFO.
         lines = [r.getMessage() for r in caplog.records if r.name != "neo4j" and not r.name.startswith("neo4j.")]
-        # links given names: 2 + 2 + 2 + 1 of the white reports 0, 1, 3 and 4; restricted: the amber report and the
-        # white one beside the partner's amber link
+        # links given names: 2 + 2 + 2 + 1 of the white reports 0, 1, 3 and 4; restricted: the amber report
         (actor_line,) = [line for line in lines if line.startswith("[ACTOR-ALIAS-MERGE] batch 1/1: merged")]
         assert actor_line.endswith(
             "merged 2 duplicate(s) into 1 canonical actor(s); report links: 7 link(s) of 4 report(s) given the names "
-            "stated for the folded nodes, 2 restricted report(s) given none"
+            "stated for the folded nodes, 1 restricted report(s) given none"
         ), actor_line
         # 1 + 2 + 1 of the white reports 0, 1 and 5; restricted: the amber report
         (twin_line,) = [line for line in lines if line.startswith("[MALWARE-TWIN-MERGE] batch 1/1: merged")]
@@ -854,7 +853,7 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         assert [
             (e["target"], e["props"].get("cited_names"), e["props"].get("tlp"))
             for e in _links(raw, partner_amber["record_ref"])
-        ] == [("apt38", ["Partner"], "amber")], "one amber link: no name of ours on it"
+        ] == [("apt38", ["Partner"], "amber")], "the partner's link only, as it was"
         assert [
             (e["type"], e["target"], e["props"].get("cited_names"), e["props"].get("edgeguard_managed"))
             for e in _links(raw, partner["record_ref"])

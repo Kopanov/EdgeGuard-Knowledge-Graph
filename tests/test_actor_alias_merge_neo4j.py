@@ -59,40 +59,26 @@ CREATE (medusa:ThreatActor:{LABEL} {{name: 'medusa', uuid: 'u-medusa', source: [
 CREATE (mg:ThreatActor:{LABEL} {{name: 'medusa group', uuid: 'u-mg', source: ['mitre_attck'], aliases: ['Medusa']}})
 CREATE (apt29:ThreatActor:{LABEL} {{name: 'apt29', uuid: 'u-apt29', source: ['mitre_attck'], aliases: ['UNC2452']}})
 CREATE (unc:ThreatActor:{LABEL} {{name: 'unc2452', uuid: 'u-unc', source: ['mitre_attck']}})
-CREATE (m:Malware:{LABEL} {{name: 'clop ransomware', uuid: 'u-m'}})
-CREATE (t:Technique:{LABEL} {{mitre_id: 'T1486', uuid: 'u-t'}})
-CREATE (m)-[:ATTRIBUTED_TO {{sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p1'],
-        misp_event_ids: ['1'], match_type: 'otx_pulse', confidence: 0.5, src_uuid: 'u-m', trg_uuid: 'u-clop'}}]->(clop)
-CREATE (m)-[:ATTRIBUTED_TO {{sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p1'],
-        misp_event_ids: ['1'], match_type: 'otx_pulse', confidence: 0.5, src_uuid: 'u-m', trg_uuid: 'u-cl0p'}}]->(cl0p)
-CREATE (cl0p)-[:USES_TECHNIQUE {{sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p2'],
-        misp_event_ids: ['2'], src_uuid: 'u-cl0p', trg_uuid: 'u-t'}}]->(t)
-CREATE (clop)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-clop'}}]->(otx)
-CREATE (cl0p)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-cl0p'}}]->(otx)
-CREATE (ps:Technique:{LABEL} {{mitre_id: 'T1059.001', uuid: 'u-ps'}})
-CREATE (clop)-[:EMPLOYS_TECHNIQUE {{match_type: 'otx_pulse', confidence_score: 0.6, sources: ['alienvault_otx'],
-        source_refs: ['alienvault_otx:p3'], src_uuid: 'u-clop', trg_uuid: 'u-ps'}}]->(ps)
-CREATE (cl0p)-[:EMPLOYS_TECHNIQUE {{match_type: 'coreideas_curated', confidence_score: 0.85, sources: ['coreideas'],
-        source_refs: ['coreideas:c1'], cited_ids: ['T1086'], src_uuid: 'u-cl0p', trg_uuid: 'u-ps'}}]->(ps)
-CREATE (dropper:Malware:{LABEL} {{name: 'clop dropper', uuid: 'u-dropper'}})
-CREATE (dropper)-[:ATTRIBUTED_TO {{match_type: 'otx_pulse', confidence_score: 0.6, sources: ['alienvault_otx'],
-        src_uuid: 'u-dropper', trg_uuid: 'u-clop'}}]->(clop)
-CREATE (dropper)-[:ATTRIBUTED_TO {{match_type: 'malware_family', confidence_score: 0.7, sources: ['threatfox'],
-        src_uuid: 'u-dropper', trg_uuid: 'u-cl0p'}}]->(cl0p)
-CREATE (fb)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-fb'}}]->(otx)
-CREATE (apt28)-[:SOURCED_FROM {{source: 'mitre_attck', src_uuid: 'u-apt28'}}]->(mitre)
+CREATE (clop)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-clop', edgeguard_managed: true}}]->(otx)
+CREATE (cl0p)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-cl0p', edgeguard_managed: true}}]->(otx)
+CREATE (fb)-[:SOURCED_FROM {{source: 'alienvault_otx', src_uuid: 'u-fb', edgeguard_managed: true}}]->(otx)
+CREATE (apt28)-[:SOURCED_FROM {{source: 'mitre_attck', src_uuid: 'u-apt28', edgeguard_managed: true}}]->(mitre)
+CREATE (k:Campaign:{LABEL} {{name: 'it campaign', uuid: 'u-k'}})
+CREATE (clop)-[:RUNS {{match_type: 'otx_pulse', confidence_score: 0.6, sources: ['alienvault_otx'], tlp: 'green',
+        source_refs: ['alienvault_otx:p3'], misp_event_ids: ['1'], src_uuid: 'u-clop', trg_uuid: 'u-k',
+        restricted_refs: ['amber|coreideas:c8', 'amber|coreideas:c9'], edgeguard_managed: true}}]->(k)
+CREATE (cl0p)-[:RUNS {{match_type: 'coreideas_curated', confidence_score: 0.85, sources: ['coreideas'], tlp: 'amber',
+        source_refs: ['coreideas:c1'], misp_event_ids: ['1'], cited_ids: ['T1086'], src_uuid: 'u-cl0p', trg_uuid: 'u-k',
+        restricted_refs: ['red|coreideas:c9', 'amber|alienvault_otx:p9'], edgeguard_managed: true}}]->(k)
+CREATE (k2:Campaign:{LABEL} {{name: 'it campaign 2', uuid: 'u-k2'}})
+CREATE (cl0p)-[:RUNS {{sources: ['alienvault_otx'], src_uuid: 'u-cl0p', trg_uuid: 'u-k2', edgeguard_managed: true}}]->(k2)
+CREATE (rep:ThreatReport:{LABEL} {{record_ref: 'other_feed:p3', uuid: 'u-rep', tlp: 'white',
+        misp_event_ids: ['901'], edgeguard_managed: true}})
+CREATE (rep)-[:REPORTS_ACTOR {{match_type: 'otx_pulse', confidence_score: 0.6, sources: ['alienvault_otx'],
+        src_uuid: 'u-rep', trg_uuid: 'u-clop', edgeguard_managed: true}}]->(clop)
+CREATE (rep)-[:REPORTS_ACTOR {{match_type: 'stated', confidence_score: 0.7, sources: ['alienvault_otx'],
+        src_uuid: 'u-rep', trg_uuid: 'u-cl0p', edgeguard_managed: true}}]->(cl0p)
 """
-
-
-# The times of an open and of an amber assertion (the open-view rule of the merge, 2026-11-29).
-OPEN_TIME = "2026-11-01T00:00:00Z"
-AMBER_TIME = "2020-01-01T00:00:00Z"
-# A link of a kind the link compiler does not write: the statement that gives an actor one, and the canonical's.
-TARGETS_SECTOR_CREATE = (
-    f"MATCH (a:ThreatActor {{{{name: '{{actor}}'}}}}) MERGE (s:Sector:{LABEL} {{{{name: 'itsector'}}}}) "
-    "CREATE (a)-[r:TARGETS]->(s)"
-)
-TARGETS_SECTOR = "(:ThreatActor {name: 'clop'})-[r:TARGETS]->(:Sector {name: 'itsector'})"
 
 
 def _actor(key, synonyms=(), attack=None):
@@ -251,29 +237,19 @@ class TestMergeOnNeo4j:
         assert untouched == {"merged_from": None}
 
     def test_edges_move_collapse_and_keep_their_types(self, graph):
+        """EdgeGuard's links: two of one type to one node become one; a duplicate's own link moves; the uuids are the
+        canonical's."""
         client, driver = graph
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        attributed = _one(
-            driver,
-            "MATCH (:Malware {name: 'clop ransomware'})-[r:ATTRIBUTED_TO]->(a:ThreatActor) "
-            "RETURN count(r) AS n, collect(a.name) AS actors, head(collect(r.sources)) AS sources, "
-            "head(collect(r.source_refs)) AS refs, head(collect(r.misp_event_ids)) AS events, "
-            "head(collect(r.trg_uuid)) AS trg",
+        runs = (
+            "MATCH (a:ThreatActor)-[r:RUNS]->(k:Campaign) RETURN a.name AS actor, k.name AS campaign, r.src_uuid AS src"
         )
-        assert attributed == {
-            "n": 1,
-            "actors": ["clop"],
-            "sources": ["alienvault_otx"],
-            "refs": ["alienvault_otx:p1"],
-            "events": ["1"],
-            "trg": "u-clop",
-        }
-        technique = _one(
-            driver,
-            "MATCH (a:ThreatActor)-[r:USES_TECHNIQUE]->(:Technique {mitre_id: 'T1486'}) "
-            "RETURN a.name AS actor, r.src_uuid AS src, r.sources AS sources",
-        )
-        assert technique == {"actor": "clop", "src": "u-clop", "sources": ["alienvault_otx"]}
+        assert _rows(driver, runs + " ORDER BY campaign") == [
+            {"actor": "clop", "campaign": "it campaign", "src": "u-clop"},
+            {"actor": "clop", "campaign": "it campaign 2", "src": "u-clop"},
+        ]
+        reported = "MATCH (:ThreatReport)-[r:REPORTS_ACTOR]->(a:ThreatActor) RETURN a.name AS actor, r.trg_uuid AS trg"
+        assert _rows(driver, reported) == [{"actor": "clop", "trg": "u-clop"}]
         sourced = _one(
             driver,
             "MATCH (:ThreatActor {name: 'clop'})-[r:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
@@ -281,153 +257,39 @@ class TestMergeOnNeo4j:
         )
         assert sourced == {"n": 1, "source": "alienvault_otx"}  # the scalar source id stays a scalar
 
-    def test_collapsed_edges_keep_the_strongest_evidence_and_every_cited_id(self, graph):
-        """Parallel edges of the canonical and a duplicate collapse into one: it keeps the union of
-        their provenance lists, cited ids included, and the strongest evidence's label and
-        confidence, here the duplicate's (outgoing and incoming alike)."""
+    def test_collapsed_edges_keep_the_strongest_evidence_and_every_list_entry(self, graph):
+        """Parallel links of the canonical and a duplicate collapse into one: it keeps the union of their lists, cited
+        ids included, and the strongest evidence's label and confidence, here the duplicate's (outgoing and incoming
+        alike). Two equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two
+        restricted entries of one key keep the most restrictive level."""
         client, driver = graph
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        employs = _one(
-            driver,
-            "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-            "RETURN count(r) AS n, head(collect(r.match_type)) AS match_type, head(collect(r.confidence_score)) AS confidence, "
-            "head(collect(r.sources)) AS sources, head(collect(r.source_refs)) AS refs, head(collect(r.cited_ids)) AS cited",
-        )
-        assert employs["n"] == 1
-        assert (employs["match_type"], employs["confidence"]) == ("coreideas_curated", 0.85)
-        assert sorted(employs["sources"]) == ["alienvault_otx", "coreideas"]
-        assert sorted(employs["refs"]) == ["alienvault_otx:p3", "coreideas:c1"]
-        assert employs["cited"] == ["T1086"]
-        attributed = _one(
-            driver,
-            "MATCH (:Malware {name: 'clop dropper'})-[r:ATTRIBUTED_TO]->(:ThreatActor {name: 'clop'}) "
-            "RETURN count(r) AS n, head(collect(r.match_type)) AS match_type, head(collect(r.confidence_score)) AS confidence, "
-            "head(collect(r.sources)) AS sources",
-        )
-        assert (attributed["n"], attributed["match_type"], attributed["confidence"]) == (1, "malware_family", 0.7)
-        assert sorted(attributed["sources"]) == ["alienvault_otx", "threatfox"]
+        (row,) = _rows(driver, "MATCH ()-[r:RUNS]->(:Campaign {name: 'it campaign'}) RETURN properties(r) AS p")
+        r = row["p"]
+        assert (r["match_type"], r["confidence_score"]) == ("coreideas_curated", 0.85)
+        assert sorted(r["sources"]) == ["alienvault_otx", "coreideas"]
+        assert sorted(r["source_refs"]) == ["alienvault_otx:p3", "coreideas:c1"]
+        assert r["cited_ids"] == ["T1086"] and r["misp_event_ids"] == ["1"]
+        assert r["restricted_refs"] == ["amber|alienvault_otx:p9", "amber|coreideas:c8", "red|coreideas:c9"]
+        (row,) = _rows(driver, "MATCH ()-[r:REPORTS_ACTOR]->() RETURN properties(r) AS p")
+        assert (row["p"]["match_type"], row["p"]["confidence_score"]) == ("stated", 0.7)
+        assert row["p"]["sources"] == ["alienvault_otx"]
 
-    def test_the_merge_keeps_the_most_restrictive_node_tlp_and_the_least_restrictive_feed_link_tlp(self, graph):
-        """TLP is never loosened on a node by a merge (2026-10): an amber duplicate folded into a white
-        canonical leaves it amber, a canonical stricter than its duplicate keeps its level. A collapsed feed link
-        (2026-11-29, ``link_tlp``) takes the least restrictive ``r.tlp`` of its group, since each edge is one record's
-        statement of the same fact; a campaign link keeps the most restrictive. An edge group without one stays
-        without."""
+    def test_the_merge_keeps_the_most_restrictive_tlp(self, graph):
+        """TLP is never loosened by a merge (2026-10): an amber duplicate folded into a white canonical leaves it
+        amber, a canonical stricter than its duplicate keeps its level, and a collapsed link takes the most restrictive
+        level of its group. A group without one stays without."""
         client, driver = graph
         with driver.session() as session:
-            session.run("MATCH (a:ThreatActor {name: 'clop'}) SET a.tlp = 'white'")
-            session.run("MATCH (a:ThreatActor {name: 'cl0p'}) SET a.tlp = 'amber'")
-            session.run("MATCH (a:ThreatActor {name: 'apt28'}) SET a.tlp = 'amber+strict'")
-            session.run("MATCH (a:ThreatActor {name: 'fancy bear'}) SET a.tlp = 'green'")
-            session.run(
-                "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.tlp = 'green'"
-            )
-            session.run(
-                "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.tlp = 'amber'"
-            )
-            session.run(
-                f"MATCH (c:ThreatActor {{name: 'clop'}}), (d:ThreatActor {{name: 'cl0p'}}) "
-                f"CREATE (k:Campaign:{LABEL} {{name: 'it campaign', uuid: 'u-k'}}) "
-                "CREATE (c)-[:RUNS {tlp: 'green', sources: ['alienvault_otx']}]->(k) "
-                "CREATE (d)-[:RUNS {tlp: 'amber', sources: ['coreideas']}]->(k)"
-            )
+            for name, tlp in (("clop", "white"), ("cl0p", "amber"), ("apt28", "amber+strict"), ("fancy bear", "green")):
+                session.run("MATCH (a:ThreatActor {name: $name}) SET a.tlp = $tlp", name=name, tlp=tlp).consume()
         enrichment_jobs.merge_alias_duplicate_actors(client)
         tlp = {r["name"]: r["tlp"] for r in _rows(driver, "MATCH (a:ThreatActor) RETURN a.name AS name, a.tlp AS tlp")}
         assert (tlp["clop"], tlp["apt28"]) == ("amber", "amber+strict")
         assert "cl0p" not in tlp and "fancy bear" not in tlp
-        employs = _one(
-            driver,
-            "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-            "RETURN count(r) AS n, head(collect(r.tlp)) AS tlp",
-        )
-        assert employs == {"n": 1, "tlp": "green"}
-        runs = _one(
-            driver,
-            "MATCH (:ThreatActor {name: 'clop'})-[r:RUNS]->(:Campaign) RETURN count(r) AS n, head(collect(r.tlp)) AS tlp",
-        )
-        assert runs == {"n": 1, "tlp": "amber"}
-        attributed = _one(
-            driver,
-            "MATCH (:Malware {name: 'clop dropper'})-[r:ATTRIBUTED_TO]->(:ThreatActor {name: 'clop'}) RETURN r.tlp AS tlp",
-        )
-        assert attributed == {"tlp": None}
-
-    def test_an_amber_only_link_and_an_open_link_collapse_into_an_open_link(self, graph):
-        """L1-T18: the duplicate's link rests only on an amber claim, the canonical's on an open OTX record. The
-        collapsed link keeps both splits (lists combined, one entry per key), has no ``tlp``, takes the least
-        ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is stronger. Two
-        equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two entries of one key
-        keep the most restrictive. The merge combines no own link of a kind the link compiler writes (the compile after
-        the merge writes it from its inputs), and the compiler writes every kind an actor has, so the rule is shown on
-        a partner's links (no ``edgeguard_managed``), an actor's ``TARGETS``. The test sets the values the rule covers."""
-        client, driver = graph
-        with driver.session() as session:
-            session.run(
-                f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
-                "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, r.sources = ['alienvault_otx'], "
-                "r.source_refs = ['alienvault_otx:p3'], r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
-                "r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
-                "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
-                "r.cited_ids = ['T1193'], r.created_at = datetime($open), r.imported_at = datetime($open)",
-                open=OPEN_TIME,
-            )
-            session.run(
-                f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
-                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
-                "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
-                "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated', "
-                "r.cited_ids = ['T9999'], r.created_at = datetime($amber), r.imported_at = datetime($amber)",
-                amber=AMBER_TIME,
-            )
-        enrichment_jobs.merge_alias_duplicate_actors(client)
-        uses = _rows(driver, f"MATCH {TARGETS_SECTOR} RETURN properties(r) AS p")
-        assert len(uses) == 1
-        r = uses[0]["p"]
-        assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
-        assert r.get("tlp") is None and r["attribute_tlp"] == "green"
-        assert r["sources"] == ["alienvault_otx"] and r["source_refs"] == ["alienvault_otx:p3"]
-        # The entries are united, one per key at the most restrictive level, sorted.
-        assert r["restricted_refs"] == ["amber|alienvault_otx:p9", "amber|coreideas:c8", "red|coreideas:c9"]
-        assert r["claim_tlps"] == ["amber|coreideas:c8", "amber|coreideas:c9"] and r["restricted_event_ids"] == ["9"]
-        # 0.5, the open-view rule: the cited ids and the times are the open edge's, never the amber edge's.
-        assert r["cited_ids"] == ["T1193"]
-        assert (r["created_at"].iso_format()[:10], r["imported_at"].iso_format()[:10]) == (
-            OPEN_TIME[:10],
-            OPEN_TIME[:10],
-        )
-
-    def test_an_amber_only_canonical_link_takes_the_open_duplicate_s_cited_ids_and_times(self, graph):
-        """0.5: the roles of the test above swapped. The canonical's link rests only on an amber record, the duplicate's
-        on an open one: the collapsed link has the open edge's label, cited ids (none) and times. A partner's links."""
-        client, driver = graph
-        with driver.session() as session:
-            session.run(
-                f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
-                "SET r.match_type = 'coreideas_curated', r.confidence_score = 0.95, "
-                "r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
-                "r.restricted_refs = ['amber|alienvault_otx:pa'], r.restricted_event_ids = ['7'], "
-                "r.cited_ids = ['T9999'], r.created_at = datetime($amber), r.imported_at = datetime($amber)",
-                amber=AMBER_TIME,
-            )
-            session.run(
-                f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
-                "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, "
-                "r.sources = ['alienvault_otx'], r.source_refs = ['alienvault_otx:pw'], r.misp_event_ids = ['8'], "
-                "r.created_at = datetime($open), r.imported_at = datetime($open)",
-                open=OPEN_TIME,
-            )
-        enrichment_jobs.merge_alias_duplicate_actors(client)
-        (row,) = _rows(driver, f"MATCH {TARGETS_SECTOR} RETURN properties(r) AS p")
-        r = row["p"]
-        assert r.get("tlp") is None and r["sources"] == ["alienvault_otx"]
-        assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
-        assert r.get("cited_ids") is None
-        assert (r["created_at"].iso_format()[:10], r["imported_at"].iso_format()[:10]) == (
-            OPEN_TIME[:10],
-            OPEN_TIME[:10],
-        )
+        runs = "MATCH ()-[r:RUNS]->(:Campaign {name: 'it campaign'}) RETURN r.tlp AS tlp"
+        assert _rows(driver, runs) == [{"tlp": "amber"}]
+        assert _rows(driver, "MATCH ()-[r:REPORTS_ACTOR]->() RETURN r.tlp AS tlp") == [{"tlp": None}]
 
     def test_the_merged_node_keeps_the_ranked_description_with_its_source(self, graph):
         """2026-10-16: the merged node keeps the description the source ranking keeps among the group, with
@@ -479,8 +341,8 @@ class TestMergeOnNeo4j:
         assert _names(driver) == ["apt28", "apt29", "cl0p", "clop", "fancy bear", "medusa", "medusa group", "unc2452"]
         assert _one(driver, "MATCH (a:ThreatActor) WHERE a.merged_from IS NOT NULL RETURN count(a) AS n") == {"n": 0}
         moved = (
-            "MATCH (:Malware {name: 'clop ransomware'})-[r:ATTRIBUTED_TO]->(a:ThreatActor) "
-            "RETURN collect([a.name, r.trg_uuid]) AS links"
+            "MATCH (:Campaign {name: 'it campaign'})<-[r:RUNS]-(a:ThreatActor) "
+            "RETURN collect([a.name, r.src_uuid]) AS links"
         )
         assert sorted(_one(driver, moved)["links"]) == [["cl0p", "u-cl0p"], ["clop", "u-clop"]]
 

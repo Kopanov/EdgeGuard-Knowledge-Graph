@@ -1414,7 +1414,7 @@ CALL (n, row) {{
 CALL (n, row) {{
     UNWIND row.groups AS _g
     MATCH (s:Source {{source_id: _g.source}})
-    MERGE (n)-[sf:SOURCED_FROM]->(s)
+    MERGE (n)-[sf:SOURCED_FROM {{edgeguard_managed: true}}]->(s)
     SET sf.link_facts = apoc.coll.sort([_x IN coalesce(sf.link_facts, []) WHERE NOT _x STARTS WITH row.prefix] + _g.facts)
     SET sf.tlp = {_facts_level("sf")},
         sf.edgeguard_managed = true,
@@ -2344,9 +2344,12 @@ def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: b
     2026-12-19 (S1b, build spec 0.2.2): the row's record entries (``recs``) replace the entries of the records it
     writes (``rec_prefixes``) in ``r.record_tlps``, in a ``SET`` clause of its own (``_record_tlps_item``); then the
     edge's events, refs, zones and ``tlp`` are computed from its entries (``_sourced_value_items``), so ``tlp`` may
-    loosen and the lists shrink when a record drops a value. An edge without entries keeps the rule it had."""
+    loosen and the lists shrink when a record drops a value. An edge without entries keeps the rule it had.
+
+    2026-12-24: the marker is in the ``MERGE`` pattern, as in every write of a ``SOURCED_FROM`` edge: an edge another
+    system wrote between the two nodes is never matched, so it stays as written and beside EdgeGuard's own."""
     first, last = p("source_reported_first_at"), p("source_reported_last_at")
-    clauses = f"""MERGE (n)-[r:SOURCED_FROM]->(s)
+    clauses = f"""MERGE (n)-[r:SOURCED_FROM {{edgeguard_managed: true}}]->(s)
         ON CREATE SET r.imported_at = datetime(),
             r.raw_data = {p("raw_data")},
             r.src_uuid = {p("src_uuid")},
@@ -3344,7 +3347,7 @@ SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = dateti
     n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
 {_report_link_restamp_clause("ThreatReport", "row.props.tlp", _REPORT_RESTAMP_CONDITION, "row.restricted")}\
 {_report_sector_label_clauses()}
-MERGE (n)-[r:SOURCED_FROM]->(s)
+MERGE (n)-[r:SOURCED_FROM {{edgeguard_managed: true}}]->(s)
 ON CREATE SET r.imported_at = datetime()
 SET r.source = row.source_id, r.source_refs = [row.record_ref], r.misp_event_ids = row.props.misp_event_ids,
     r.updated_at = datetime(), r.edgeguard_managed = true,
@@ -3363,7 +3366,7 @@ FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n 
 SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
     n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
 {_report_link_restamp_clause("VulnerabilityAdvisory", "row.props.tlp", _REPORT_RESTAMP_CONDITION, "row.restricted")}\
-MERGE (n)-[r:SOURCED_FROM]->(s)
+MERGE (n)-[r:SOURCED_FROM {{edgeguard_managed: true}}]->(s)
 ON CREATE SET r.imported_at = datetime()
 SET r.source = row.source_id, r.source_refs = [row.record_ref], r.misp_event_ids = row.props.misp_event_ids,
     r.updated_at = datetime(), r.edgeguard_managed = true,
@@ -7138,7 +7141,7 @@ class Neo4jClient:
                 {aging_set_clause("n")})
                 WITH n, item
                 MATCH (s:Source {{source_id: item.source_id}})
-                MERGE (n)-[r:SOURCED_FROM]->(s)
+                MERGE (n)-[r:SOURCED_FROM {{edgeguard_managed: true}}]->(s)
                 ON CREATE SET r.imported_at = datetime(),
                     r.raw_data = item.raw_data,
                     r.src_uuid = item.node_uuid,

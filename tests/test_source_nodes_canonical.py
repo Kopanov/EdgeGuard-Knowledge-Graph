@@ -256,7 +256,9 @@ class TestWritersResolveAliases:
         assert client._upsert_sourced_relationship(
             "Indicator", {"indicator_type": "ipv4", "value": "203.0.113.11"}, "feodo", "{}", 0.7
         )
-        ((query, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        ((query, params),) = [
+            r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in r[0]
+        ]
         assert "MATCH (s:Source {source_id: $source_id})" in query
         assert params["source_id"] == "feodo_tracker"
         assert params["trg_uuid"] == _source_uuid("feodo_tracker")
@@ -269,7 +271,9 @@ class TestWritersResolveAliases:
             {"indicator_type": "domain", "value": "example.test", "zone": ["global"], "tag": "sslbl"},
             source_id="sslbl",
         )
-        ((query, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        ((query, params),) = [
+            r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in r[0]
+        ]
         assert "MATCH (s:Source {source_id: item.source_id})" in query
         assert [row["source_id"] for row in params["batch"]] == ["ssl_blacklist"]
         assert params["source_node_uuid"] == _source_uuid("ssl_blacklist")
@@ -298,7 +302,9 @@ class TestWritersResolveAliases:
         client = _client()
         record = {"indicator_type": "ipv4", "value": "203.0.113.12", "zone": ["global"], "tag": "vt"}
         assert client.merge_indicators_batch([record], source_id="vt") == (1, 0)
-        ((_, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        ((_, params),) = [
+            r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in r[0]
+        ]
         assert [row["source_id"] for row in params["batch"]] == ["virustotal"]
 
     @pytest.mark.parametrize("canonical", sorted(CANONICAL_IDS))
@@ -306,7 +312,9 @@ class TestWritersResolveAliases:
         client = _client()
         record = {"indicator_type": "ipv4", "value": "203.0.113.13", "zone": ["global"], "tag": canonical}
         assert client.merge_indicators_batch([record], source_id=canonical) == (1, 0)
-        ((_, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        ((_, params),) = [
+            r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in r[0]
+        ]
         assert [row["source_id"] for row in params["batch"]] == [canonical]
 
 

@@ -478,7 +478,9 @@ class TestBatchStatement:
         query, _rows, _r = batch([{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": source}], source)
         decision = query.index("END AS _tv")
         assert query.index("WITH n, r, item, CASE") < decision
-        assert query.index("MERGE (n)-[r:SOURCED_FROM]->(s)") < query.index("WITH n, r, item, CASE")
+        assert query.index("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)") < query.index(
+            "WITH n, r, item, CASE"
+        )
         for prop in ff.time_variant_props(source):
             assert query.index(f"r.{prop} = CASE _tv WHEN 'replace'") > decision
         assert "WHEN datetime(item.feed_facts.values_as_of) >= r.values_as_of THEN 'replace'" in query
@@ -508,7 +510,7 @@ class TestBatchStatement:
         query, _rows, _r = batch(
             [{"indicator_type": "hash", "value": "a" * 64, "tag": "virustotal", "zone": ["global"]}], "virustotal"
         )
-        node_set = query.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+        node_set = query.split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[0]
         assert node_set.index("item.file_facts.file_size") < node_set.index(
             ia.node_report_items("n", "item.report", "item.source_id")
         )
@@ -614,7 +616,10 @@ class TestCvePathsUnchanged:
         # is the pinned text.
         # 2026-12-19 (S1b, build spec 0.2.3): plus the ``SET`` of the facts after that of the record entries, and the
         # fact strip at the CVE batch's end.
+        # 2026-12-24: plus the marker in the ``MERGE`` pattern (an edge another system wrote is never matched).
         text = _PIN_CALLS[name]()
+        assert text.count("[r:SOURCED_FROM {edgeguard_managed: true}]->(s)") == 1
+        text = text.replace("[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", "[r:SOURCED_FROM]->(s)")
         param = "row." if name.startswith(("cve_batch", "upsert_batch_row")) else "$"
         record_set = f"        SET {nc._record_tlps_item('r', param + 'recs', param + 'rec_prefixes')}\n"
         facts_set = f"        SET {nc._link_facts_item('r', param + 'facts', param + 'fact_prefixes')}\n"

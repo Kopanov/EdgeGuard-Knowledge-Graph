@@ -35,7 +35,6 @@ import indicator_seen_dates  # noqa: E402
 import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
 import link_records  # noqa: E402  — 2026-12-20 (S2c follow-up): the entry form the merged edges fold from
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
-import node_view  # noqa: E402  — 2026-12-24 (S5): the values a node holds from its records (class G)
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
@@ -1321,9 +1320,8 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "primary_motivation": "discard",
     "resource_level": "discard",
     # ``discard`` keeps the canonical's value, which the merge statement first sets to the most
-    # restrictive level of the group (2026-10): TLP is never loosened on a node by a merge. On a collapsing group of
-    # parallel feed links every edge first takes the group's least restrictive ``tlp`` and ``attribute_tlp``
-    # (2026-11-29, ``_strongest_on_parallel_edges``), so ``discard`` keeps that.
+    # restrictive level of the group (2026-10): TLP is never loosened on a node by a merge. Parallel links that
+    # collapse first take the most restrictive level of their group too (``_strongest_on_parallel_edges``).
     "tlp": "discard",
     "attribute_tlp": "discard",
     # node lists (accumulators)
@@ -1352,8 +1350,7 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     # 2026-10 (explainability): the revoked ATT&CK ids a technique link was cited by
     "cited_ids": "combine",
     # 2026-11-29 (feed-link levels, ``link_tlp``): the restricted assertions of a link and the level of each curated
-    # claim; two parallel links that collapse keep the union (``attribute_tlp`` and ``tlp`` stay scalars through the
-    # wildcard: every link of a group first takes the group's value, ``_strongest_on_parallel_edges``)
+    # claim; two parallel links that collapse keep the union (``attribute_tlp`` stays a scalar through the wildcard)
     "restricted_refs": "combine",
     "restricted_event_ids": "combine",
     "claim_tlps": "combine",
@@ -1384,15 +1381,20 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
 # ``build_relationships`` Q2 applies to alias matching. Grouped per
 # duplicate so the caller can apply the ambiguity guard
 # (``size(canonical_names) > 1`` → skip).
+# 2026-12-24 (owner decision): a node another system created takes no part in a merge, neither as the kept node nor as
+# a duplicate: EdgeGuard deletes no node it did not create and joins nothing into one. The reads and the merge
+# statements of both jobs take EdgeGuard's own nodes only.
 _ACTOR_ALIAS_MERGE_CANDIDATES_CYPHER = f"""
 MATCH (d:ThreatActor)
-WHERE d.name IS NOT NULL
+WHERE d.edgeguard_managed = true
+  AND d.name IS NOT NULL
   AND size(trim(d.name)) > 0
   AND NOT toLower(trim(d.name)) IN $placeholders
   AND NOT {link_records.cypher_fed_by("d", "$mitre_source")}
 WITH d, toLower(trim(d.name)) AS dup_key
 MATCH (c:ThreatActor)
 WHERE c <> d
+  AND c.edgeguard_managed = true
   AND {link_records.cypher_fed_by("c", "$mitre_source")}
   AND c.aliases IS NOT NULL
   AND dup_key IN [x IN c.aliases
@@ -1409,7 +1411,7 @@ ORDER BY duplicate_name
 # candidates are computed from it in Python (``reference_merge_candidates``).
 _ACTOR_ALIAS_MERGE_ACTORS_CYPHER = f"""
 MATCH (a:ThreatActor)
-WHERE a.name IS NOT NULL
+WHERE a.edgeguard_managed = true AND a.name IS NOT NULL
 RETURN a.name AS name, {link_records.cypher_feeds("a")} AS source
 """
 
@@ -1477,23 +1479,117 @@ def _list_or_wrapped(ref: str) -> str:
     )
 
 
-_FEED_LINK_TYPES = _rel_prov._cy_list(link_tlp.FEED_LINK_TYPES)
+# The report links an actor or malware merge moves (``report_links.MERGED_CITED_TYPES``).
+_MERGED_REPORT_LINK_TYPES = _rel_prov._cy_list(tuple(report_links.MERGED_CITED_TYPES.values()))
 
 
-def _least_tlp_of_group(values: str, var: str, *, null_as_white: bool) -> str:
-    """Cypher: the least restrictive level among the list ``values`` (``link_tlp``): null for white or clear (a
-    link's ``tlp``) or the level itself (``attribute_tlp``, white kept). With ``null_as_white`` a null value counts as
-    white (a link without ``tlp`` is open); otherwise a null value is left out, and an empty list gives null."""
-    items = (
-        f"[{var}_v IN {values} | coalesce({var}_v, 'white')]"
-        if null_as_white
-        else (f"[{var}_v IN {values} WHERE {var}_v IS NOT NULL]")
+def _merge_side(direction: str) -> str:
+    """The pattern of the links ``r`` between a node ``n`` of a merge group and another node ``x``."""
+    return "(n)-[r]->(x)" if direction == "out" else "(n)<-[r]-(x)"
+
+
+def _report_link_deleted(rel_type: str) -> str:
+    """Clauses of ``_partner_links_aside`` (2026-12-24): the counters of the report ``x`` whose own links of *rel_type* in
+    ``group`` are about to go, as the link writer counts such a report: the links it has left, and the names stated for
+    the deleted ones as unresolved. ``report_graph_checks`` holds the counters against the links."""
+    kind = report_links.MEMBER_KINDS[rel_type]
+    names = "reduce(_n = 0, _l IN own | _n + CASE WHEN size(coalesce(_l.cited_names, [])) > 0 THEN size(_l.cited_names) ELSE 1 END)"
+    return (
+        "    WITH x, rel_type, group, [_l IN group WHERE _l.edgeguard_managed = true] AS own\n"
+        f"    FOREACH (_ IN CASE WHEN rel_type = '{rel_type}' AND size(own) > 0 THEN [1] ELSE [] END |\n"
+        f"        SET x.{kind}_linked = CASE WHEN COUNT {{ MATCH (x)-[_o:{rel_type}]->() WHERE _o.edgeguard_managed = true }}\n"
+        f"                <= size(own) THEN 0 ELSE x.{kind}_linked - size(own) END,\n"
+        f"            x.unresolved_{kind} = coalesce(x.unresolved_{kind}, 0) + {names},\n"
+        f"            x.unresolved_total = coalesce(x.unresolved_total, 0) + {names})\n"
+        "    WITH x, rel_type, group\n"
     )
-    least = _rel_prov._min_rank(items, var)
-    level = _rel_prov._level_of_rank(least)
-    if null_as_white:
-        return f"CASE WHEN {least} <= 1 THEN null ELSE {level} END"
-    return level
+
+
+def _partner_links_aside(label: str, direction: str) -> str:
+    """Cypher ``CALL`` block, before ``mergeNodes`` (2026-12-24, build spec P-1): a link another system wrote (no
+    ``edgeguard_managed``) that the merge would collapse with another link of its type to the same node is taken out
+    into ``partner_links_<direction>`` and deleted. ``_partner_links_back`` writes it again after the merge, every
+    property as it was, so it is never combined with an EdgeGuard link or with another partner link. Every other partner
+    link moves with its node, unchanged. EdgeGuard's own report link of such a pair is deleted: a pair a partner's
+    link joins is left to the partner (``report_links``), and the report counts its names as unresolved, as the link
+    writer does (``_report_link_deleted``); the own links of the compiled kinds are deleted by the close
+    before (``link_compiler.merge_close_part``), a campaign's by the campaign build after the merge. The partner links
+    between two nodes of *label* are taken by a statement of their own, because the other end may be merged in the same
+    batch (``_partner_links_within_cypher``)."""
+    recount = _report_link_deleted(report_links.MERGED_CITED_TYPES[label]) if direction == "in" else ""
+    return (
+        "CALL (c, dups) {\n"
+        "    UNWIND [c] + dups AS n\n"
+        f"    MATCH {_merge_side(direction)}\n"
+        f"    WHERE NOT x:{label}\n"
+        "    WITH x, type(r) AS rel_type, collect(r) AS group\n"
+        "    WHERE size(group) > 1 AND any(_p IN group WHERE coalesce(_p.edgeguard_managed, false) <> true)\n"
+        f"{recount}"
+        "    UNWIND group AS r\n"
+        "    WITH x, rel_type, r, coalesce(r.edgeguard_managed, false) <> true AS partner\n"
+        f"    WHERE partner OR rel_type IN {_MERGED_REPORT_LINK_TYPES}\n"
+        "    WITH collect(CASE WHEN partner THEN {x: x, type: rel_type, props: properties(r)} END)\n"
+        f"             AS partner_links_{direction},\n"
+        "         collect(r) AS taken\n"
+        "    FOREACH (r IN taken | DELETE r)\n"
+        f"    RETURN partner_links_{direction}\n"
+        "}\n"
+    )
+
+
+def _partner_links_back(direction: str) -> str:
+    """Cypher ``CALL`` block, after ``mergeNodes``: the links ``_partner_links_aside`` took, at the merged ``node``."""
+    ends = ("node", "p.x") if direction == "out" else ("p.x", "node")
+    return (
+        f"CALL (node, partner_links_{direction}) {{\n"
+        f"    UNWIND partner_links_{direction} AS p\n"
+        f"    CALL apoc.create.relationship({ends[0]}, p.type, p.props, {ends[1]}) YIELD rel\n"
+        f"    RETURN count(rel) AS partner_links_back_{direction}\n"
+        "}\n"
+    )
+
+
+def _partner_links_within_cypher(label: str, canonical_guard: str, duplicate_guard: str = "") -> str:
+    """Run in a merge batch's transaction before its merge statement (2026-12-24): takes out every partner link between a
+    node of the batch's groups and a node of the same label (an actor's to an actor), and returns one row, ``links``:
+    each link's type, the element ids its two ends have after the merge (a partner's node may have no name;
+    ``mergeNodes`` keeps the canonical's id) and that of the node without a label its properties wait on. They stay in
+    the database: the driver would give a UTC time back as another value and cannot carry every date.
+    ``_partner_links_within_back_cypher``, in the same transaction, writes the links again and deletes those nodes. A
+    link between a canonical and its duplicate becomes one of the kept node to itself."""
+
+    def kept(end: str) -> str:
+        return f"coalesce([_f IN folded WHERE _f.id = elementId({end}) | _f.into][0], elementId({end}))"
+
+    return (
+        _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard) + "UNWIND [c] + dups AS n\n"
+        "WITH collect(n) AS nodes, collect({id: elementId(n), into: elementId(c)}) AS folded\n"
+        "UNWIND nodes AS n\n"
+        f"MATCH (n)-[r]-(:{label})\n"
+        "WHERE coalesce(r.edgeguard_managed, false) <> true\n"
+        "WITH DISTINCT r, folded\n"
+        "WITH r, folded, startNode(r) AS s, endNode(r) AS e\n"
+        "CREATE (t)\n"
+        "SET t = properties(r)\n"
+        f"WITH collect({{type: type(r), kept: elementId(t), s: {kept('s')}, e: {kept('e')}}}) AS links, "
+        "collect(r) AS taken\n"
+        "FOREACH (r IN taken | DELETE r)\n"
+        "RETURN links"
+    )
+
+
+def _partner_links_within_back_cypher(label: str) -> str:
+    """The last statement of a merge batch: the ``$links`` that ``_partner_links_within_cypher`` took, every property as
+    it was; returns how many."""
+    return (
+        "UNWIND $links AS l\n"
+        "MATCH (t) WHERE elementId(t) = l.kept\n"
+        f"MATCH (s:{label}) WHERE elementId(s) = l.s\n"
+        f"MATCH (e:{label}) WHERE elementId(e) = l.e\n"
+        "CALL apoc.create.relationship(s, l.type, properties(t), e) YIELD rel\n"
+        "DELETE t\n"
+        "RETURN count(rel) AS back"
+    )
 
 
 def _strongest_on_parallel_edges(direction: str) -> str:
@@ -1502,66 +1598,32 @@ def _strongest_on_parallel_edges(direction: str) -> str:
     strongest evidence of the group: the highest ``confidence_score`` and its ``match_type`` (on a
     tie the alphabetically first label). ``mergeNodes`` keeps one edge's scalars ("discard"), so
     without this a weaker canonical edge would replace a stronger duplicate edge, against the rule
-    every writer follows (the stronger evidence keeps the label and the confidence).
-
-    The level of a group (2026-11-29, ``link_tlp``): a feed link type (``link_tlp.FEED_LINK_TYPES``) is one fact
-    that each record states, so its group takes the least restrictive ``tlp`` (a link without one counts as white)
-    and the least ``attribute_tlp`` of its edges (a link without one has no open assertion of another feed), and its
-    label and confidence are the strongest among the edges that have an open assertion (``size(sources) > 0``), when
-    one has. On such a group with an open edge, ``cited_ids``, ``created_at`` and ``imported_at`` come from the open
-    edges only (build spec 0.5, the open-view rule): every edge takes the union of the open edges' ``cited_ids`` (null
-    when they have none) and their earliest times, so neither ``combine`` nor ``discard`` brings a restricted edge's
-    cited id or time onto the open merged link. Any other type (a report link, a campaign link) keeps the most
-    restrictive ``tlp`` of the group (2026-10), so a collapsed edge is never marked less restrictively than one of the
+    every writer follows (the stronger evidence keeps the label and the confidence). The group takes the most
+    restrictive ``tlp`` of its edges (2026-10), so a collapsed edge is never marked less restrictively than one of the
     edges it replaces.
 
-    2026-12-19 (S2c, build spec S2-14): an own link of a compiled kind (``link_compiler.own_compiled_link``) is in no
-    group: the merge's close (``link_compiler.merge_close_part``) has deleted or closed it, and the compile after the
-    merge writes it from its inputs. The other kinds keep this merge until slice S3."""
-    pattern = "(n)-[r]->(x)" if direction == "out" else "(n)<-[r]-(x)"
-    feed = f"rel_type IN {_FEED_LINK_TYPES}"
-    least_tlp = _least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
-    least_attribute = _least_tlp_of_group("[_g IN group | _g.attribute_tlp]", "_la", null_as_white=False)
-    open_cited = (
-        "apoc.coll.sort(apoc.coll.toSet(reduce(_oc = [], _o IN open_edges | _oc + "
-        f"coalesce({_list_or_wrapped('_o.cited_ids')}, []))))"
-    )
-
-    def earliest(prop: str) -> str:
-        return (
-            f"reduce(_ot = null, _o IN open_edges | CASE WHEN _o.{prop} IS NULL THEN _ot "
-            f"WHEN _ot IS NULL OR _o.{prop} < _ot THEN _o.{prop} ELSE _ot END)"
-        )
-
-    view = "feed AND size(open_edges) > 0"
+    Only links EdgeGuard wrote are in a group here (2026-12-24): a partner's are lifted aside before
+    (``_partner_links_aside``). An own link of a compiled kind (``link_compiler.own_compiled_link``) is in none either
+    (2026-12-19, S2c, build spec S2-14): the merge's close (``link_compiler.merge_close_part``) has deleted or closed
+    it, and the compile after the merge writes it from its inputs. So the groups are report links, campaign links and
+    ``SOURCED_FROM`` edges (whose level the normalisation then takes from their record entries)."""
     return (
         "CALL (c, dups) {\n"
         "    UNWIND [c] + dups AS n\n"
-        f"    MATCH {pattern}\n"
+        f"    MATCH {_merge_side(direction)}\n"
         "    WHERE NOT x IN [c] + dups\n"
         f"      AND NOT {link_compiler.own_compiled_link('r', 'n', 'x', direction)}\n"
         "    WITH x, type(r) AS rel_type, collect(r) AS group\n"
         "    WHERE size(group) > 1\n"
         "    UNWIND group AS e\n"
-        "    WITH rel_type, group, e\n"
-        f"    ORDER BY CASE WHEN {feed} AND size(coalesce(e.sources, [])) > 0 THEN 0 ELSE 1 END,\n"
-        "             coalesce(e.confidence_score, -1.0) DESC,\n"
+        "    WITH group, e\n"
+        "    ORDER BY coalesce(e.confidence_score, -1.0) DESC,\n"
         "             CASE WHEN e.match_type IS NULL THEN 1 ELSE 0 END, e.match_type\n"
-        "    WITH rel_type, group, head(collect(e)) AS best\n"
-        f"    WITH group, best, {feed} AS feed,\n"
-        f"         CASE WHEN {feed} THEN {least_tlp}\n"
-        f"         ELSE reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause('_t', '_e.tlp')}) END AS tlp,\n"
-        f"         CASE WHEN {feed} THEN {least_attribute} ELSE null END AS attribute_tlp,\n"
-        "         [_g IN group WHERE size(coalesce(_g.sources, [])) > 0] AS open_edges\n"
-        "    WITH group, best, feed, tlp, attribute_tlp, open_edges,\n"
-        f"         {open_cited} AS open_cited,\n"
-        f"         {earliest('created_at')} AS open_created, {earliest('imported_at')} AS open_imported\n"
+        "    WITH group, head(collect(e)) AS best\n"
+        "    WITH group, best,\n"
+        f"         reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause('_t', '_e.tlp')}) AS tlp\n"
         "    FOREACH (e IN group | SET e.confidence_score = best.confidence_score, e.match_type = best.match_type,\n"
-        "        e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END,\n"
-        f"        e.cited_ids = CASE WHEN {view} THEN CASE WHEN size(open_cited) = 0 THEN null ELSE open_cited END\n"
-        "            ELSE e.cited_ids END,\n"
-        f"        e.created_at = CASE WHEN {view} THEN open_created ELSE e.created_at END,\n"
-        f"        e.imported_at = CASE WHEN {view} THEN open_imported ELSE e.imported_at END)\n"
+        "        e.tlp = tlp)\n"
         f"    RETURN count(*) AS parallel_groups_{direction}\n"
         "}\n"
     )
@@ -1604,15 +1666,16 @@ def _report_links_of_duplicates_cite(rel_type: str) -> str:
 def _alias_merge_groups_cypher(label: str, canonical_guard: str, duplicate_guard: str = "") -> str:
     """The first part of a merge batch's statements: per group, the canonical ``c`` (re-checked by
     ``canonical_guard``) and its duplicates ``dups`` (never MITRE-sourced, and meeting ``duplicate_guard`` when one is
-    given), one row per canonical with at least one duplicate."""
+    given), all of them nodes EdgeGuard created, one row per canonical with at least one duplicate."""
     duplicate_condition = f"\n  AND {duplicate_guard}" if duplicate_guard else ""
     return f"""
 UNWIND $groups AS g
 MATCH (c:{label} {{name: g.canonical}})
-WHERE {canonical_guard}
+WHERE c.edgeguard_managed = true AND ({canonical_guard})
 MATCH (d:{label})
 WHERE d.name IN g.duplicates
   AND d <> c
+  AND d.edgeguard_managed = true
   AND NOT {link_records.cypher_fed_by("d", "$mitre_source")}{duplicate_condition}
 WITH c, collect(DISTINCT d) AS dups
 WHERE size(dups) > 0
@@ -1623,11 +1686,10 @@ def _alias_merge_report_citations_cypher(label: str, canonical_guard: str, dupli
     """Read, in a merge batch's transaction before its merge statement: per group (the merge statement's own groups,
     ``_alias_merge_groups_cypher``) and per report with an EdgeGuard link of the label's type
     (``report_links.MERGED_CITED_TYPES``) to a duplicate, the names of the group's duplicates (every node the merge
-    folds into the canonical), the report's TLP and stated names (``report_links.STATED_NAME_LISTS``), its EdgeGuard
-    links of the type to the canonical and the duplicates (id, TLP, ``cited_names``) and ``group_tlp``, the level the
-    merge statement gives every link of the type between the report and the group (``_strongest_on_parallel_edges``,
-    the same expression over the same links, a partner's among them; only their TLP is read): what
-    ``report_links.merged_cited_names`` needs. One row per (canonical, report)."""
+    folds into the canonical), the report's TLP and stated names (``report_links.STATED_NAME_LISTS``) and its links of
+    the type to the canonical and the duplicates (id, TLP, ``cited_names``): what ``report_links.merged_cited_names``
+    needs. One row per (canonical, report); a report a partner's link of the type joins to the group has none, because
+    the merge leaves the pair to the partner (``_partner_links_aside``)."""
     rel_type = report_links.MERGED_CITED_TYPES[label]
     stated = report_links.STATED_NAME_LISTS[rel_type]
     return (
@@ -1639,10 +1701,10 @@ WITH DISTINCT c, dups, rep
 MATCH (rep)-[e:{rel_type}]->(t)
 WHERE t = c OR t IN dups
 WITH c, dups, rep, collect(e) AS group
+WHERE all(e IN group WHERE coalesce(e.edgeguard_managed, false) = true)
 RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep.{stated} AS stated,
        [d IN dups | d.name] AS duplicates,
-       reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause("_t", "_e.tlp")}) AS group_tlp,
-       [e IN group WHERE e.edgeguard_managed = true | {{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}}] AS edges
+       [e IN group | {{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}}] AS edges
 """
     )
 
@@ -1660,8 +1722,7 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # nodes this job folded in; those not served go to ``merged_from_restricted``, which no surface shows), and ``c.tlp`` becomes the most restrictive level of the group (2026-10:
 # ``"discard"`` alone kept the canonical's, so an amber duplicate folded into a white canonical
 # would have been exported as white). Before the merge ``_duplicates_give_only`` takes from the duplicates what
-# must not reach the kept node (2026-12-24): the values of one EdgeGuard does not serve, and the marks of who
-# created a node. After the merge every list property of the node is wrapped back
+# must not reach the kept node (2026-12-24): the values of one EdgeGuard does not serve. After the merge every list property of the node is wrapped back
 # into a de-duplicated list (``_list_or_wrapped``): two nodes with the same
 # single source (``["alienvault_otx"]`` on both, as for two OTX names of one
 # actor) come out of ``"combine"`` with ``source`` as a string, and
@@ -1675,49 +1736,26 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # canonical had none, so the node could name a source that did not write its text.
 # 2026-10: the statements are built per label (``_alias_merge_statements``) so the Malware
 # twin merge (JOB 5) runs the same merge; the actor statements are unchanged.
-_CREATED_BY_A_PARTNER = "coalesce(c.edgeguard_managed, false) <> true"
-
 # What a duplicate EdgeGuard does not serve still gives the kept node: what the merge and the internal readers need. Its
 # report lists hold open reports only.
 _KEPT_OF_A_RESTRICTED_DUPLICATE = (
     "name",
-    "uuid",
     "edgeguard_managed",
-    "edgeguard_enriched",
     "active",
     "first_imported_at",
-    "merged_from",
     link_records.MERGED_FROM_RESTRICTED,
     "pulse_ids",
     "reported_techniques",
 )
 
 
-def _duplicates_give_only(label: str) -> str:
-    """Cypher clauses on ``c`` and ``dups`` before ``mergeNodes`` (2026-12-24): ``combine`` and ``discard`` give the kept
-    node every value of a duplicate it lacks, so what must not reach it is taken from the duplicates, which the merge
-    deletes.
-
-    * A duplicate EdgeGuard does not serve (``link_tlp.node_open``) keeps ``_KEPT_OF_A_RESTRICTED_DUPLICATE`` alone. It
-      may hold the values its record states while only the report that record cites is restricted, and a partner's node
-      any property.
-    * A canonical a partner created stays the partner's: it takes no computed value and no sector label from a
-      duplicate, since the node compile reads what it finds there as its creator's own (``node_view.PARTNER_VALUES``)
-      and adds the records', which move with their edges. It counts as enriched once a duplicate held a record.
-    * No duplicate gives the marks of who created a node: with ``edgeguard_managed`` from one, a partner's node would
-      count as EdgeGuard's, and its own level would no longer hold."""
+def _duplicates_give_only() -> str:
+    """Cypher clause on ``dups`` before ``mergeNodes`` (2026-12-24): ``combine`` and ``discard`` give the kept node every
+    value of a duplicate it lacks, so a duplicate EdgeGuard does not serve (``link_tlp.node_open``) keeps
+    ``_KEPT_OF_A_RESTRICTED_DUPLICATE`` alone: it may hold the values its record states while only the report that
+    record cites is restricted."""
     kept = ", ".join(f".{prop}" for prop in _KEPT_OF_A_RESTRICTED_DUPLICATE)
-    computed = ", ".join(f"_d.{prop} = null" for prop in node_view.derived_properties(label))
-    sectors = "".join(f":{sector}" for sector in SECTOR_LABELS)
-    owned = "_d.edgeguard_managed = true OR _d.edgeguard_enriched = true"
-    return (
-        f"SET c.edgeguard_enriched = CASE WHEN {_CREATED_BY_A_PARTNER} AND any(_d IN dups WHERE {owned}) THEN true "
-        "ELSE c.edgeguard_enriched END\n"
-        f"FOREACH (_d IN [d IN dups WHERE NOT {link_tlp.node_open('d')}] | SET _d = _d {{{kept}}})\n"
-        f"FOREACH (_d IN CASE WHEN {_CREATED_BY_A_PARTNER} THEN dups ELSE [] END | SET {computed} REMOVE _d{sectors})\n"
-        f"FOREACH (_d IN dups | SET _d.edgeguard_managed = c.edgeguard_managed, _d.edgeguard_enriched = null, "
-        f"_d.{node_view.PARTNER_VALUES} = null)\n"
-    )
+    return f"FOREACH (_d IN [d IN dups WHERE NOT {link_tlp.node_open('d')}] | SET _d = _d {{{kept}}})\n"
 
 
 def _alias_merge_apply_cypher(
@@ -1748,10 +1786,10 @@ def _alias_merge_apply_cypher(
         else ""
     )
 
-    def folded(prop: str, which: str) -> str:
-        """The list *prop* of ``c`` with the names of the duplicates that meet *which*; null while it is empty."""
-        names = f"apoc.coll.toSet(coalesce([] + c.{prop}, []) + [d IN dups WHERE {which} | d.name])"
-        return f"[_l IN [{names}] WHERE size(_l) > 0][0]"
+    def folded(prop: str, which: str, names: str = "d.name") -> str:
+        """The list *prop* of ``c`` with the *names* of the duplicates that meet *which*; null while it is empty."""
+        given = f"reduce(_fn = [], d IN [d IN dups WHERE {which}] | _fn + {names})"
+        return f"[_l IN [apoc.coll.toSet(coalesce([] + c.{prop}, []) + {given})] WHERE size(_l) > 0][0]"
 
     return (
         _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
@@ -1762,21 +1800,27 @@ def _alias_merge_apply_cypher(
         + folded("merged_from", link_tlp.node_open("d"))
         + f""",
     c.{link_records.MERGED_FROM_RESTRICTED} = """
-        + folded(link_records.MERGED_FROM_RESTRICTED, f"NOT {link_tlp.node_open('d')}")
+        # with the names folded into it before, which no surface shows either
+        + folded(
+            link_records.MERGED_FROM_RESTRICTED,
+            f"NOT {link_tlp.node_open('d')}",
+            "d.name + coalesce([] + d.merged_from, [])",
+        )
         + """,
-    c.tlp = CASE WHEN """
-        + _CREATED_BY_A_PARTNER
-        + """ THEN c.tlp ELSE reduce(_t = c.tlp, _d IN dups | """
+    c.tlp = reduce(_t = c.tlp, _d IN dups | """
         + _tlp_most_restrictive_clause("_t", "_d.tlp")
-        + """) END
+        + """)
 """
-        + _duplicates_give_only(label)
+        + _duplicates_give_only()
         + """WITH c, size(dups) AS n_dups, dups"""
         + kept_description
         + "\n"
+        # The stamp first: a report's only link to the duplicate may be a partner's, taken out next.
+        + _REPORT_LINKS_OF_DUPLICATES_STAMP
+        + _partner_links_aside(label, "out")
+        + _partner_links_aside(label, "in")
         + _strongest_on_parallel_edges("out")
         + _strongest_on_parallel_edges("in")
-        + _REPORT_LINKS_OF_DUPLICATES_STAMP
         + _report_links_of_duplicates_cite(report_links.MERGED_CITED_TYPES[label])
         + """CALL apoc.refactor.mergeNodes([c] + dups, {
     properties: $strategy,
@@ -1784,9 +1828,12 @@ def _alias_merge_apply_cypher(
     produceSelfRel: false
 })
 YIELD node
-SET """
+"""
+        + _partner_links_back("out")
+        + _partner_links_back("in")
+        + "SET "
         + set_description
-        + ",\n    ".join(f"node.{p} = {_list_or_wrapped('node.' + p)}" for p in list_props)
+        + ",\n    ".join(f"node.{p} = {_list_or_wrapped(f'node.{p}')}" for p in list_props)
         + """,
     node.last_updated = datetime()
 RETURN sum(n_dups) AS merged, count(node) AS canonicals
@@ -1855,9 +1902,10 @@ def _alias_merge_normalise_cypher(label: str, list_props: Tuple[str, ...]) -> st
     return (
         "UNWIND $canonicals AS cname\n"
         f"MATCH (c:{label} {{name: cname}})\n"
-        "SET " + ",\n    ".join(f"c.{p} = {_list_or_wrapped('c.' + p)}" for p in list_props) + "\n"
+        "SET " + ",\n    ".join(f"c.{p} = {_list_or_wrapped(f'c.{p}')}" for p in list_props) + "\n"
         "WITH c\n"
         "MATCH (c)-[r]-()\n"
+        "WHERE r.edgeguard_managed = true\n"
         "SET "
         + ",\n    ".join(f"r.{p} = {_edge_list_normalised(p)}" for p in _ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS)
         + "\n"
@@ -1875,7 +1923,7 @@ def _alias_merge_restamp_cypher(label: str, direction: str) -> str:
     return f"""
 UNWIND $canonicals AS cname
 MATCH (c:{label} {{name: cname}}){pattern}
-WHERE r.{prop} IS NOT NULL AND r.{prop} <> c.uuid
+WHERE r.edgeguard_managed = true AND r.{prop} IS NOT NULL AND r.{prop} <> c.uuid
 SET r.{prop} = c.uuid
 RETURN count(r) AS restamped
 """
@@ -1886,7 +1934,8 @@ class _AliasMergeStatements(NamedTuple):
     the report links whose ``cited_names`` the merge statement sets (``report_citations``, of the link type
     ``report_link_type``; without them the batch reads and cites nothing) and (2026-12-19, S2c, build spec S2-14) the
     close of the own links of the compiled kinds at the group's nodes (``compiled_close``, of ``label``; without it
-    nothing is closed or compiled)."""
+    nothing is closed or compiled). ``partner_within`` runs before the merge statement and ``partner_within_back`` after
+    the four (2026-12-24): the partner links between two nodes of the label."""
 
     apply: str
     restamp_out: str
@@ -1896,6 +1945,8 @@ class _AliasMergeStatements(NamedTuple):
     report_link_type: Optional[str] = None
     compiled_close: Optional[str] = None
     label: Optional[str] = None
+    partner_within: Optional[str] = None
+    partner_within_back: Optional[str] = None
 
 
 def _alias_merge_compiled_close_cypher(label: str, canonical_guard: str, duplicate_guard: str = "") -> str:
@@ -1924,6 +1975,8 @@ def _alias_merge_statements(
         report_link_type=report_links.MERGED_CITED_TYPES[label],
         compiled_close=_alias_merge_compiled_close_cypher(label, canonical_guard, duplicate_guard),
         label=label,
+        partner_within=_partner_links_within_cypher(label, canonical_guard, duplicate_guard),
+        partner_within_back=_partner_links_within_back_cypher(label),
     )
 
 
@@ -2010,8 +2063,8 @@ def _report_link_citations(
     (canonical name -> ``[{id, names}]``: each report link of the label's type whose ``cited_names`` differ from the
     list ``report_links.merged_cited_names`` gives the report's link to the canonical after the merge) and counts:
     ``links`` given names, the distinct ``reports`` they start at, and the distinct ``restricted`` reports of which a
-    link to a group is left without names (§3.2: the report, one of its EdgeGuard links of the type to the group, or
-    the level the merge gives them all, is not white, clear or green). The read has one row per (canonical, report),
+    link to a group is left without names (§3.2: the report or one of its links of the type to the group is not
+    white, clear or green). The read has one row per (canonical, report),
     so a report that links duplicates of two canonicals counts once per kind. Reads nothing when the statements have
     no citation read."""
     counts = {"links": 0, "reports": 0, "restricted": 0}
@@ -2024,7 +2077,7 @@ def _report_link_citations(
     rows = [dict(r) for r in tx.run(statements.report_citations, groups=groups, **apply_params)]
     for row in rows:
         edges = [e for e in row.get("edges") or [] if isinstance(e, dict) and e.get("id")]
-        if not report_links.merged_link_holds_stated_text(row.get("report_tlp"), edges, row.get("group_tlp")):
+        if not report_links.merged_link_holds_stated_text(row.get("report_tlp"), edges):
             restricted_reports.add(str(row.get("report")))
             continue
         names = report_links.merged_cited_names(
@@ -2034,7 +2087,6 @@ def _report_link_citations(
             duplicates=row.get("duplicates") or [],
             edges=edges,
             canonical=str(row.get("canonical")),
-            group_tlp=row.get("group_tlp"),
         )
         if names is None:
             continue
@@ -2184,7 +2236,9 @@ def _run_alias_merge_batches(
         grouped: Dict[str, List[str]] = {}
         for canonical, dup in batch:
             grouped.setdefault(canonical, []).append(dup)
-        groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
+        groups: List[Dict[str, Any]] = [
+            {"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())
+        ]
         canonical_names = [g["canonical"] for g in groups]
         try:
             # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
@@ -2201,6 +2255,10 @@ def _run_alias_merge_batches(
                 closed_rows: List[Dict[str, Any]] = []
                 if statements.compiled_close:
                     closed_rows = [dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)]
+                within: List[Any] = []
+                if statements.partner_within and statements.partner_within_back:
+                    taken = tx.run(statements.partner_within, groups=groups, **apply_params).single()
+                    within = list((taken["links"] if taken else None) or [])
                 rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
                 merged = int((rec["merged"] if rec else 0) or 0)
                 restamped = 0
@@ -2209,6 +2267,10 @@ def _run_alias_merge_batches(
                     restamped += int((rs["restamped"] if rs else 0) or 0)
                 # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
                 tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
+                if within:
+                    row = tx.run(str(statements.partner_within_back), links=within).single()
+                    if not row or row["back"] != len(within):
+                        raise RuntimeError(f"{len(within)} links of another system could not all be written again")
                 if compiled is not None:
                     compiled["commit_started"] = True
                 tx.commit()
@@ -2233,7 +2295,7 @@ def _run_alias_merge_batches(
         except Exception as batch_err:
             # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
             # only; the statements of this transaction reach the driver without it, so the batch
-            # names its own timeout (2026-10-16), which covers its five statements together.
+            # names its own timeout (2026-10-16), which covers its statements together.
             _log_if_timed_out(
                 batch_err,
                 float(NEO4J_READ_TIMEOUT),
@@ -2544,7 +2606,7 @@ _MALWARE_TWIN_MERGE_LIST_PROPS: Tuple[str, ...] = tuple(
 # ``attack_software_names.CYPHER_SUFFIXED_NAME``). A superset: ``plan_twin_folds`` decides.
 _MALWARE_TWIN_CANDIDATES_CYPHER = (
     "MATCH (d:Malware)\n"
-    "WHERE d.name IS NOT NULL\n"
+    "WHERE d.edgeguard_managed = true AND d.name IS NOT NULL\n"
     f"  AND NOT {link_records.cypher_fed_by('d', '$mitre_source')}\n"
     "WITH d, coalesce(" + _list_or_wrapped("d.aliases") + ", []) AS aliases\n"
     "WHERE d.name =~ $suffixed OR any(x IN aliases WHERE toString(x) =~ $suffixed)\n"
@@ -2556,7 +2618,7 @@ _MALWARE_TWIN_CANDIDATES_CYPHER = (
 # ATT&CK id is read from them in Python, ``attack_software_names.attack_software_id``).
 _MALWARE_TWIN_ATTACK_NODES_CYPHER = f"""
 MATCH (c:Malware)
-WHERE {link_records.cypher_fed_by("c", "$mitre_source")}
+WHERE c.edgeguard_managed = true AND {link_records.cypher_fed_by("c", "$mitre_source")}
 OPTIONAL MATCH (c)-[sf:SOURCED_FROM]->(:Source {{source_id: $mitre_source}})
 WITH c, head(collect(sf.raw_data)) AS attack_raw
 RETURN c.name AS name, c.mitre_id AS attack_id, attack_raw

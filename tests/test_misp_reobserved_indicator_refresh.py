@@ -949,7 +949,7 @@ def test_the_indicator_merge_records_the_report_and_keeps_first_seen():
     cypher = next(c.args[0] for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0])
     on_create, rest = cypher.split("ON MATCH SET", 1)
     assert "n.first_imported_at = datetime()" in on_create and "first_imported_at = " not in rest
-    node_set = rest.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+    node_set = rest.split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[0]
     assert "n.last_updated = datetime()" in node_set, "every merge of the node moves last_updated"
     assert node_report_items("n", "item.report", "item.source_id") in node_set
     assert node_set.index(node_report_items("n", "item.report", "item.source_id")) < node_set.index(
