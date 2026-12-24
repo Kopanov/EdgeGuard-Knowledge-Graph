@@ -68,7 +68,11 @@ named the technique by another one (``cited_ids``). No other input: the node's `
 ATT&CK list of the actor (``uses_malware`` by name, ``uses_tools`` by id; ``mitre_explicit``, 0.95), read as K13's, and
 ``facts`` (a package's curated claims). **K10** ``EXPLOITS`` ThreatActor -> CVE, **K11** ``EXPLOITS`` Malware -> CVE:
 ``facts`` alone. A malware is matched by its canonical name, or by a name the twin merge folded into it, never by an
-alias. An indicator's ``EXPLOITS`` is another kind.
+alias.
+
+**K8** ``EXPLOITS`` Indicator -> Vulnerability, **K9** ``EXPLOITS`` Indicator -> CVE (2026-12-23, slice S3): ``facts``
+alone, the CVE the indicator's own attribute names in a tag (``cve_tag``, the attribute's confidence, at least 0.7). One
+fact states both links: it says ``Vulnerability``, and each kind matches its own end node by the CVE id.
 
 **K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
 ``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
@@ -203,6 +207,8 @@ K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
 K12: link_tlp.Kind = ("USES_TECHNIQUE", "Indicator", "Technique")
 K3: link_tlp.Kind = ("USES_MALWARE", "ThreatActor", "Malware")
 K4: link_tlp.Kind = ("USES_TOOL", "ThreatActor", "Tool")
+K8: link_tlp.Kind = ("EXPLOITS", "Indicator", "Vulnerability")
+K9: link_tlp.Kind = ("EXPLOITS", "Indicator", "CVE")
 K10: link_tlp.Kind = ("EXPLOITS", "ThreatActor", "CVE")
 K11: link_tlp.Kind = ("EXPLOITS", "Malware", "CVE")
 OTX = link_tlp.OTX_FEED
@@ -1790,16 +1796,21 @@ def _end_keys_query(label: str, key: str) -> str:
 
 
 def _fact_starts(
-    client: Any, kind: link_tlp.Kind, key: str, created: List[str], folded: Mapping[str, Any]
+    client: Any,
+    kind: link_tlp.Kind,
+    key: str,
+    created: List[str],
+    folded: Mapping[str, Any],
+    named: Optional[str] = None,
 ) -> List[str]:
     """The start nodes of *kind* whose facts name one of the *created* end nodes by its *key*, or by a name the twin
-    merge folded into it (*folded*: name -> the node's name)."""
+    merge folded into it (*folded*: name -> the node's name). *named*: the end label the facts hold (``_facts``)."""
     names = set(_ids(client, _end_keys_query(kind[2], key), {"lc_ids": created})) if created else set()
     names |= {name for name, kept in folded.items() if kept in names}
     if not names:
         return []
     params = {"names": sorted(names), "link_type": kind[0], **ENTRY_PARAMS}
-    return _ids(client, _fact_starts_query(kind[1], kind[2]), params)
+    return _ids(client, _fact_starts_query(kind[1], named or kind[2]), params)
 
 
 def _ends_visit(kind: link_tlp.Kind, statement: str, params: Sequence[str] = (), fact_key: Optional[str] = None) -> Any:
@@ -1844,17 +1855,19 @@ K16_SPEC = lc.LinkKind(
 # attribute's confidence) and the curated claims. A pair no input states any more has no link after the compile.
 
 
-def _facts(kind: link_tlp.Kind, p: str, end_match: str) -> lc.Generator:
-    """The generator over the start node's facts of *kind* (``_facts_body``), the end matched by its key alone."""
+def _facts(kind: link_tlp.Kind, p: str, end_match: str, named: Optional[str] = None) -> lc.Generator:
+    """The generator over the start node's facts of *kind* (``_facts_body``), the end matched by its key alone. *named*:
+    the end label the facts hold (``to``), when it is not the kind's own (K9)."""
     rel_type, start, end = kind
+    named = named or end
     return lc.Generator(
         gid="facts",
-        body=_facts_body(p, end, end_match),
+        body=_facts_body(p, named, end_match),
         starts=(
             f"MATCH (n:{start})-[{p}l:SOURCED_FROM]->(:Source) WHERE {p}l.link_facts IS NOT NULL RETURN DISTINCT n"
         ),
         reads=(
-            lc.Reads(start, f"link_facts with t = {rel_type} and to = {end}"),
+            lc.Reads(start, f"link_facts with t = {rel_type} and to = {named}"),
             lc.Reads(
                 end,
                 "its key (the fact's end)",
@@ -2001,9 +2014,9 @@ def _software_visit_query(claims: str, key: str, value: str) -> str:
     )
 
 
-def _created_ends_visit(kind: link_tlp.Kind, key: str) -> Any:
+def _created_ends_visit(kind: link_tlp.Kind, key: str, named: Optional[str] = None) -> Any:
     """The settle's lookup of a kind that only facts state: the start nodes whose facts name an end node the run
-    created by its *key* (*values* None: those of the own links that end at one)."""
+    created by its *key* (*values* None: those of the own links that end at one). *named*: ``_facts``."""
 
     def lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
         created = sorted(touched.created.get(kind[2], frozenset()))
@@ -2011,7 +2024,7 @@ def _created_ends_visit(kind: link_tlp.Kind, key: str) -> Any:
             return []
         if values is None:
             return _ids(client, _linked_starts(kind), {"lc_ids": created})
-        return _fact_starts(client, kind, key, created, {})
+        return _fact_starts(client, kind, key, created, {}, named)
 
     return lookup
 
@@ -2104,6 +2117,25 @@ K11_SPEC = lc.LinkKind(
     visit_lookup=_created_ends_visit(K11, "cve_id"),
 )
 
+# --------------------------------------------------------------------------- #
+# K8 EXPLOITS Indicator -> Vulnerability, K9 EXPLOITS Indicator -> CVE
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3): the CVE an indicator's own MISP attribute names in a tag. The sync stores one fact per tag, whose
+# end is ``Vulnerability``; both kinds read it, each matching its own end node by the CVE id, so they are compiled
+# together. A ``Vulnerability`` (a finding of a scanner) written after the sync gets its link at the next build: it has
+# no time stamp of the sync's that would tell the settle.
+_TAG_FACT_END = "Vulnerability"
+K8_SPEC = lc.LinkKind(
+    *K8,
+    generators=(_facts(K8, "_k8f_", "(e:Vulnerability {cve_id: _k8f_f.k})", _TAG_FACT_END),),
+    visit_lookup=_created_ends_visit(K8, "cve_id", _TAG_FACT_END),
+)
+K9_SPEC = lc.LinkKind(
+    *K9,
+    generators=(_facts(K9, "_k9f_", "(e:CVE {cve_id: _k9f_f.k})", _TAG_FACT_END),),
+    visit_lookup=_created_ends_visit(K9, "cve_id", _TAG_FACT_END),
+)
+
 
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
 # the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
@@ -2122,6 +2154,8 @@ _SPECS = (
     K4_SPEC,
     K10_SPEC,
     K11_SPEC,
+    K8_SPEC,
+    K9_SPEC,
 )
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")

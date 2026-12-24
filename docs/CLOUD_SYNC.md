@@ -300,7 +300,7 @@ query:
     "type": "EXPLOITS",
     "src_uuid": "6ca3af4a-4bf1-57c9-846d-ec8f80861fd0",
     "trg_uuid": "85b67b2e-bb0c-5a7a-ae6f-2b6cc1aa077b",
-    "props": {"confidence_score": 1.0, "match_type": "cve_tag"}
+    "props": {"confidence_score": 0.8, "match_type": "cve_tag"}
   }
 ]
 ```

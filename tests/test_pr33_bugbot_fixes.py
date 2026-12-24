@@ -340,7 +340,7 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     assert '_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)"' in block, (
         "aff_vuln / aff_cve template (v:Vulnerability/CVE → s:Sector)"
     )
-    assert '_set_clause("i", "v"' in block, "expl_vuln / expl_cve template (i:Indicator → v:Vulnerability/CVE)"
+    assert "EXPLOITS]" not in block, "an indicator's EXPLOITS is the link compiler's (2026-12-23)"
 
 
 def test_dispatch_loop_no_longer_precomputes_endpoint_uuids():
@@ -1214,38 +1214,23 @@ def test_safe_run_batched_does_not_log_skip_when_skip_query_returns_zero(caplog,
     assert "[SKIP]" not in logs, "[SKIP] log must NOT fire when skip_query returns 0"
 
 
-def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
-    """PR #34 round 20: link queries 3a, 3b (then also 5, 6, 8) in
-    build_relationships() pass ``skip_query=`` (NOT the broken
-    ``expected_query=`` from round 13). Each skip_query must use a
-    ``NOT EXISTS`` subquery so it counts ORPHAN rows directly."""
+def test_the_build_steps_count_their_skips_with_a_query_of_their_own(monkeypatch):
+    """PR #34 round 20: a step passes ``skip_query=``, never the ``expected_query=`` of round 13. 2026-12-23: the steps
+    that had one of their own (3a, 3b, 5, 6, 8, 9, 10) are the link compiler's, which counts its own pass; a node its
+    start node names and the graph does not hold is ``target_missing`` of the completeness check. The sector steps
+    7a-7d keep theirs (``test_pre_refeed_audit``)."""
     import importlib
     import inspect
+    import re
 
     drop_modules_for_test(monkeypatch, "build_relationships")
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    # The 2 skip_query labels — round 20 contract (steps 5, 6, 8, 9 and 10 are the link compiler's, which counts its own
-    # pass; a technique its node names that is no node is ``target_missing`` of the completeness check).
-    for var in ("_q3a_skip", "_q3b_skip"):
-        assert var in src, f"build_relationships() should define {var} for orphan-count surfacing"
-    assert not [q for q in ("_q5_skip", "_q6_skip", "_q8_skip", "_q9_skip", "_q10_skip") if q in src]
-    # And skip_query= is passed for each of them.
-    for var in ("_q3a_skip", "_q3b_skip"):
-        assert f"skip_query={var}" in src, f"skip_query={var} must be passed to _safe_run_batched"
-    # Round-13's broken expected_query symbol must be gone.
-    assert "expected_query=" not in src, (
-        "round-13 broken expected_query= kwarg must be replaced by skip_query= (round 20)"
+    assert not re.findall(r"_q(?!7[ab]_)\d+[ab]?_(?:skip|expected|inner|outer)\b", src), (
+        "no statement of a step that moved"
     )
-    assert "_q6_expected" not in src and "_q9_expected" not in src, (
-        "round-13 _q*_expected variable names must be replaced by _q*_skip (round 20)"
-    )
-    # Each skip_query must use NOT EXISTS to count orphans (the whole point).
-    # Pin at least one canonical instance.
-    assert "NOT EXISTS { MATCH (v:Vulnerability {cve_id: i.cve_id}) }" in src, (
-        "_q3a_skip must use NOT EXISTS to count Indicators with no matching Vulnerability"
-    )
+    assert src.count("skip_query=") == 4 and "expected_query=" not in src
 
 
 def test_sync_to_neo4j_logs_when_items_empty(caplog, monkeypatch):

@@ -1239,7 +1239,7 @@ class TestDocumentation:
     def test_the_demo_page_states_the_written_directions(self):
         """``(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)``, ``(Indicator)-[:INDICATES]->(Malware)``,
         ``(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)`` and ``(Indicator)-[:EXPLOITS]->`` a CVE or
-        Vulnerability, as ``build_relationships`` writes them (2026-10: the page listed INDICATES to a
+        Vulnerability, as the link compiler writes them (2026-10: the page listed INDICATES to a
         Vulnerability, which no pipeline path writes, and no EXPLOITS row), and (2026-10-18)
         ``(Indicator)-[:INDICATES]->(CVE)``, the sync's same-report link."""
         demo = (ROOT / "docs" / "demo.html").read_text()
@@ -1252,9 +1252,6 @@ class TestDocumentation:
         assert rows["EMPLOYS_TECHNIQUE"] == ["ThreatActor → Technique"]
         assert "USES" not in rows
         assert "— Indicator → Malware</span>" not in demo
-        build = (ROOT / "src" / "build_relationships.py").read_text()
-        assert "MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)" in build
-        assert "MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)" in build
         # 2026-12-19 (S2c): the link compiler's kinds, in these directions (2026-12-23: with ATT&CK's own three).
         import link_tlp
 
@@ -1272,6 +1269,8 @@ class TestDocumentation:
             ("USES_TOOL", "ThreatActor", "Tool"),
             ("EXPLOITS", "ThreatActor", "CVE"),
             ("EXPLOITS", "Malware", "CVE"),
+            ("EXPLOITS", "Indicator", "Vulnerability"),
+            ("EXPLOITS", "Indicator", "CVE"),
         )
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):

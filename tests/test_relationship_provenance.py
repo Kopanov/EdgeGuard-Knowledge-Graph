@@ -367,9 +367,9 @@ class TestWriters:
 class TestBuildSteps:
     def test_every_step_writes_all_three_lists(self, monkeypatch):
         steps = _render_build_steps(monkeypatch)
-        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d, 5, 5b,
-        # 6, 6b, 8, 9, 9b and 10 are compiled by the link compiler (no APOC statement).
-        assert len(steps) == 6
+        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5,
+        # 5b, 6, 6b, 8, 9, 9b and 10 are compiled by the link compiler (no APOC statement).
+        assert len(steps) == 4
         for label, _outer, inner in steps:
             assert ".sources = apoc.coll.toSet(" in inner, label
             assert ".source_refs = apoc.coll.toSet(" in inner, label
@@ -382,8 +382,7 @@ class TestBuildSteps:
         # The same-pulse and family links, every technique link and ATT&CK's software links are the link compiler's.
         assert not [k for k in steps if "USES_MALWARE" in k or "USES_TOOL" in k or '["mitre_attck"]' in steps[k]]
         assert not [k for k in steps if "Technique" in k or "same pulse" in k or '["alienvault_otx"]' in steps[k]]
-        for k in ("Indicator → Vulnerability (EXPLOITS)", "Indicator → CVE (EXPLOITS)"):
-            assert "i.source" in steps[k], k
+        assert not [k for k in steps if "EXPLOITS" in k]
 
     def test_event_cap_matches_the_build_constant(self):
         assert rp.MAX_EVENT_IDS_PER_EDGE == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE

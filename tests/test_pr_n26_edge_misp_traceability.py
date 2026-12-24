@@ -131,22 +131,6 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
     each pattern individually. Q4 — the co-occurrence path that appended
     ``[eid]`` — was removed in 2026-10; its test now pins the absence."""
 
-    def test_q3a_exploits_vuln_propagates_indicator_events(self):
-        body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q3a_inner")
-        assert "r.misp_event_ids" in body, "Q3a must SET r.misp_event_ids (PR-N26)"
-        assert "[(i)-[_sf:SOURCED_FROM]->(_src:Source)" in body and "coalesce(_x.misp_event_ids, [])" in body, (
-            "events come from the subject's per-source SOURCED_FROM edges (2026-10 relationship provenance)"
-        )
-        assert "apoc.coll.toSet" in body, "Q3a must use apoc.coll.toSet for idempotent dedup"
-
-    def test_q3b_exploits_cve_propagates_indicator_events(self):
-        body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q3b_inner")
-        assert "r.misp_event_ids" in body, "Q3b must SET r.misp_event_ids (PR-N26)"
-        assert "[(i)-[_sf:SOURCED_FROM]->(_src:Source)" in body and "coalesce(_x.misp_event_ids, [])" in body, (
-            "events come from the subject's per-source SOURCED_FROM edges (2026-10 relationship provenance)"
-        )
-        assert "apoc.coll.toSet" in body
-
     def test_q4_indicates_cooccurrence_query_is_gone(self):
         """2026-10 (fresh-baseline PR): Q4 — the whole-event co-occurrence
         INDICATES query whose ``[eid]`` wire-up PR-N26 pinned — was removed

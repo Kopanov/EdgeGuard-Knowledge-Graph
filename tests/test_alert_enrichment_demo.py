@@ -743,11 +743,11 @@ class TestReadsHaveWriters:
         ),
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
-            re.escape("MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)"),
+            _compiled("EXPLOITS", "Indicator", "Vulnerability"),  # 2026-12-23: the link compiler's K8
         ),
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
-            re.escape("MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)"),
+            _compiled("EXPLOITS", "Indicator", "CVE"),  # 2026-12-23: K9
         ),
         # 2026-10-18: the same-report links; since 2026-12-19 (S2c) the link compiler's K7.
         (

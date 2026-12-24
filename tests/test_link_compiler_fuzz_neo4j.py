@@ -31,7 +31,9 @@ withdrawn. An OTX attribute carries its pulse's techniques too (``rt`` in its co
 ATT&CK's own key ``t``), which states nothing. K12 ``USES_TECHNIQUE`` Indicator->Technique draws reports that list
 indicators and name techniques; the indicators' own ``attack_ids`` state nothing. K3 ``USES_MALWARE``, K4 ``USES_TOOL``,
 K10 and K11 ``EXPLOITS`` (from a ThreatActor, from a Malware) draw curated claims, and the first two ATT&CK's lists of
-the actor (a malware name in any case).
+the actor (a malware name in any case). K8 and K9 ``EXPLOITS`` (from an Indicator, to a Vulnerability, to a CVE) draw the
+CVE tags of the indicators' attributes, and K8 the findings of a scanner, two of them with one CVE id; a finding written
+between two passes waits for the next build.
 
 Then, after one clean pass (share 1, no fault):
 
@@ -54,7 +56,7 @@ test, the source-tag edits) guard that class on every PR.
 
 K7 draws one more change (2026-12-22; K12 too, 2026-12-23): a pulse's list drops an indicator whose record still cites it,
 as OTX drops an IPv4 address about 30 days after publication; the links to the pulse's CVEs and techniques stay
-(``cited_report``). While no pass has failed since the last build, every link of K7, K12, K13, K15, K3, K4, K10 and K11 is fresh after a clean settle, visited or not (the scenarios
+(``cited_report``). While no pass has failed since the last build, every link of K7, K12, K13, K15, K3, K4, K10, K11, K8 and K9 is fresh after a clean settle, visited or not (the scenarios
 hold no entry a read skips; ``test_link_compiler_model_neo4j`` draws such entries). The test after the scenarios
 requires that they drew such indicators.
 
@@ -150,6 +152,8 @@ GAP13: Dict[str, Dict[str, Set[int]]] = {}
 # levels its links to that pulse's CVEs or techniques read at (``cited_report``).
 LET_GO: Dict[str, Dict[int, List[str]]] = {}
 LET_GO_LEVELS: Dict[str, Dict[int, Set[str]]] = {}
+# The scenarios in which a finding came between the settle and the build (K8, 2026-12-23), per scenario set.
+FOUND: Dict[str, Set[int]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
 WITHDRAWN = "node list claim withdrawn"  # the third class: the kinds that read a node list (``hist.NODE_LIST_KINDS``)
 KINDS = hist.named("K5", "K6", "K7")  # the kinds of the tests with a world of their own (below the scenarios)
@@ -158,6 +162,7 @@ K1, K2, K16 = hist.named("K1", "K2", "K16")  # stated by ATT&CK's own records al
 K13, K15 = TECHNIQUE_KINDS = hist.named("K13", "K15")  # by ATT&CK's list, the OTX reports and the node's facts
 (K12,) = hist.named("K12")  # by the OTX reports alone, with ``cited_report`` as K7
 K3, K4, K10, K11 = CLAIM_KINDS = hist.named("K3", "K4", "K10", "K11")  # by curated claims; K3, K4 by ATT&CK's lists too
+K8, K9 = TAG_KINDS = hist.named("K8", "K9")  # by the CVE tags of an indicator's own attribute
 ATTACK_KINDS = (K1, K2, K16, K13, K15, K3, K4)  # the kinds that read a record of ATT&CK
 PULSE_KINDS = (K5, K6, K7, K13, K15, K12)  # the kinds whose world holds OTX reports
 CITING_KINDS = (K7, K12)  # the kinds that link an indicator a report let go of (``cited_report``)
@@ -294,6 +299,7 @@ class Inputs:
     attrs: Dict[str, Attr] = field(default_factory=dict)
     pulses: Dict[str, Pulse] = field(default_factory=dict)
     partners: List[Tuple[link_tlp.Kind, str, str]] = field(default_factory=list)
+    findings: List[Tuple[str, str]] = field(default_factory=list)  # K8: a scanner's findings, (uuid, CVE id)
     serial: int = 0
 
     def uuid(self) -> str:
@@ -339,6 +345,14 @@ def _named_techniques(rng: random.Random, at_least: int = 1) -> List[str]:
 def _technique_tags(rng: random.Random) -> List[str]:
     named = _named_techniques(rng) if rng.random() < 0.6 else []
     return [f'misp-galaxy:mitre-attack-pattern="Fuzz {t} - {t}"' for t in named]
+
+
+def _cve_tags(rng: random.Random, kinds: hist.Kinds) -> List[str]:
+    """K8 and K9: the CVE tags of an indicator's attribute, in the spellings the sync reads; one CVE is no node."""
+    if not set(kinds) & set(TAG_KINDS):
+        return []
+    named = rng.sample([*CVES, "CVE-2026-7999"], rng.randint(0, 2))
+    return [rng.choice(("exploits:{}", "exploits:{}", "cve:{}")).format(c) for c in named]
 
 
 def _attack_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, value: str) -> Attr:
@@ -387,7 +401,8 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
     if what == "tf_ind":
         return Attr(inputs.uuid(), what, value, event, level, {"malware_family": rng.choice(FAMILIES).upper()})
     if what == "misp_ind":
-        return Attr(inputs.uuid(), what, value, event, level, tags=[f'misp-galaxy:malware="{rng.choice(FAMILIES)}"'])
+        named = [f'misp-galaxy:malware="{rng.choice(FAMILIES)}"'] if K6 in kinds else []
+        return Attr(inputs.uuid(), what, value, event, level, tags=named + _cve_tags(rng, kinds))
     if what == "otx_cve":
         return Attr(inputs.uuid(), what, value, event, level, {"pulse_id": rng.choice(PIDS)})
     if what.startswith("cur_"):
@@ -414,7 +429,7 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
 def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = None) -> Inputs:
     """The MISP inputs of *kinds*: the attributes each of them reads, and pulses that name the ends of all of them."""
     inputs = inputs if inputs is not None else Inputs()
-    assert kinds and set(kinds) <= {*PULSE_KINDS, *ATTACK_KINDS, *CLAIM_KINDS}, (
+    assert kinds and set(kinds) <= {*PULSE_KINDS, *ATTACK_KINDS, *CLAIM_KINDS, *TAG_KINDS}, (
         "a kind without inputs of its own has no scenario"
     )
 
@@ -468,6 +483,7 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
                 if rng.random() < 0.6:
                     add(other, v)
     _claim_inputs(rng, kinds, inputs, add)
+    _tag_inputs(kinds, inputs, add)
     if set(kinds) & set(PULSE_KINDS):
         for pid in PIDS[:3]:
             inputs.pulses[pid] = _pulse(rng, kinds, pid)
@@ -504,6 +520,20 @@ def _claim_inputs(rng: random.Random, kinds: hist.Kinds, inputs: Inputs, add: Ca
     if {K10, K11} & set(kinds):
         for v in CVES:
             once("misp_cve", v)
+
+
+def _tag_inputs(kinds: hist.Kinds, inputs: Inputs, add: Callable[[str, str], None]) -> None:
+    """The inputs of K8 and K9 (2026-12-23): indicators whose attribute may name a CVE in a tag, the CVEs, and the
+    findings, which no MISP attribute writes. An attribute the world holds already is not drawn twice."""
+    held = {(a.kind, a.value) for a in inputs.attrs.values()}
+    wanted = [("misp_ind", v) for v in DOMAINS if set(kinds) & set(TAG_KINDS)]
+    wanted += [("misp_cve", v) for v in CVES if K9 in kinds]
+    for what, value in wanted:
+        if (what, value) not in held:
+            add(what, value)
+    if K8 in kinds and not inputs.findings:
+        for cve in (*CVES, CVES[0]):
+            inputs.findings.append((inputs.uuid(), cve))
 
 
 def _pulse(rng: random.Random, kinds: hist.Kinds, pid: str) -> Pulse:
@@ -778,6 +808,7 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
     phase's link pass over them (``_run_report_link_pass``) and its reconcile (``_reconcile_reports``: the event lists
     every pulse but the deleted ones). The phase notes the refs it relinked or deleted itself."""
     client = sync.neo4j
+    _write_findings(driver, inputs)
     # A claim names a node and never creates it: the curated attributes come after the nodes' own.
     for uuid in sorted(attrs, key=lambda u: inputs.attrs[u].kind.startswith("cur_")):
         attr = inputs.attrs[uuid]
@@ -821,6 +852,12 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
         _reconcile(sync, client, {f"alienvault_otx:{p}" for p in deleted})
 
 
+def _write_findings(driver, inputs: Inputs) -> None:
+    """The scanner's findings (K8), as another system writes them: no EdgeGuard property, no time stamp."""
+    for uuid, cve in inputs.findings:
+        _cypher(driver, f"MERGE (v:Vulnerability:{LABEL} {{uuid: $u}}) SET v.cve_id = $c", u=uuid, c=cve)
+
+
 def _reconcile(sync, client, gone: Set[str]) -> None:
     """The report phase's reconcile of the fuzz's event: its listing holds every report node but those of *gone*,
     which the reconcile deletes (``absent_in_event``)."""
@@ -858,11 +895,11 @@ def _reconcile(sync, client, gone: Set[str]) -> None:
 
 
 def _node_uuid(driver, label: str, key: str, value: str) -> Optional[str]:
-    rows = _cypher(driver, f"MATCH (n:{label} {{{key}: $v}}) RETURN n.uuid AS u", v=value)
+    rows = _cypher(driver, f"MATCH (n:{label} {{{key}: $v}}) RETURN n.uuid AS u ORDER BY u", v=value)
     return rows[0]["u"] if rows else None
 
 
-_KEYS = {"Malware": "name", "ThreatActor": "name", "Indicator": "value", "CVE": "cve_id"}
+_KEYS = {"Malware": "name", "ThreatActor": "name", "Indicator": "value", "CVE": "cve_id", "Vulnerability": "cve_id"}
 _KEYS.update(dict.fromkeys(("Technique", "Tactic", "Tool"), "mitre_id"))
 _VALUES = {
     K5: (FAMILIES, ACTORS),
@@ -878,6 +915,8 @@ _VALUES = {
     K4: (ACTORS, TOOLS),
     K10: (ACTORS, CVES),
     K11: (FAMILIES, CVES),
+    K8: (DOMAINS, CVES),
+    K9: (DOMAINS, CVES),
 }
 
 
@@ -983,9 +1022,10 @@ def _visit(sync, client, driver, kinds: hist.Kinds) -> Dict[link_tlp.Kind, Set[s
 
 
 def _otx_input_changed(inputs: Inputs, change: Change) -> bool:
-    """The change wrote a K5 OTX input: an OTX report (changed or deleted) or an OTX attribute."""
+    """The change wrote a K5 OTX input: an OTX report (changed or deleted) or the OTX attribute of an indicator, an actor
+    or a malware (2026-12-23: a CVE's, which a mixed scenario holds too, is none: ``link_kinds.k5_otx_inputs_touched``)."""
     return bool(change.pulses or change.deleted) or any(
-        inputs.attrs[u].kind.startswith("otx") for u in change.attrs if u in inputs.attrs
+        inputs.attrs[u].kind in ("otx_ind", "otx_act", "otx_mal") for u in change.attrs if u in inputs.attrs
     )
 
 
@@ -1084,7 +1124,7 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
                 "no link more open than fresh after a clean settle",
                 fault,
             )
-            for k in {*CITING_KINDS, *TECHNIQUE_KINDS, *CLAIM_KINDS} & set(kinds) if exact else ():
+            for k in {*CITING_KINDS, *TECHNIQUE_KINDS, *CLAIM_KINDS, *TAG_KINDS} & set(kinds) if exact else ():
                 # 2026-12-22: no change drawn here is one the settle of these kinds misses: every link is fresh, visited
                 # or not.
                 assert hist.differing({k: post[k]}, {k: fresh[k]}) == {}, ("the settle gives the build's links", k)
@@ -1101,6 +1141,14 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             _partner(rng, raw_driver, inputs, _one_of(rng, drawn))
             exact = False
             ok = False  # a build that cannot plan keeps the settle's values; a new partner link is a build input
+        if K8 in drawn and rng.random() < 0.3:
+            # A scanner writes a finding between the settle and the build: it carries no time stamp the settle could
+            # see, so the link waits for the next build.
+            inputs.findings.append((inputs.uuid(), rng.choice(CVES)))
+            _write_findings(raw_driver, inputs)
+            FOUND.setdefault(name, set()).add(n)
+            exact = False
+            ok = False
         if rng.random() < 0.5:
             names = tuple(f for f in ("batch", "refused", "generator", "params") if f in ("batch", "refused") or ok)
             fault = _fault(rng, names, _one_of(rng, drawn), target)
@@ -1239,6 +1287,37 @@ def test_s2_t6_the_claim_worlds_state_pairs_by_every_input(client, raw_driver, n
     lists = {"K3": {("g2b", "F")}, "K4": {("g2c", "F")}}.get(name, set())
     assert stated == {("facts", "C")} | lists and claims == {True, False}
     assert both or not lists
+
+
+@pytest.mark.parametrize("name", [name for name in FUZZED if hist.NAMES[name] in TAG_KINDS])
+def test_s2_t6_the_tag_worlds_state_pairs_of_every_level(client, raw_driver, name):
+    """2026-12-23: in worlds drawn as the scenarios of *name* draw them, a CVE tag states a pair, open and restricted;
+    for K8 one tag states the links to both findings of a CVE."""
+    kind = hist.NAMES[name]
+    stated: Set[Tuple[str, str]] = set()
+    is_open: Set[bool] = set()
+    several = 0
+    for n in range(10):
+        _reset(raw_driver)
+        inputs = _inputs(_rng(name, n), (kind,))
+        _write(_sync(client), raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+        ends: Dict[Tuple[str, str], Set[str]] = {}
+        cve_of = dict(inputs.findings)
+        for row in lc.debug_kind(client, kind, {"link_levels": client.read_link_levels()}):
+            stated |= {(a["g"], a["kind"]) for a in row["assertions"]}
+            is_open |= {a["level"] in link_tlp.PUBLIC_TLP for a in row["assertions"]}
+            ends.setdefault((row["start_uuid"], cve_of.get(row["end_uuid"], "")), set()).add(row["end_uuid"])
+        several += sum(len(x) > 1 for (_s, cve), x in ends.items() if cve)
+    assert stated == {("facts", "F")} and is_open == {True, False}
+    assert bool(several) == (name == "K8")
+
+
+@pytest.mark.parametrize("name", [name for name in FUZZED if name == "K8"])
+def test_s2_t6_the_scenarios_drew_findings_between_a_settle_and_a_build(name):
+    """After the scenarios (file order)."""
+    if SCENARIOS < 20:
+        pytest.skip("a few scenarios may draw none")
+    assert len(FOUND.get(name, set())) >= SCENARIOS // 4
 
 
 @pytest.mark.parametrize("name", [name for name in FUZZED if hist.NAMES[name] in CITING_KINDS])

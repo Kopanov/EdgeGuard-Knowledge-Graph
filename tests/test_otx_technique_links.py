@@ -117,8 +117,8 @@ class TestEveryStepGetsTheLevelsMap:
         levels = link_tlp.LinkLevels({"alienvault_otx:a1": "amber"}, {"alienvault_otx": ["alienvault_otx:gone"]}, ())
         ok, statements = _run_build(monkeypatch, _Client(levels))
         assert ok is True
-        # 6; steps 1, 1b, 2b-2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's, which passes the map itself
-        assert len(statements) == 6
+        # 4; steps 1, 1b, 2b-3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's, which passes the map itself
+        assert len(statements) == 4
         for s in statements:
             assert s["params"] is not None, s["label"]
             assert s["params"]["link_levels"] == {"alienvault_otx:a1": "amber", "alienvault_otx:gone": "amber"}, s[
@@ -146,8 +146,7 @@ NUMBERED = [
     "2",
     "2b",  # 2b and 2c: one line, compiled in step 2d
     "2d",
-    "3a",
-    "3b",
+    "3a",  # 2026-12-23: one line for 3a and 3b, compiled in step 2d
     "5",  # 2026-12-23: one line for 5, 5b, 6 and 6b, compiled in step 2d
     "7a",
     "7b",
@@ -168,7 +167,7 @@ class TestTheOrder:
         assert events[0] == ("levels", "")
         assert sum(1 for e in events if e[0] == "levels") == 1
         steps = [e[1] for e in events if e[0] == "step"]
-        assert steps[0].startswith("Indicator"), steps[0]  # step 3a, the first the build still sends itself
+        assert steps[0].startswith("Indicator"), steps[0]  # step 7a, the first the build still sends itself
         for s in statements:
             assert "EMPLOYS_TECHNIQUE" not in s["inner"] and "IMPLEMENTS_TECHNIQUE" not in s["inner"], s["label"]
         source = inspect.getsource(br)

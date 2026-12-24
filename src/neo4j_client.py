@@ -634,8 +634,8 @@ class RelationshipBatchResult(int):
     or retries exhausted), so callers can account for the loss instead of treating the
     attempted row count as the written count.
 
-    2026-11-02: rows replayed against two labels (``AFFECTS`` and an indicator's ``EXPLOITS``,
-    to ``Vulnerability`` and to ``CVE``) count once, in the ``int`` value when both statements
+    2026-11-02: rows replayed against two labels (``AFFECTS``, from ``Vulnerability`` and from
+    ``CVE``) count once, in the ``int`` value when both statements
     were written and in ``failed`` when either failed (they counted once per statement, so a
     batch of AFFECTS rows reported twice its rows). ``created`` is what Neo4j reports the
     groups' statements created (``relationships_created`` of each result's counters), every
@@ -7376,7 +7376,6 @@ class Neo4jClient:
         campaign_employs_rows: List[Dict[str, Any]] = []
         tgt_ind_rows: List[Dict[str, Any]] = []
         tgt_vuln_rows: List[Dict[str, Any]] = []
-        expl_rows: List[Dict[str, Any]] = []
 
         _dropped_rels = 0
         # 2026-11-28 (build spec B37): rows of a type, or of a type and end, no group below writes, by
@@ -7543,28 +7542,6 @@ class Neo4jClient:
                     )
                 else:
                     _dropped_rels += 1
-            elif rt == "EXPLOITS":
-                iv = nonempty_graph_string(fk.get("value"))
-                cid = normalize_cve_id_for_graph(tk.get("cve_id"))
-                if iv and cid:
-                    # expl_rows replays against BOTH Vulnerability and CVE labels.
-                    # Mechanism B (template reads i.uuid / v.uuid directly) means
-                    # no per-label uuid precomputation needed.
-                    expl_rows.append(
-                        {
-                            "value": iv,
-                            "cve_id": cid,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            "match_type": rel.get("match_type"),
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
             else:
                 # 2026-11-28 (build spec B37): no group writes this type (or this type to this end): before, the
                 # row fell through the chain without a trace.
@@ -7604,22 +7581,19 @@ class Neo4jClient:
         # and the events are capped by the fixed rule (``relationship_provenance.capped_event_ids``).
         #
         # The templates keep the stronger evidence (mode ``max``: a weaker later row never lowers an edge); ``tlp`` is the
-        # least level among all assertions. ``fixed_label`` (``cve_tag`` on the indicator EXPLOITS) is set by every
-        # write that may set the label.
+        # least level among all assertions.
         def _set_clause(
             src_var: str,
             trg_var: str,
             merge: str,
             *,
             kind: Optional[Tuple[str, str, str]] = None,
-            fixed_label: Optional[str] = None,
         ) -> str:
             view = _rel_prov.open_view_set(
                 "r",
-                fixed_label or "row.match_type",
+                "row.match_type",
                 "row.confidence",
                 "max",
-                label_mode="explicit" if fixed_label else None,
                 cited="row.cited_ids",
                 times=("imported_at",),
             )
@@ -7691,18 +7665,6 @@ class Neo4jClient:
         WITH row, s
         MATCH (v:CVE {{cve_id: row.cve_id}})
         {_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)")}
-        """
-        q_expl_vuln = f"""
-        UNWIND $rows AS row
-        MATCH (i:Indicator {{value: row.value}})
-        MATCH (v:Vulnerability {{cve_id: row.cve_id}})
-        {_set_clause("i", "v", "MERGE (i)-[r:EXPLOITS]->(v)", fixed_label='"cve_tag"')}
-        """
-        q_expl_cve = f"""
-        UNWIND $rows AS row
-        MATCH (i:Indicator {{value: row.value}})
-        MATCH (v:CVE {{cve_id: row.cve_id}})
-        {_set_clause("i", "v", "MERGE (i)-[r:EXPLOITS]->(v)", fixed_label='"cve_tag"')}
         """
 
         def _run_rows(
@@ -7810,14 +7772,6 @@ class Neo4jClient:
                 query_pause()
                 aff_cve_ok = _run_rows(session, "AFFECTS_cve", q_aff_cve, tgt_vuln_rows, count_rows=False)
                 _count_replayed(tgt_vuln_rows, aff_vuln_ok and aff_cve_ok)
-            if expl_rows:
-                # Same as TARGETS_vuln/cve — Mechanism B uuids mean one row dict
-                # serves both EXPLOITS templates without any precomputed swap.
-                query_pause()
-                expl_vuln_ok = _run_rows(session, "EXPLOITS_vulnerability", q_expl_vuln, expl_rows, count_rows=False)
-                query_pause()
-                expl_cve_ok = _run_rows(session, "EXPLOITS_cve", q_expl_cve, expl_rows, count_rows=False)
-                _count_replayed(expl_rows, expl_vuln_ok and expl_cve_ok)
 
         if failed:
             logger.warning(

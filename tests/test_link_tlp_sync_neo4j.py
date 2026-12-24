@@ -330,16 +330,6 @@ _TEMPLATES = {
         },
         f"()-[r:AFFECTS]->(:Sector:{LABEL})",
     ),
-    "exploits_indicator": (
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "it.example", "indicator_type": "domain"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        f"(:Indicator:{LABEL})-[r:EXPLOITS]->()",
-    ),
 }
 
 
@@ -358,8 +348,7 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
         assert r["source_refs"] == [] and r["sources"] == [] and r["misp_event_ids"] == []
         assert r["restricted_refs"] == [f"amber|{ref}"] and r["restricted_event_ids"] == ["12"]
         assert r["tlp"] == "amber" and r["edgeguard_managed"] is True
-    expected_label = "cve_tag" if template == "exploits_indicator" else "otx_pulse"
-    assert {r["match_type"] for r in props} == {expected_label}
+    assert {r["match_type"] for r in props} == {"otx_pulse"}
     assert_link_checks_pass(raw_driver, pattern)  # L1-T17: 17z1, 17z2, 18a, 18b on the amber link
     # Then an open record: the link opens, the amber ref stays restricted.
     open_ref, open_feed = (IW, "cisa_ics") if template == "affects" else (W, "alienvault_otx")
@@ -683,6 +672,20 @@ _COMPILED_ROWS = {
     "uses_tool": ("USES_TOOL", "ThreatActor", {"name": "itactor"}, "Tool", {"mitre_id": "S0002"}),
     "actor_exploits": ("EXPLOITS", "ThreatActor", {"name": "itactor"}, "CVE", {"cve_id": "CVE-2024-0001"}),
     "malware_exploits": ("EXPLOITS", "Malware", {"name": "itmalware"}, "CVE", {"cve_id": "CVE-2024-0001"}),
+    "indicator_exploits": (
+        "EXPLOITS",
+        "Indicator",
+        {"value": "it.example", "indicator_type": "domain"},
+        "Vulnerability",
+        {"cve_id": "CVE-2024-0001"},
+    ),
+    "indicator_exploits_cve": (
+        "EXPLOITS",
+        "Indicator",
+        {"value": "it.example", "indicator_type": "domain"},
+        "CVE",
+        {"cve_id": "CVE-2024-0001"},
+    ),
 }
 
 

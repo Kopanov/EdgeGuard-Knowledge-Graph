@@ -59,6 +59,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
@@ -107,29 +109,6 @@ class TestIndicatorCanonicalizationInBatchDispatch:
         client.driver.session.return_value = session
         return client
 
-    def test_indicates_malware_row_has_canonicalized_value(self):
-        """2026-12-19 (S2c): INDICATES Indicator→Malware is the link compiler's (K6, from the indicator's records,
-        matched by the node, not a row); the batch writer's other Indicator row, EXPLOITS to a CVE, carries the
-        canonical value (mixed-case SHA256 lowercased before the MATCH)."""
-        client = self._make_client()
-
-        relationships = [
-            {
-                "rel_type": "EXPLOITS",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "sha256", "value": "DEADBEEF" * 8},
-                "to_type": "CVE",
-                "to_key": {"cve_id": "CVE-2024-0001"},
-                "confidence": 0.7,
-                "misp_event_id": "42",
-                "match_type": "cve_tag",
-            }
-        ]
-        client.create_misp_relationships_batch(relationships, source_id="nvd")
-        rows = [r for query, batch in self._captured_rows if "EXPLOITS" in query for r in batch]
-        assert rows, f"expected EXPLOITS rows; got queries: {[q[:80] for q, _ in self._captured_rows]}"
-        assert {r["value"] for r in rows} == {"deadbeef" * 8}
-
     def test_targets_sector_row_has_canonicalized_value(self):
         """TARGETS Indicator→Sector: mixed-case IPv4 stays canonical
         (already lowercase, but run the pipeline to prove no regression)."""
@@ -159,40 +138,27 @@ class TestIndicatorCanonicalizationInBatchDispatch:
             f"Domain indicator value must be canonicalized (lowercase); got {row['value']!r}"
         )
 
-    def test_exploits_cve_row_has_canonicalized_value(self):
-        """EXPLOITS Indicator→CVE: SHA1 of mixed case → lowercased."""
+    @pytest.mark.parametrize(
+        "kind, value",
+        [("sha1", "ABCDEF1234567890" * 2 + "BADF00D1"), ("sha256", "DEADBEEF" * 8)],
+        ids=["sha1", "sha256"],
+    )
+    def test_a_hash_row_has_canonicalized_value(self, kind, value):
+        """A mixed-case hash is lowercased before the MATCH. 2026-12-23: TARGETS is the batch writer's one Indicator row
+        (the link compiler writes INDICATES and EXPLOITS from the indicator's own records)."""
         client = self._make_client()
-
-        relationships = [
-            {
-                "rel_type": "EXPLOITS",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "sha1", "value": "ABCDEF1234567890" * 2 + "BADF00D1"},
-                "to_type": "CVE",
-                "to_key": {"cve_id": "CVE-2024-1234"},
-                "confidence": 0.8,
-                "misp_event_id": "99",
-            }
-        ]
-        client.create_misp_relationships_batch(relationships, source_id="nvd")
-
-        expl_rows = []
-        for query, rows in self._captured_rows:
-            if "EXPLOITS" in query or ("INDICATES" in query and ":CVE" in query):
-                expl_rows.extend(rows)
-            # Newer Cypher may use MATCH(v:CVE/Vulnerability) + MERGE EXPLOITS.
-        # If no direct match yet, look for rows with cve_id + value.
-        if not expl_rows:
-            for _query, rows in self._captured_rows:
-                if any("cve_id" in r for r in rows):
-                    expl_rows.extend([r for r in rows if "cve_id" in r])
-
-        assert expl_rows, f"expected EXPLOITS rows; got queries: {[q[:80] for q, _ in self._captured_rows]}"
-        row = expl_rows[0]
-        # SHA1 is case-insensitive per indicator type rules → must be lowercased.
-        assert row["value"].islower(), (
-            f"PR-M3a §5-MD-C1: SHA1 indicator value must be lowercased before MATCH; got {row['value']!r}"
-        )
+        row = {
+            "rel_type": "TARGETS",
+            "from_type": "Indicator",
+            "from_key": {"indicator_type": kind, "value": value},
+            "to_type": "Sector",
+            "to_key": {"name": "energy"},
+            "confidence": 0.6,
+            "misp_event_id": "99",
+        }
+        client.create_misp_relationships_batch([row], source_id="nvd")
+        rows = [r for query, batch in self._captured_rows if "TARGETS" in query for r in batch]
+        assert [r["value"] for r in rows] == [value.lower()]
 
 
 # 2026-12-19 (S1b): the single-item link writers are gone; the batch dispatch below is the one path.

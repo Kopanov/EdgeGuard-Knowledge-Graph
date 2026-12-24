@@ -173,13 +173,13 @@ class TestBuildRelationships:
         assert all(p["link_levels"] == {} for p in iterate)
         others = [{k: v for k, v in p.items() if k != "link_levels"} for p in iterate]
         sector_params = [sector_evidence.cypher_params(t) for t in ("AFFECTS", "TARGETS")]
-        assert len([p for p in others if p in sector_params]) == 4 and others.count({}) == 2 and len(others) == 6
+        assert len([p for p in others if p in sector_params]) == 4 and len(others) == 4
         assert not [q for q, _p in calls if "$revoked" in q]
 
     def test_a_missing_map_does_not_stop_the_build(self, monkeypatch, no_map, caplog):
         with caplog.at_level(logging.WARNING, logger="attack_revoked"):
             calls = self._run_build(monkeypatch)
-        assert sum(1 for q, _p in calls if "apoc.periodic.iterate" in q) == 6
+        assert sum(1 for q, _p in calls if "apoc.periodic.iterate" in q) == 4
 
 
 # --------------------------------------------------------------------------- the sync: MISP tags

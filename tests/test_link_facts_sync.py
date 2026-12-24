@@ -182,11 +182,17 @@ class TestTagFacts:
             "INDICATES": "misp_attribute_tag",
             "TARGETS": "zone_classification",
         }
-        # the link rows stay, without the mark; 2026-12-19 (S2c): the INDICATES row to Malware does not (a fact only:
-        # the link compiler's K6 writes the link)
-        assert {r["rel_type"] for r in rows} >= {"EXPLOITS", "TARGETS"}
-        assert not [r for r in rows if r["rel_type"] == "INDICATES"]
+        # the link rows stay, without the mark; the INDICATES row to Malware (2026-12-19, S2c) and the EXPLOITS row
+        # (2026-12-23) do not (facts only: the link compiler's K6, K8 and K9 write the links)
+        assert {r["rel_type"] for r in rows} == {"TARGETS"}
         assert not any(rm.TAG_FACT_KEY in r for r in rows)
+
+    @pytest.mark.parametrize("tag, conf", [("confidence:high", 0.8), ("confidence:low", 0.7), (None, 0.7)])
+    def test_a_cve_tag_s_fact_has_its_attribute_s_confidence_at_least_0_7(self, sync, tag, conf):
+        tags = [_tag_of("misp"), "tlp:white", "exploits:CVE-2026-0001", *([tag] if tag else [])]
+        item, _rows = sync.parse_attribute(_attr(U1, "domain", "example.test", tags=tags), _event())
+        (fact,) = [f for f in _facts(item) if f["t"] == "EXPLOITS"]
+        assert (fact["m"], fact["c"]) == ("cve_tag", conf)
 
     def test_an_actor_s_technique_tag_is_a_fact_with_its_cited_ids(self, sync, monkeypatch):
         revoked = MagicMock()

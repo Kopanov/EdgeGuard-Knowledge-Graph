@@ -80,8 +80,9 @@ class TestActorAndMalwareTargetSector:
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
         totals = {t for _, t in banners}
         assert totals == {"20"}, totals
-        # 1 and 1b share a line, 2b and 2c, 9 and 9b too; 2d has two; the regex does not match that of 5, 5b, 6 and 6b
-        assert len(banners) == 14, [s for s, _ in banners]
+        # 1 and 1b share a line, 2b and 2c, 3a and 3b, 9 and 9b too; 2d has two; the regex does not match that of 5, 5b,
+        # 6 and 6b
+        assert len(banners) == 13, [s for s, _ in banners]
         assert {"7a", "7b", "7c", "7d"} <= {s for s, _ in banners}
         assert (
             "failures=%d/20" in text

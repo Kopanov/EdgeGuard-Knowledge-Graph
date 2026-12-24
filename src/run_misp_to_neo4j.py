@@ -1239,9 +1239,10 @@ def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
 def _without_compiled_rows(relationships: Optional[List[Dict]]) -> Tuple[List[Dict], Dict[str, int]]:
     """The link rows the sync writes itself (2026-12-22): *relationships* without those of a kind the link compiler
     writes (``link_tlp.COMPILED_KINDS``, by the row's own type, start and end label), and the number left out per kind
-    (``link_tlp.kind_label``). It does not see the CVE kinds of ``AFFECTS`` and of an indicator's ``EXPLOITS``: the
-    sync's row says ``Vulnerability`` and the writer writes it on both labels, so the change that compiles one of them
-    also has to split that row (``tests/test_link_compiler_wiring.py`` fails until it does)."""
+    (``link_tlp.kind_label``). It does not see the CVE kind of ``AFFECTS``: the sync's row says ``Vulnerability`` and the
+    writer writes it on both labels, so the change that compiles it also has to split that row
+    (``tests/test_link_compiler_wiring.py`` fails until it does). An indicator's ``EXPLOITS`` row says ``Vulnerability``
+    too; both of its kinds are compiled, from the one fact the row gives."""
     kept: List[Dict] = []
     left_out: Dict[str, int] = {}
     for rel in relationships or []:
@@ -3634,7 +3635,7 @@ class MISPToNeo4jSync:
         records and facts), in the sync's settle and in the relationship build; with them went the per-report caps
         and the unchanged attributes an incremental run parsed as report context. ThreatActor ->
         EMPLOYS_TECHNIQUE is compiled from the node's ``uses_techniques``, its facts and the report links;
-        Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
+        Indicator -> EXPLOITS from the facts of its own CVE tags.
 
         Args:
             items: Parsed items for **one** event only.

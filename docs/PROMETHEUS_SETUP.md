@@ -887,6 +887,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The `kind` label of the link compiler's metrics also takes `EXPLOITS:Indicator->Vulnerability` and `EXPLOITS:Indicator->CVE`; `edgeguard_neo4j_relationships` has no `exploits_vuln` and `exploits_cve` rows (the kinds' rows are `compile_exploits_indicator_vulnerability` and `compile_exploits_indicator_cve`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_MALWARE:ThreatActor->Malware`, `USES_TOOL:ThreatActor->Tool`, `EXPLOITS:ThreatActor->CVE` and `EXPLOITS:Malware->CVE`; `edgeguard_neo4j_relationships` has no `uses_malware` and `uses_tool` rows (the kinds' rows are `compile_uses_malware_threatactor_malware` and `compile_uses_tool_threatactor_tool`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_TECHNIQUE:Indicator->Technique`; `edgeguard_neo4j_relationships` has no `indicator_uses_technique` row (the kind's row is `compile_uses_technique_indicator_technique`).
 - 2026-12-23 — `edgeguard_otx_technique_link_removal_refused_total` is the former name of `edgeguard_link_removal_refused_total` for the technique links of actors and malware (one release).

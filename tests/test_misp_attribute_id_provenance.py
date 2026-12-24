@@ -132,7 +132,8 @@ def test_parse_attribute_indicator_targets_carries_event_id(syncer: MISPToNeo4jS
 
 
 def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4jSync):
-    """An indicator tagged with a CVE emits an EXPLOITS rel stamped with event id."""
+    """An indicator tagged with a CVE states an EXPLOITS fact with the event id (2026-12-23: a fact on the indicator's edge
+    to its feed, which the link compiler reads; no row)."""
     attr = {
         "type": "ip-dst",
         "value": "203.0.113.50",
@@ -140,11 +141,10 @@ def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4j
         "Tag": [{"name": "exploits-cve:CVE-2025-1111"}],
     }
     full_event = {"id": 6260, "info": "x", "date": "2026-04-01", "Tag": []}
-    _item, rels = syncer.parse_attribute(attr, full_event)
-    exploits = [r for r in rels if r.get("rel_type") == "EXPLOITS"]
-    assert exploits, "expected an EXPLOITS rel"
-    for r in exploits:
-        assert r.get("misp_event_id") == "6260"
+    item, rels = syncer.parse_attribute(attr, full_event)
+    assert not [r for r in rels if r.get("rel_type") == "EXPLOITS"]
+    (fact,) = [f for f in item["facts"] if f["t"] == "EXPLOITS"]
+    assert (fact["k"], fact["e"]) == ("CVE-2025-1111", "6260")
 
 
 # ---------------------------------------------------------------------------

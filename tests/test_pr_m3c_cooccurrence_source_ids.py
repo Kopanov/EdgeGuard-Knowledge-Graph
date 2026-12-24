@@ -66,21 +66,6 @@ class TestBuildRelationshipsAccumulatesProvenance:
     def source(self) -> str:
         return (SRC / "build_relationships.py").read_text()
 
-    def test_q3a_exploits_vuln_accumulates_provenance(self, source: str) -> None:
-        """2026-10 (relationship provenance) superseded ``r.source_ids``: Q3a accumulates the
-        indicator's feeds, record ids and MISP events (``_prov_with`` / ``_prov_set``) and the
-        evidence label stays ``cve_tag``; no scalar or set of evidence names is written."""
-        block = source[source.find("_q3a_inner") : source.find("_q3a_skip")]
-        assert '_prov_with("i", _node_feeds("i"))' in block and "_prov_set()" in block
-        assert 'r.match_type = "cve_tag"' in block
-        assert "source_id" not in block and "source_ids" not in block
-
-    def test_q3b_exploits_cve_accumulates_provenance(self, source: str) -> None:
-        block = source[source.find("_q3b_inner") : source.find("_q3b_skip")]
-        assert '_prov_with("i", _node_feeds("i"))' in block and "_prov_set()" in block
-        assert 'r.match_type = "cve_tag"' in block
-        assert "source_id" not in block and "source_ids" not in block
-
     def test_q4_cooccurrence_query_removed(self, source: str) -> None:
         """2026-10 (fresh-baseline PR): Q4 — the whole-event
         ``misp_cooccurrence`` INDICATES query that this PR originally

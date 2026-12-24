@@ -217,25 +217,16 @@ class TestBatchRowsCarryMatchType:
             "confidence": 0.7,
             "match_type": "misp_attribute_tag",
         },
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.1.1.1"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2026-0001"},
-            "confidence": 0.9,
-            "match_type": "misp_attribute_tag",
-        },
-        # (No ATTRIBUTED_TO, INDICATES or report-scoped technique row: the link compiler writes those links)
+        # (No ATTRIBUTED_TO, INDICATES, EXPLOITS or report-scoped technique row: the link compiler writes those links)
     ]
 
     def test_every_row_of_every_type_carries_the_producers_match_type(self):
         client, captured = _capturing_client()
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         rows = [r for _, batch in captured for r in batch]
-        # AFFECTS and EXPLOITS fan out to both the Vulnerability and the CVE target label,
-        # so 4 definitions become 6 rows; every one of them must carry the label.
-        assert len(rows) == 6, f"expected 4 rels → 6 rows, got {len(rows)}"
+        # AFFECTS fans out to both the Vulnerability and the CVE start label, so 3 definitions
+        # become 4 rows; every one of them must carry the label.
+        assert len(rows) == 4, f"expected 3 rels → 4 rows, got {len(rows)}"
         missing = [r for r in rows if not r.get("match_type")]
         assert not missing, missing
         labels = sorted({r["match_type"] for r in rows})
@@ -246,9 +237,7 @@ class TestBatchRowsCarryMatchType:
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         for query, _ in captured:
             # 2026-11-29: the label item of the open-view rule reads the row's label.
-            assert "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END" in query or (
-                'coalesce("cve_tag", _old_match_type)' in query
-            ), query[:200]
+            assert "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END" in query, query[:200]
 
     def test_q7_label_edges_the_sync_created_without_a_label(self):
         """2026-10-16: an edge the sync created first gets the label the step computes when it has none

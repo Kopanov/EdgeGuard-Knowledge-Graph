@@ -73,9 +73,7 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
-from relationship_provenance import node_feeds as _node_feeds  # noqa: E402
 from relationship_provenance import prov_set as _prov_set  # noqa: E402
-from relationship_provenance import prov_with as _prov_with  # noqa: E402
 from relationship_provenance import zone_prov_with as _zone_prov_with  # noqa: E402
 from sector_evidence import cypher_params as _sector_cypher_params  # noqa: E402
 from sector_evidence import label_set as _sector_label_set  # noqa: E402
@@ -878,109 +876,23 @@ def build_relationships():
         # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
         # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE), Malware → Technique
         # (IMPLEMENTS_TECHNIQUE), Indicator → Technique (USES_TECHNIQUE), ThreatActor → Malware (USES_MALWARE),
-        # ThreatActor → Tool (USES_TOOL), and ThreatActor → CVE and Malware → CVE (EXPLOITS), after step 1c (the OTX node
-        # lists the pair table reads). Each is compiled over every start node from the report links, the records on the
+        # ThreatActor → Tool (USES_TOOL), and ThreatActor → CVE, Malware → CVE, Indicator → Vulnerability and Indicator →
+        # CVE (EXPLOITS), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report links, the records on the
         # items' edges to their feeds and the facts (``link_kinds``), with the levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
         # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, and the technique steps 5, 5b, 6, 6b and 8. Each
+        # step 9b (the pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, the CVE tag's steps 3a and 3b,
+        # and the technique steps 5, 5b, 6, 6b and 8. Each
         # kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
-        # 3a. Indicator → Vulnerability (EXPLOITS) — exact CVE match (indexed)
-        logger.info("[LINK] 3a/20 Indicator → Vulnerability (exact CVE match)...")
-        _q3a_outer = "MATCH (i:Indicator) WHERE i.cve_id IS NOT NULL AND size(i.cve_id) > 0 RETURN i"
-        # Provenance accumulates (``_prov_set``): a later step that MERGEs the same edge adds its
-        # feeds, record ids and MISP events and never replaces those already recorded.
-        _q3a_inner = (
-            "WITH $i AS i "
-            + _prov_with("i", _node_feeds("i"))
-            + "MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v) "
-            'ON CREATE SET r.confidence_score = 1.0, r.match_type = "cve_tag", r.created_at = datetime() '
-            "SET r.updated_at = datetime(), "
-            "    r.edgeguard_managed = true, "
-            # PR-N26 (cloud-Neo4j audit 2026-04-23): propagate the originating
-            # MISP event ids from the indicator onto the EXPLOITS edge so
-            # backwards-traceability ("which MISP event(s) led EdgeGuard to
-            # assert this indicator exploits this CVE?") works for edges
-            # produced by build_relationships, not just edges produced by
-            # ``Neo4jClient.create_misp_relationships_batch``. Pre-N26 cloud
-            # showed 0% misp_event_ids coverage on 26,730 EXPLOITS edges
-            # (all from this Q3a/Q3b path) despite the cve_tag itself being
-            # MISP-derived. Propagating the indicator's full event list is a
-            # SUPERSET of the true provenance (the edge will carry every
-            # MISP event the indicator was seen in, not just the one that
-            # contributed the cve_tag) — acceptable for traceability and
-            # consistent with how Path A's _set_clause helper handles
-            # multi-event indicators.
-            # PR-N30 Cross-Checker H-2 + M-1 (2026-04-24): filter nulls/
-            # empty strings (matches Path A's require_nonempty_string guard
-            # in neo4j_client.create_misp_relationships_batch) AND cap
-            # fan-out via CRITICAL_MAX_EVENT_IDS_PER_EDGE for symmetric
-            # semantics across the forward-write sites.
-             + _prov_set() + ", r.src_uuid = coalesce(r.src_uuid, i.uuid), r.trg_uuid = coalesce(r.trg_uuid, v.uuid)"
+        # 3a / 3b. Indicator → Vulnerability, Indicator → CVE (EXPLOITS): the link compiler writes them (step 2d; 2026-12-23,
+        # slice S3) from the CVE an indicator's own attribute names in a tag (a fact). The two steps read
+        # ``Indicator.cve_id``, which no writer sets. The slots keep their numbers.
+        logger.info(
+            "[LINK] 3a/20 and 3b/20 Indicator → Vulnerability, Indicator → CVE: compiled in step 2d (link compiler)"
         )
-        # PR #34 round 20: count Indicator orphans (cve_id set but no
-        # matching Vulnerability) — directly the skip count, no comparison.
-        _q3a_skip = (
-            "MATCH (i:Indicator) WHERE i.cve_id IS NOT NULL AND size(i.cve_id) > 0 "
-            "AND NOT EXISTS { MATCH (v:Vulnerability {cve_id: i.cve_id}) } "
-            "RETURN count(i) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Indicator → Vulnerability (EXPLOITS)",
-            _q3a_outer,
-            _q3a_inner,
-            stats,
-            "exploits_vuln",
-            skip_query=_q3a_skip,
-            params=link_params,
-        ):
-            failures += 1
-        query_pause()
-
-        # 3b. Indicator → CVE (EXPLOITS) — exact CVE match (indexed)
-        logger.info("[LINK] 3b/20 Indicator → CVE (exact CVE match)...")
-        _q3b_outer = "MATCH (i:Indicator) WHERE i.cve_id IS NOT NULL AND size(i.cve_id) > 0 RETURN i"
-        # PR-M3c: see Q3a above for rationale — same accumulate-source_ids
-        # pattern applied uniformly to every site that sets ``r.source_id``.
-        _q3b_inner = (
-            "WITH $i AS i "
-            + _prov_with("i", _node_feeds("i"))
-            + "MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c) "
-            'ON CREATE SET r.confidence_score = 1.0, r.match_type = "cve_tag", r.created_at = datetime() '
-            "SET r.updated_at = datetime(), "
-            "    r.edgeguard_managed = true, "
-            # PR-N26 (cloud-Neo4j audit 2026-04-23): see Q3a above — same fix
-            # for the CVE-typed EXPLOITS edge variant. Q3a/Q3b share semantics
-            # (Indicator's cve_tag → either Vulnerability or CVE node), so the
-            # SET clause shape stays uniform.
-            # PR-N30 Cross-Checker H-2 + M-1 (2026-04-24): filter nulls/
-            # empty strings (matches Path A's require_nonempty_string guard
-            # in neo4j_client.create_misp_relationships_batch) AND cap
-            # fan-out via CRITICAL_MAX_EVENT_IDS_PER_EDGE for symmetric
-            # semantics across the forward-write sites.
-             + _prov_set() + ", r.src_uuid = coalesce(r.src_uuid, i.uuid), r.trg_uuid = coalesce(r.trg_uuid, c.uuid)"
-        )
-        _q3b_skip = (
-            "MATCH (i:Indicator) WHERE i.cve_id IS NOT NULL AND size(i.cve_id) > 0 "
-            "AND NOT EXISTS { MATCH (c:CVE {cve_id: i.cve_id}) } "
-            "RETURN count(i) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Indicator → CVE (EXPLOITS)",
-            _q3b_outer,
-            _q3b_inner,
-            stats,
-            "exploits_cve",
-            skip_query=_q3b_skip,
-            params=link_params,
-        ):
-            failures += 1
-        query_pause()
 
         # 4. (removed 2026-10, fresh-baseline PR — ResilMesh conformance finding F1)
         # Indicator → Malware "co-occurrence" by shared ``misp_event_ids`` is gone.
