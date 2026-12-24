@@ -1099,6 +1099,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from a ThreatActor or a Malware are its kinds too (ATT&CK's lists, curated claims); flag a match of a claimed malware name against `Malware.aliases`.
 - 2026-12-23 — Technique links: an indicator's `USES_TECHNIQUE` is the link compiler's too, from the OTX report links; flag a writer that reads `Indicator.attack_ids`.
 - 2026-12-22 — "Feed links keep open and restricted records apart": flag a settler change that opens a restricted entry whose report node does not exist.
 - 2026-12-19 — `SOURCED_FROM`: an item edge with record entries takes its `tlp` and lists from them (`tlp` no longer only tightens); new rule "Record inputs on `SOURCED_FROM`" (one encoder, the strip in the same statement, null not `[]`, no size cut, no entry in logs or exits, the curated claim edge creates nothing).

@@ -64,6 +64,12 @@ caps go, Q5):
 ``REPORTS_INDICATOR`` and ``REPORTS_TECHNIQUE``, and ``cited_report``, both as K7's, with the ids the report stated when it
 named the technique by another one (``cited_ids``). No other input: the node's ``attack_ids`` state no link.
 
+**K3** ``USES_MALWARE`` ThreatActor -> Malware, **K4** ``USES_TOOL`` ThreatActor -> Tool (2026-12-23, slice S3): the
+ATT&CK list of the actor (``uses_malware`` by name, ``uses_tools`` by id; ``mitre_explicit``, 0.95), read as K13's, and
+``facts`` (a package's curated claims). **K10** ``EXPLOITS`` ThreatActor -> CVE, **K11** ``EXPLOITS`` Malware -> CVE:
+``facts`` alone. A malware is matched by its canonical name, or by a name the twin merge folded into it, never by an
+alias. An indicator's ``EXPLOITS`` is another kind.
+
 **K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
 ``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
 says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
@@ -107,7 +113,7 @@ Every fragment uses double quotes only. Logs print counts only.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import link_compiler as lc
 import link_tlp
@@ -140,8 +146,9 @@ from link_records import (
     cypher_skipped_of,
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
-from relationship_provenance import is_report_ref, level_ord, native_as_list
+from relationship_provenance import CURATED_PREDICATES, is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
+from source_registry import curated_source_ids
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +188,8 @@ __all__ = [
     "read_cited_reports",
     "read_k7_params",
     "read_k12_params",
+    "read_k3_params",
+    "read_curated_claims",
 ]
 
 K1: link_tlp.Kind = ("IN_TACTIC", "Technique", "Tactic")
@@ -192,6 +201,10 @@ K5: link_tlp.Kind = ("ATTRIBUTED_TO", "Malware", "ThreatActor")
 K6: link_tlp.Kind = ("INDICATES", "Indicator", "Malware")
 K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
 K12: link_tlp.Kind = ("USES_TECHNIQUE", "Indicator", "Technique")
+K3: link_tlp.Kind = ("USES_MALWARE", "ThreatActor", "Malware")
+K4: link_tlp.Kind = ("USES_TOOL", "ThreatActor", "Tool")
+K10: link_tlp.Kind = ("EXPLOITS", "ThreatActor", "CVE")
+K11: link_tlp.Kind = ("EXPLOITS", "Malware", "CVE")
 OTX = link_tlp.OTX_FEED
 # The labels and confidences of the generators (build spec 0.5.7, golden D10).
 OTX_PULSE_LABEL = "otx_pulse"
@@ -1407,6 +1420,12 @@ REPORT_EVENTS_QUERY = (
 )
 
 
+def _read_folded_families(client: Any) -> Dict[str, str]:
+    """``$folded_families``: each name the malware twin merge folded, to the name of the node that took it in."""
+    rows = lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
+    return folded_family_names(dict(r) for r in rows)
+
+
 def read_k6_params(client: Any) -> Dict[str, Any]:
     """K6's per-run values, read once per pass: ``family_targets`` (each record family label, as stored, to the
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
@@ -1416,9 +1435,7 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
-    folded = folded_family_names(
-        dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
-    )
+    folded = _read_folded_families(client)
     events: Dict[str, List[str]] = {}
     for row in lc._run(client, REPORT_EVENTS_QUERY, {}):
         ref = row.get("ref")
@@ -1767,16 +1784,31 @@ def _technique_visit_query(start: str) -> str:
     )
 
 
-# The ids of the created techniques (a fact names a technique by its id).
-TECHNIQUE_IDS_QUERY = "UNWIND $lc_ids AS _id MATCH (t:Technique) WHERE elementId(t) = _id RETURN t.mitre_id AS id"
+def _end_keys_query(label: str, key: str) -> str:
+    """The keys (*key*, by which a fact names its end) of the *label* nodes of ``$lc_ids``."""
+    return f"UNWIND $lc_ids AS _id MATCH (e:{label}) WHERE elementId(e) = _id RETURN e.{key} AS id"
 
 
-def _ends_visit(kind: link_tlp.Kind, statement: str, params: Sequence[str] = (), facts: bool = False) -> Any:
+def _fact_starts(
+    client: Any, kind: link_tlp.Kind, key: str, created: List[str], folded: Mapping[str, Any]
+) -> List[str]:
+    """The start nodes of *kind* whose facts name one of the *created* end nodes by its *key*, or by a name the twin
+    merge folded into it (*folded*: name -> the node's name)."""
+    names = set(_ids(client, _end_keys_query(kind[2], key), {"lc_ids": created})) if created else set()
+    names |= {name for name, kept in folded.items() if kept in names}
+    if not names:
+        return []
+    params = {"names": sorted(names), "link_type": kind[0], **ENTRY_PARAMS}
+    return _ids(client, _fact_starts_query(kind[1], kind[2]), params)
+
+
+def _ends_visit(kind: link_tlp.Kind, statement: str, params: Sequence[str] = (), fact_key: Optional[str] = None) -> Any:
     """The settle's lookup of an ATT&CK kind (``LinkKind.visit_lookup``, 0.5.10): the start nodes that name an end node
     the run touched or created (*statement*, over ``$lc_ids`` and the per-run values *params*) and those of the own
-    links that end at one (its id, name or domain may have changed). *facts* (2026-12-23, K13 and K15): also the start
-    nodes whose facts name a technique the run created. *values* None (the per-run values could not be read, 0.8): the
-    linked ones alone (no link a record or a fact could have stated is older than its end node)."""
+    links that end at one (its id, name or domain may have changed). *fact_key* (2026-12-23; the property a fact names
+    the end by): also the start nodes whose facts name an end the run created. *values* None (the per-run values could
+    not be read, 0.8): the linked ones alone (no link a record or a fact could have stated is older than its end
+    node)."""
 
     def lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
         ends = sorted(touched.of(kind[2], created=True))
@@ -1785,11 +1817,9 @@ def _ends_visit(kind: link_tlp.Kind, statement: str, params: Sequence[str] = (),
         out = set(_ids(client, _linked_starts(kind), {"lc_ids": ends}))
         if values is not None:
             out.update(_ids(client, statement, {"lc_ids": ends, **{name: values[name] for name in params}}))
-            created = sorted(touched.created.get(kind[2], frozenset())) if facts else []
-            names = _ids(client, TECHNIQUE_IDS_QUERY, {"lc_ids": created}) if created else []
-            if names:
-                fact_params = {"names": sorted(names), "link_type": kind[0], **ENTRY_PARAMS}
-                out.update(_ids(client, _fact_starts_query(kind[1], kind[2]), fact_params))
+            if fact_key is not None:
+                created = sorted(touched.created.get(kind[2], frozenset()))
+                out.update(_fact_starts(client, kind, fact_key, created, values.get("folded_families") or {}))
         return sorted(out)
 
     return lookup
@@ -1812,6 +1842,28 @@ K16_SPEC = lc.LinkKind(
 # reports that link the node and the technique (the report join, exact per report, ``otx_pulse`` 0.6, with the revoked
 # ids each report named) and the node's facts: the technique tags of an actor attribute (``misp_attribute_tag``, at the
 # attribute's confidence) and the curated claims. A pair no input states any more has no link after the compile.
+
+
+def _facts(kind: link_tlp.Kind, p: str, end_match: str) -> lc.Generator:
+    """The generator over the start node's facts of *kind* (``_facts_body``), the end matched by its key alone."""
+    rel_type, start, end = kind
+    return lc.Generator(
+        gid="facts",
+        body=_facts_body(p, end, end_match),
+        starts=(
+            f"MATCH (n:{start})-[{p}l:SOURCED_FROM]->(:Source) WHERE {p}l.link_facts IS NOT NULL RETURN DISTINCT n"
+        ),
+        reads=(
+            lc.Reads(start, f"link_facts with t = {rel_type} and to = {end}"),
+            lc.Reads(
+                end,
+                "its key (the fact's end)",
+                created=True,
+                lookup=f"the {start} nodes whose facts name the {end} (one scan of their edges with link_facts)",
+            ),
+        ),
+        report_feeds=link_tlp.REPORT_FEEDS,
+    )
 
 
 def _technique_spec(kind: link_tlp.Kind, uses_gid: str, p: str) -> lc.LinkKind:
@@ -1846,28 +1898,11 @@ def _technique_spec(kind: link_tlp.Kind, uses_gid: str, p: str) -> lc.LinkKind:
                 report_feeds=(OTX,),
                 report_join=True,
             ),
-            lc.Generator(
-                gid="facts",
-                body=_facts_body(facts, end, f"(e:{end} {{mitre_id: {facts}f.k}})"),
-                starts=(
-                    f"MATCH (n:{start})-[{facts}l:SOURCED_FROM]->(:Source) WHERE {facts}l.link_facts IS NOT NULL "
-                    "RETURN DISTINCT n"
-                ),
-                reads=(
-                    lc.Reads(start, f"link_facts with t = {rel_type} and to = {end}"),
-                    lc.Reads(
-                        end,
-                        "its id (the fact's end)",
-                        created=True,
-                        lookup=f"the {start} nodes whose facts name the technique (one scan of their edges with link_facts)",
-                    ),
-                ),
-                report_feeds=link_tlp.REPORT_FEEDS,
-            ),
+            _facts(kind, facts, f"(e:{end} {{mitre_id: {facts}f.k}})"),
         ),
         params=TECHNIQUE_PARAMS,
         read_params=_revoked_reader(kind),
-        visit_lookup=_ends_visit(kind, _technique_visit_query(start), TECHNIQUE_PARAMS, facts=True),
+        visit_lookup=_ends_visit(kind, _technique_visit_query(start), TECHNIQUE_PARAMS, fact_key="mitre_id"),
     )
 
 
@@ -1922,10 +1957,172 @@ K12_SPEC = lc.LinkKind(
 )
 
 
+# --------------------------------------------------------------------------- #
+# K3 USES_MALWARE ThreatActor -> Malware, K4 USES_TOOL ThreatActor -> Tool,
+# K10 EXPLOITS ThreatActor -> CVE, K11 EXPLOITS Malware -> CVE
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3): what ATT&CK says the actor uses (``uses_malware``, ``uses_tools``; ``mitre_explicit`` 0.95) and
+# the curated claims of a package (facts). OTX reports state none of the four: a report that names an actor and a
+# malware or a CVE does not say that one uses or exploits the other. A malware is matched by its canonical name, never
+# by an alias: aliases come from MISP tags anyone may write, and one would forge the link under ATT&CK's or a package's
+# label. A claim also finds the malware the twin merge folded its name into (``$folded_families``: only the merge
+# writes it), so a merge does not lose the link.
+USES_SOFTWARE_CONF = 0.95
+
+
+def _uses_software(gid: str, p: str, end: str, claims: str, key: str, value: str) -> lc.Generator:
+    """The generator over ATT&CK's software list *claims* of a ThreatActor: each *end* node whose *key* is *value* (a
+    Cypher expression over ``{c}``, one entry of the list)."""
+    c, rec, name = f"{p}c", f"{p}rec", f"{p}name"
+    ends = (
+        f"UNWIND {native_as_list('n.' + claims)} AS {c} "
+        f"WITH DISTINCT n, {rec}, {value.format(c=c)} AS {name} "
+        f"MATCH (e:{end} {{{key}: {name}}}) "
+    )
+    return lc.Generator(
+        gid=gid,
+        body=_attack_body(gid, p, ends, MITRE_EXPLICIT_LABEL, USES_SOFTWARE_CONF),
+        starts=f"MATCH (n:ThreatActor) WHERE n.{claims} IS NOT NULL RETURN n",
+        reads=(
+            _mitre_read("ThreatActor", f"the software ATT&CK says it uses ({claims})"),
+            lc.Reads(
+                end, f"its {key}", created=True, lookup=f"the actors whose {claims} name it, and those linked to it"
+            ),
+        ),
+    )
+
+
+def _software_visit_query(claims: str, key: str, value: str) -> str:
+    """The actors whose *claims* name an end node of ``$lc_ids``."""
+    return (
+        f"UNWIND $lc_ids AS _id MATCH (e) WHERE elementId(e) = _id WITH collect(e.{key}) AS keys "
+        f"MATCH (n:ThreatActor) WHERE any(c IN {native_as_list('n.' + claims)} WHERE {value.format(c='c')} IN keys) "
+        "RETURN DISTINCT elementId(n) AS id"
+    )
+
+
+def _created_ends_visit(kind: link_tlp.Kind, key: str) -> Any:
+    """The settle's lookup of a kind that only facts state: the start nodes whose facts name an end node the run
+    created by its *key* (*values* None: those of the own links that end at one)."""
+
+    def lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+        created = sorted(touched.created.get(kind[2], frozenset()))
+        if not created:
+            return []
+        if values is None:
+            return _ids(client, _linked_starts(kind), {"lc_ids": created})
+        return _fact_starts(client, kind, key, created, {})
+
+    return lookup
+
+
+# Which of ``$names`` a Malware node of the graph has.
+LIVE_MALWARE_NAMES_QUERY = "MATCH (m:Malware) WHERE m.name IN $names RETURN m.name AS name"
+
+
+def _claimed_malware_names(client: Any) -> Dict[str, str]:
+    """``$folded_families`` for a claimed malware: ``_read_folded_families`` without the names a node has (2026-12-24).
+    A twin's base name can also be a node of its own (a feed's), and a claim links to the malware it names, not to both.
+    K6 keeps the whole table: a family label names the folded node first."""
+    folded = _read_folded_families(client)
+    if not folded:
+        return folded
+    present = {row["name"] for row in lc._run(client, LIVE_MALWARE_NAMES_QUERY, {"names": sorted(folded)})}
+    return {name: node for name, node in folded.items() if name not in present}
+
+
+def read_k3_params(client: Any) -> Dict[str, Any]:
+    """K3's per-run value, read once per pass: ``folded_families`` (``_claimed_malware_names``)."""
+    return {"folded_families": _claimed_malware_names(client)}
+
+
+def _curated_claims_query(predicate: Tuple[str, str, str, str]) -> str:
+    """How many curated claims of one kind (*predicate*: type, start label, end label, the end's key) the graph holds,
+    how many of them have their link, and up to ``$sample`` ids of the ends of the others."""
+    rel_type, start, end, key = predicate
+    folded = ", $folded_families[f.k]" if (rel_type, start, end) == K3 else ""
+    return (
+        f"MATCH (n:{start})-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id IN $curated AND sf.link_facts IS NOT NULL "
+        f"WITH n, {cypher_entries_of_form('sf.link_facts', '_cc', LINK_FACTS)} AS kept UNWIND kept AS entry "
+        "WITH n, apoc.convert.fromJsonMap(entry) AS f "
+        f'WHERE f.q = "C" AND f.t = "{rel_type}" AND f.to = "{end}" '
+        f"WITH f.k AS end, EXISTS {{ MATCH (n)-[:{rel_type}]->(e:{end}) WHERE e.{key} IN [f.k{folded}] }} AS linked "
+        "RETURN count(*) AS claims, sum(CASE WHEN linked THEN 1 ELSE 0 END) AS linked, "
+        "collect(DISTINCT CASE WHEN linked THEN null ELSE end END)[..$sample] AS ends"
+    )
+
+
+def read_curated_claims(client: Any, sample: int) -> Dict[str, Any]:
+    """The curated claims in the graph after the settle (2026-12-23): ``claims``, ``linked`` (those whose link is
+    there) and ``ends``, up to *sample* ends of the others as ``(label, key value)``. A claim has no link when its end is
+    not in the graph under its exact name or id. Read-only; raises on an error."""
+    out: Dict[str, Any] = {"claims": 0, "linked": 0, "ends": []}
+    params = {
+        "curated": list(curated_source_ids()),
+        "folded_families": _claimed_malware_names(client),
+        "sample": sample,
+        **ENTRY_PARAMS,
+    }
+    kinds = {(rel, start, end, key) for ends in CURATED_PREDICATES.values() for start, (rel, end, key) in ends.items()}
+    for predicate in sorted(kinds):
+        for row in lc._run(client, _curated_claims_query(predicate), params):
+            out["claims"] += int(row.get("claims") or 0)
+            out["linked"] += int(row.get("linked") or 0)
+            out["ends"] += [(predicate[2], str(end)) for end in row.get("ends") or []]
+    out["ends"] = out["ends"][:sample]
+    return out
+
+
+_NAME, _SOFTWARE_ID = "toLower(trim(toString({c})))", "toString({c})"
+
+K3_SPEC = lc.LinkKind(
+    *K3,
+    generators=(
+        _uses_software("g2b", "_k3u_", "Malware", "uses_malware", "name", _NAME),
+        _facts(K3, "_k3f_", "(e:Malware) WHERE e.name IN [_k3f_f.k, $folded_families[_k3f_f.k]]"),
+    ),
+    params=("folded_families",),
+    read_params=read_k3_params,
+    visit_lookup=_ends_visit(K3, _software_visit_query("uses_malware", "name", _NAME), fact_key="name"),
+)
+K4_SPEC = lc.LinkKind(
+    *K4,
+    generators=(
+        _uses_software("g2c", "_k4u_", "Tool", "uses_tools", "mitre_id", _SOFTWARE_ID),
+        _facts(K4, "_k4f_", "(e:Tool {mitre_id: _k4f_f.k})"),
+    ),
+    visit_lookup=_ends_visit(K4, _software_visit_query("uses_tools", "mitre_id", _SOFTWARE_ID), fact_key="mitre_id"),
+)
+K10_SPEC = lc.LinkKind(
+    *K10,
+    generators=(_facts(K10, "_k10f_", "(e:CVE {cve_id: _k10f_f.k})"),),
+    visit_lookup=_created_ends_visit(K10, "cve_id"),
+)
+K11_SPEC = lc.LinkKind(
+    *K11,
+    generators=(_facts(K11, "_k11f_", "(e:CVE {cve_id: _k11f_f.k})"),),
+    visit_lookup=_created_ends_visit(K11, "cve_id"),
+)
+
+
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
 # the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
 # the sync would drop its rows and nothing would compile it, or the reverse.
-_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC, K1_SPEC, K2_SPEC, K16_SPEC, K13_SPEC, K15_SPEC, K12_SPEC)
+_SPECS = (
+    K5_SPEC,
+    K6_SPEC,
+    K7_SPEC,
+    K1_SPEC,
+    K2_SPEC,
+    K16_SPEC,
+    K13_SPEC,
+    K15_SPEC,
+    K12_SPEC,
+    K3_SPEC,
+    K4_SPEC,
+    K10_SPEC,
+    K11_SPEC,
+)
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")
 for _spec in _SPECS:

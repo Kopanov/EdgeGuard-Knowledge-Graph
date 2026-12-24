@@ -33,7 +33,7 @@ import neo4j_client  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
 import report_records  # noqa: E402
 from collectors import misp_writer  # noqa: E402
-from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
+from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 KNOWN = report_records.TLP_LEVELS
 
@@ -509,6 +509,34 @@ _COMPILED_ROWS = [
         "to_type": "Technique",
         "to_key": {"mitre_id": "T1"},
     },
+    {
+        "rel_type": "USES_MALWARE",
+        "from_type": "ThreatActor",
+        "from_key": {"name": "a"},
+        "to_type": "Malware",
+        "to_key": {"name": "m"},
+    },
+    {
+        "rel_type": "USES_TOOL",
+        "from_type": "ThreatActor",
+        "from_key": {"name": "a"},
+        "to_type": "Tool",
+        "to_key": {"mitre_id": "S1"},
+    },
+    {
+        "rel_type": "EXPLOITS",
+        "from_type": "ThreatActor",
+        "from_key": {"name": "a"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
+    {
+        "rel_type": "EXPLOITS",
+        "from_type": "Malware",
+        "from_key": {"name": "m"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
 ]
 _WRITTEN = (
     "sources",
@@ -540,40 +568,18 @@ def _capture(rows, **kw):
 
 
 class TestEveryTemplateWritesTheLevels:
-    def test_every_feed_and_curated_template(self):
-        curated = _curated_claim_rows(
-            [
-                {"p": "uses_technique", "o": "T1", "id": "a"},
-                {"p": "uses_malware", "o": "m", "id": "b"},
-                {"p": "uses_tool", "o": "S1", "id": "c"},
-                {"p": "exploits", "o": "CVE-2024-0001", "id": "d"},
-            ],
-            "ThreatActor",
-            {"name": "a"},
-            "coreideas",
-            "5",
-            tlp="amber",
-        ) + _curated_claim_rows(
-            [{"p": "implements_technique", "o": "T1", "id": "e"}, {"p": "exploits", "o": "CVE-2024-0001", "id": "f"}],
-            "Malware",
-            {"name": "m"},
-            "coreideas",
-            "5",
-            tlp="amber",
-        )
-        written, captured = _capture(_SYNC_ROWS + curated, link_levels={"alienvault_otx:p": "amber"})
+    def test_every_feed_template(self):
+        written, captured = _capture(_SYNC_ROWS, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        # 2026-12-23: 6 feed statements (a campaign's technique, TARGETS, AFFECTS and EXPLOITS twice each) and 4 curated
-        # (a technique claim is a fact only)
-        assert len(captured) == 10
+        # 2026-12-23: 6 statements (a campaign's technique, TARGETS, AFFECTS and an indicator's EXPLOITS twice each); a
+        # curated claim is a fact only
+        assert len(captured) == 6
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
             for prop in _WRITTEN:
                 assert re.search(rf"\br\.{prop} = ", query), (prop, query[:120])
-            assert all(row["kind"] in ("R", "F", "C") and row["tlp"] in KNOWN for row in rows)
-            if "_curated" in query or "RETURN count(r) AS matched" in query:
-                assert {row["kind"] for row in rows} == {"C"} and {row["tlp"] for row in rows} == {"amber"}
+            assert all(row["kind"] in ("R", "F") and row["tlp"] in KNOWN for row in rows)
 
     def test_the_compiled_kinds_have_no_template(self):
         """2026-12-19 (S2c, build spec S2-6): a row of a kind the link compiler writes reaches no statement; it is
@@ -582,22 +588,6 @@ class TestEveryTemplateWritesTheLevels:
         assert captured == []
         assert len(_COMPILED_ROWS) == len(link_tlp.COMPILED_KINDS)
         assert written.unknown_type == len(_COMPILED_ROWS) and written.failed == 0
-
-    def test_a_curated_group_row_is_c_whatever_it_states(self):
-        rows = _curated_claim_rows(
-            [{"p": "uses_malware", "o": "m", "id": "b"}, {"p": "uses_tool", "o": "S1", "id": "a"}],
-            "ThreatActor",
-            {"name": "a"},
-            "coreideas",
-            "5",
-            tlp="amber",
-        )
-        for row in rows:
-            row.pop("kind")
-        _, captured = _capture(rows)
-        assert len(captured) == 2
-        for _query, sent, _levels in captured:
-            assert {row["kind"] for row in sent} == {"C"}
 
     def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
         rows = [dict(_SYNC_ROWS[2], source="threatfox", source_refs=["threatfox:1"])]
@@ -1047,6 +1037,10 @@ class TestSettlerStatements:
             ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
             ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
             ("USES_TECHNIQUE", "Indicator", "Technique"),
+            ("USES_MALWARE", "ThreatActor", "Malware"),
+            ("USES_TOOL", "ThreatActor", "Tool"),
+            ("EXPLOITS", "ThreatActor", "CVE"),
+            ("EXPLOITS", "Malware", "CVE"),
         )
         for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
@@ -1058,6 +1052,7 @@ class TestSettlerStatements:
         assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
         assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "NOT ((s:ThreatActor AND t:Technique))"
         assert rp.settle_skips_compiled("USES_TECHNIQUE") == "NOT ((s:Indicator AND t:Technique))"
+        assert rp.settle_skips_compiled("EXPLOITS") == "NOT ((s:ThreatActor AND t:CVE) OR (s:Malware AND t:CVE))"
         assert rp.settle_skips_compiled("TARGETS") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
@@ -1519,8 +1514,7 @@ class TestTheDocsAndTheReviewRule:
         for path in ("docs/TECHNICAL_SPEC.md", "docs/RESILMESH_INTEROPERABILITY.md"):
             text = " ".join(_main_text(path).split())
             assert (
-                "a link the sync writes from feed records or curated claims carries the least level of its assertions"
-                in text.lower()
+                "a link the sync writes from feed records carries the least level of its assertions" in text.lower()
             ), path
             # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; the remaining build steps
             # not yet.

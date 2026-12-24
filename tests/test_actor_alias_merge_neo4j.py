@@ -88,10 +88,11 @@ CREATE (apt28)-[:SOURCED_FROM {{source: 'mitre_attck', src_uuid: 'u-apt28'}}]->(
 OPEN_TIME = "2026-11-01T00:00:00Z"
 AMBER_TIME = "2020-01-01T00:00:00Z"
 # A link of a kind the link compiler does not write: the statement that gives an actor one, and the canonical's.
-USES_DROPPER_CREATE = (
-    "MATCH (a:ThreatActor {{name: '{actor}'}}), (m:Malware {{name: 'clop dropper'}}) CREATE (a)-[r:USES_MALWARE]->(m)"
+TARGETS_SECTOR_CREATE = (
+    f"MATCH (a:ThreatActor {{{{name: '{{actor}}'}}}}) MERGE (s:Sector:{LABEL} {{{{name: 'itsector'}}}}) "
+    "CREATE (a)-[r:TARGETS]->(s)"
 )
-USES_DROPPER = "(:ThreatActor {name: 'clop'})-[r:USES_MALWARE]->(:Malware {name: 'clop dropper'})"
+TARGETS_SECTOR = "(:ThreatActor {name: 'clop'})-[r:TARGETS]->(:Sector {name: 'itsector'})"
 
 
 def _actor(key, synonyms=(), attack=None):
@@ -357,12 +358,12 @@ class TestMergeOnNeo4j:
         ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is stronger. Two
         equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two entries of one key
         keep the most restrictive. The merge combines no own link of a kind the link compiler writes (the compile after
-        the merge writes it from its inputs), so the rule is shown on one it does not write, ``USES_MALWARE``. No writer
+        the merge writes it from its inputs), so the rule is shown on one it does not write, an actor's ``TARGETS``. No writer
         gives this kind cited ids; the test sets them, since the rule covers them."""
         client, driver = graph
         with driver.session() as session:
             session.run(
-                f"{USES_DROPPER_CREATE.format(actor='clop')} "
+                f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
                 "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, r.sources = ['alienvault_otx'], "
                 "r.source_refs = ['alienvault_otx:p3'], r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
                 "r.edgeguard_managed = true, r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
@@ -371,7 +372,7 @@ class TestMergeOnNeo4j:
                 open=OPEN_TIME,
             )
             session.run(
-                f"{USES_DROPPER_CREATE.format(actor='cl0p')} "
+                f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
                 "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
                 "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated', "
@@ -379,7 +380,7 @@ class TestMergeOnNeo4j:
                 amber=AMBER_TIME,
             )
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        uses = _rows(driver, f"MATCH {USES_DROPPER} RETURN properties(r) AS p")
+        uses = _rows(driver, f"MATCH {TARGETS_SECTOR} RETURN properties(r) AS p")
         assert len(uses) == 1
         r = uses[0]["p"]
         assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
@@ -397,7 +398,7 @@ class TestMergeOnNeo4j:
         # L1-T17: 17z1, 17z2, 18a and 18b find no defect on the collapsed link.
         from link_tlp_fixtures import assert_link_checks_pass
 
-        assert_link_checks_pass(driver, USES_DROPPER)
+        assert_link_checks_pass(driver, TARGETS_SECTOR)
 
     def test_an_amber_only_canonical_link_takes_the_open_duplicate_s_cited_ids_and_times(self, graph):
         """0.5: the roles of the test above swapped. The canonical's link rests only on an amber record, the duplicate's
@@ -405,7 +406,7 @@ class TestMergeOnNeo4j:
         client, driver = graph
         with driver.session() as session:
             session.run(
-                f"{USES_DROPPER_CREATE.format(actor='clop')} "
+                f"{TARGETS_SECTOR_CREATE.format(actor='clop')} "
                 "SET r.match_type = 'coreideas_curated', r.confidence_score = 0.95, "
                 "r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['amber|alienvault_otx:pa'], r.restricted_event_ids = ['7'], "
@@ -413,7 +414,7 @@ class TestMergeOnNeo4j:
                 amber=AMBER_TIME,
             )
             session.run(
-                f"{USES_DROPPER_CREATE.format(actor='cl0p')} "
+                f"{TARGETS_SECTOR_CREATE.format(actor='cl0p')} "
                 "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, "
                 "r.sources = ['alienvault_otx'], r.source_refs = ['alienvault_otx:pw'], r.misp_event_ids = ['8'], "
                 "r.edgeguard_managed = true, "
@@ -421,7 +422,7 @@ class TestMergeOnNeo4j:
                 open=OPEN_TIME,
             )
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        (row,) = _rows(driver, f"MATCH {USES_DROPPER} RETURN properties(r) AS p")
+        (row,) = _rows(driver, f"MATCH {TARGETS_SECTOR} RETURN properties(r) AS p")
         r = row["p"]
         assert r.get("tlp") is None and r["sources"] == ["alienvault_otx"]
         assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)

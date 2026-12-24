@@ -285,11 +285,15 @@ class TestPulseScopedSteps:
         banners = re.findall(r"\[LINK\] (\w+)/20 ", _BUILD_REL)
         assert banners[:2] == ["2d", "2d"], "the compile step's own lines (``_compile_kinds_step``)"
         body = _BUILD_REL[_BUILD_REL.index("def build_relationships(") :]
-        assert body.index('"[LINK] 2c/20 ') < body.index("_compile_kinds_step(client") < body.index('"[LINK] 3a/20 ')
+        assert (
+            body.index("[LINK] 2b/20 and 2c/20 ")
+            < body.index("_compile_kinds_step(client")
+            < body.index('"[LINK] 3a/20 ')
+        )
         assert "[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)" in body
         assert "[LINK] 1/20 and 1b/20 " in body and "[LINK] 10/20 Tool → Technique: compiled in step 2d" in body
         assert "[LINK] 5/20, 5b/20, 6/20 and 6b/20 " in body, "one line for the technique links of actors and malware"
-        assert len(set(banners)) == 14, "every step but 1b, 5, 5b, 6, 6b and 9b keeps a banner of its own"
+        assert len(set(banners)) == 13, "every step but 1b, 2c, 5, 5b, 6, 6b and 9b keeps a banner of its own"
 
     def test_acceptance_check_present(self):
         script = (_SRC.parent / "scripts" / "verify_fresh_baseline.py").read_text()

@@ -37,6 +37,7 @@ import urllib3
 import country_codes
 import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
 import link_compiler  # 2026-12-19 (S2c): the settle compiles the kinds of the link compiler
+import link_kinds
 import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``record_tlps``)
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
@@ -75,7 +76,6 @@ from indicator_aging import BASIS_MISP_RECORDED, BASIS_SOURCE_DATE
 from misp_health import MISPHealthCheck
 from neo4j_client import (
     _PROP_NAME_RE,
-    CURATED_MISSING_SAMPLE,
     CVSS_PAYLOAD_RESERVED_NAMES,
     LinkTlpSettleResult,
     Neo4jClient,
@@ -1018,11 +1018,9 @@ def _meta_advisory_zones(meta: Dict[str, Any]) -> Dict[str, List[str]]:
 #
 # ``p`` is the predicate, ``o`` the object's key (ATT&CK id, malware name, Tool S-id, CVE id),
 # ``src`` the source that asserts the claim (defaults to the package's source) and ``id`` that
-# source's record id. Every claim becomes a relationship written with MATCH on both ends: a link
-# the claim creates is labelled with the package's curated label (its source's ``curated_label``,
-# else ``curated_other``) at 0.85; a USES_MALWARE, USES_TOOL or EXPLOITS link that already exists
-# keeps its label and confidence and gains the claim's provenance. A technique claim is a fact the
-# link compiler reads: the open assertion with the highest confidence labels its link. A curated
+# source's record id. Every claim is a fact on its subject, with the package's curated label (its
+# source's ``curated_label``, else ``curated_other``) at 0.85. The link compiler writes the link when
+# both ends exist: the open assertion with the highest confidence labels it. A curated
 # attribute is not merged as a node (``sync_to_neo4j`` skips it): a package never creates nodes and
 # never changes the node it names. The item still carries no description, types, zones or TLP, so
 # nothing leaks if it ever reached a merge.
@@ -1118,8 +1116,8 @@ def _curated_claim_rows(
         source = canonical_source_id(claim.get("src")) or package_source
         # 2026-10: only a registered curated source may assert a claim (the importer refuses any
         # other). A claim that still names another source — an event written by hand or by an
-        # older importer — is recorded as ``curated_other``, so no outside name reaches
-        # ``r.sources``, ``r.source_refs`` or the STIX export.
+        # older importer — is marked ``curated_other``: it writes no fact
+        # (``_curated_claim_facts``), so the link compiler writes no link for it.
         if not is_curated_source(source):
             source = CURATED_OTHER_LABEL
             unregistered += 1
@@ -1164,12 +1162,11 @@ def _curated_claim_rows(
     if unregistered:
         logger.warning(
             "Curated %s claims of event %s: %d claim(s) name a source that is not a registered curated source (%s); "
-            "recorded as %r",
+            "no fact and no link is written for them",
             subject_type,
             evt_id,
             unregistered,
             ", ".join(curated_source_ids()),
-            CURATED_OTHER_LABEL,
         )
     return rows
 
@@ -1183,6 +1180,8 @@ RECORD_DATES_UNPARSED_KEY = "_dates_unparsed"
 # 2026-12-19 (S1b): the end labels of a curated claim keyed by an id (ATT&CK, CVE), which ``[CURATED]`` names; an end
 # keyed by its name is logged by its label only.
 _CURATED_ID_KEYED_ENDS = frozenset({"Technique", "Tool", "CVE"})
+# 2026-10 (curated packages): how many missing ends ``[CURATED]`` names.
+CURATED_MISSING_SAMPLE = 20
 
 # 2026-12-19 (S1b, build spec 0.2.3, S1-4.1): the mark of a tag row (an attribute tag naming the other end of a link:
 # the actor technique tag, malware actor tag, indicator malware and sector tags, ``cve_tag`` and the CVE sector tag),
@@ -2402,13 +2401,15 @@ class MISPToNeo4jSync:
             # Relationship rows dropped by permanent Neo4j batch failures
             # (``RelationshipBatchResult.failed``); non-zero fails the run.
             "relationships_failed": 0,
-            # 2026-10 (curated packages): claims that found both ends in the graph, and claims whose
-            # subject or object is not in it (nothing is written for those; see [CURATED]).
+            # 2026-10 (curated packages): the claims in the graph after the settle that have their link, and those that
+            # do not: the claim's object, or its subject, is not in the graph (``_count_curated_claims``, [CURATED]).
             "curated_claims_attached": 0,
             "curated_claims_unattached": 0,
-            # 2026-11-28: of those, the claims sent by an event ``run()`` did not hold back to the end of the run (its
-            # listing row named no registered curated source tag), and how many of them did not attach
-            # ([CURATED-ORDER]).
+            # 2026-12-23: the claims the run read (of a registered curated source).
+            "curated_claims_read": 0,
+            # 2026-11-28: of those, the claims of an event ``run()`` did not hold back to the end of the run (its
+            # listing row named no registered curated source tag), and how many of them have a subject that was not in
+            # the graph yet ([CURATED-ORDER]).
             "curated_claims_not_held_back": 0,
             "curated_claims_not_held_back_unattached": 0,
             # Items no merge path accepts (unknown type, indicator without a value); reported in
@@ -5753,6 +5754,9 @@ class MISPToNeo4jSync:
         writer = getattr(getattr(self, "neo4j", None), "merge_curated_claim_facts", None)
         if not rows or not callable(writer):
             return
+        stats["curated_claims_read"] = int(stats.get("curated_claims_read", 0) or 0) + sum(
+            len(r["facts"]) for r in rows
+        )
         result = writer(rows)
         failed = result.get("attributes_failed") if isinstance(result, dict) else None
         if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
@@ -5965,8 +5969,6 @@ class MISPToNeo4jSync:
         created_count = 0
         relationships_created = 0
         failed_rows = 0
-        curated_sent = curated_matched = 0
-        curated_missing: List[str] = []
         total_chunks = (len(relationships) + chunk_sz - 1) // chunk_sz
         for idx, start in enumerate(range(0, len(relationships), chunk_sz)):
             chunk = relationships[start : start + chunk_sz]
@@ -5982,15 +5984,6 @@ class MISPToNeo4jSync:
             chunk_created = getattr(result, "created", 0)
             if isinstance(chunk_created, int) and not isinstance(chunk_created, bool) and chunk_created > 0:
                 relationships_created += chunk_created
-            # 2026-10 (curated packages): the result counts only the curated claims that found
-            # both ends; the writer reports how many it sent and names some missing ends.
-            chunk_curated = getattr(result, "curated_sent", 0)
-            if isinstance(chunk_curated, int) and chunk_curated > 0:
-                curated_sent += chunk_curated
-                curated_matched += int(getattr(result, "curated_matched", 0) or 0)
-                for name in getattr(result, "curated_missing", ()) or ():
-                    if name not in curated_missing and len(curated_missing) < CURATED_MISSING_SAMPLE:
-                        curated_missing.append(name)
             if total_chunks > 1 and (idx + 1) % 10 == 0:
                 logger.info(
                     "  Relationship batch progress: %s/%s chunks (%s%%), %s rows written so far",
@@ -6014,40 +6007,50 @@ class MISPToNeo4jSync:
                 len(relationships),
                 source_id,
             )
-        if curated_sent:
-            self._log_curated_claims(curated_sent, curated_matched, curated_missing)
-
         return RelationshipBatchResult(created_count, failed_rows, created=relationships_created)
 
-    def _log_curated_claims(self, sent: int, matched: int, missing: List[str]) -> None:
-        """Record and log how many curated claims attached (2026-10).
+    def _count_curated_claims(self) -> None:
+        """Count and log the curated claims that have their link after the settle (2026-10; 2026-12-23: read from the
+        graph, ``link_kinds.read_curated_claims``, for every kind a claim can state).
 
-        A curated claim MATCHes both ends and creates no node, so a claim whose subject or
-        object is not in the graph by its exact name or id writes nothing. Such a claim is
-        not an error (the package may name entities a later baseline lacks); it is counted
-        and logged with a sample of the missing ends (ids; a name-keyed end by its label, 2026-12-19), never counted as
-        a created link.
-        """
-        unattached = max(0, sent - matched)
-        # 2026-12-19 (S1b, build spec B3 rule 6): an end keyed by its ATT&CK or CVE id is named; an end keyed by its name
-        # (an actor or a malware, whose node may not be open) by its label only.
-        missing = [
-            m if m.split(" ", 1)[0] in _CURATED_ID_KEYED_ENDS else f"{m.split(' ', 1)[0]} (name not logged)"
-            for m in missing
-        ]
-        missing = list(dict.fromkeys(missing))
-        self.stats["curated_claims_attached"] = int(self.stats.get("curated_claims_attached", 0) or 0) + matched
-        self.stats["curated_claims_unattached"] = int(self.stats.get("curated_claims_unattached", 0) or 0) + unattached
-        if not unattached:
-            logger.info("[CURATED] %d of %d curated claim(s) attached", matched, sent)
+        A claim whose subject is not in the graph writes no fact (``curated_claims_subject_missing``), and one whose
+        object is not there by its exact name or id gives no link. Such a claim is not an error (the package may name
+        entities a later baseline lacks); it is counted and logged with a sample of the missing objects (ids; an object
+        keyed by its name by its label, 2026-12-19). Runs once per sync that read a claim. A failed read is a WARNING:
+        the links are written, only the count is missing."""
+        if not int(self.stats.get("curated_claims_read", 0) or 0) or not callable(
+            getattr(self.neo4j, "run_strict", None)
+        ):
             return
+        try:
+            found = link_kinds.read_curated_claims(self.neo4j, CURATED_MISSING_SAMPLE)
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            logger.warning("[CURATED] the curated claims could not be counted (%s)", type(exc).__name__)
+            return
+        linked = int(found["linked"])
+        without_subject = int(self.stats.get("curated_claims_subject_missing", 0) or 0)
+        claims = int(found["claims"]) + without_subject
+        unattached = claims - linked
+        self.stats["curated_claims_attached"] = linked
+        self.stats["curated_claims_unattached"] = unattached
+        if not unattached:
+            logger.info("[CURATED] %d of %d curated claim(s) have their link", linked, claims)
+            return
+        # 2026-12-19 (S1b, build spec B3 rule 6): an object keyed by its ATT&CK or CVE id is named; one keyed by its name
+        # (a malware, whose node may not be open) by its label only.
+        ends = [
+            f"{label} {end!r}" if label in _CURATED_ID_KEYED_ENDS else f"{label} (name not logged)"
+            for label, end in found["ends"]
+        ]
         logger.warning(
-            "[CURATED] %d of %d curated claim(s) attached; %d did not: subject or object not in the graph "
-            "by exact name or id, nothing written for them. Missing (sample): %s",
-            matched,
-            sent,
+            "[CURATED] %d of %d curated claim(s) have their link; %d do not: the subject (%d) or the object is not in "
+            "the graph by its exact name or id, or this run did not compile the link (see [LINK-COMPILE]). Objects "
+            "without a link (sample): %s",
+            linked,
+            claims,
             unattached,
-            ", ".join(missing) or "(names not available)",
+            without_subject,
+            ", ".join(dict.fromkeys(ends)) or "-",
         )
 
     # Page size of the ``/attributes/restSearch`` fetch and chunk size of the Neo4j writes of a large event.
@@ -8211,14 +8214,15 @@ class MISPToNeo4jSync:
     def _process_listed_event(self, event: Dict[str, Any], held_back: bool) -> Tuple[int, int, int]:
         """``_process_single_event`` for a row of the run's listing (2026-11-28).
 
-        Curated claims sent by an event that ``run()`` did not hold back to the end of the run (its listing row names
-        no registered curated source tag) are counted in ``curated_claims_not_held_back``, those of them that did not
-        attach in ``curated_claims_not_held_back_unattached``, and logged as ``[CURATED-ORDER]``. That is what is
-        measured: whether an event that came after it in the run created a missing end is not known here. A claim
-        that did not attach attaches at the next full sync once its ends exist.
+        Curated claims of an event that ``run()`` did not hold back to the end of the run (its listing row names
+        no registered curated source tag) are counted in ``curated_claims_not_held_back``, those of them whose subject
+        was not in the graph yet in ``curated_claims_not_held_back_unattached``, and logged as ``[CURATED-ORDER]``. That
+        is what is measured: whether an event that came after it in the run created the subject is not known here. Such
+        a claim is written at the next sync that reads its event; the object may come later in the run (the links are
+        compiled at its end).
         """
-        sent_before = self._curated_claims_sent()
-        unattached_before = int(self.stats.get("curated_claims_unattached", 0) or 0)
+        read_before = int(self.stats.get("curated_claims_read", 0) or 0)
+        missing_before = int(self.stats.get("curated_claims_subject_missing", 0) or 0)
         # 2026-12-19 (S1b, build spec S1-4.7): a curated package event is read in full, never filtered to the
         # attributes changed in the window, so every claim is re-read in every run.
         full_read = held_back and self._is_curated_package_event(event)
@@ -8230,18 +8234,18 @@ class MISPToNeo4jSync:
         finally:
             if full_read:
                 self._attr_since = attr_since
-        sent = self._curated_claims_sent() - sent_before
+        sent = int(self.stats.get("curated_claims_read", 0) or 0) - read_before
         if sent > 0 and not held_back:
-            unattached = int(self.stats.get("curated_claims_unattached", 0) or 0) - unattached_before
+            unattached = int(self.stats.get("curated_claims_subject_missing", 0) or 0) - missing_before
             for key, add in (
                 ("curated_claims_not_held_back", sent),
                 ("curated_claims_not_held_back_unattached", unattached),
             ):
                 self.stats[key] = int(self.stats.get(key, 0) or 0) + add
             logger.warning(
-                "[CURATED-ORDER] event %s sent %d curated claim(s), %d not attached, without being held back to the "
-                "end of the run: its listing row names no registered curated source tag; a claim whose subject or "
-                "object an event after it creates attaches at the next full sync",
+                "[CURATED-ORDER] event %s holds %d curated claim(s), %d of them of a subject not in the graph, without "
+                "being held back to the end of the run: its listing row names no registered curated source tag; a claim "
+                "whose subject an event after it creates is written at the next full sync",
                 event.get("id"),
                 sent,
                 unattached,
@@ -8291,12 +8295,6 @@ class MISPToNeo4jSync:
             time.monotonic() - started,
         )
         return extra
-
-    def _curated_claims_sent(self) -> int:
-        """Curated claims the run has sent so far, attached or not (2026-11-28)."""
-        return int(self.stats.get("curated_claims_attached", 0) or 0) + int(
-            self.stats.get("curated_claims_unattached", 0) or 0
-        )
 
     def _sync_event_group(
         self,
@@ -8896,6 +8894,7 @@ class MISPToNeo4jSync:
             # 2026-11-29 (``link_tlp``): the settler, after the report phase and before the sector labels: each report
             # record's current level reaches the feed links that cite it (build spec L1-6).
             self._settle_link_tlp()
+            self._count_curated_claims()
 
             logger.info(
                 "Sync totals: %s parsed items across events; %s cross-item rel defs built (pre-Neo4j)",
@@ -9014,8 +9013,8 @@ class MISPToNeo4jSync:
             curated_not_held_back = int(self.stats.get("curated_claims_not_held_back", 0) or 0)
             if curated_not_held_back:
                 logger.warning(
-                    "Curated package claims sent by events not held back to the end of the run: %d, %d of them not "
-                    "attached (an event's listing row named no registered curated source tag; grep -F "
+                    "Curated package claims of events not held back to the end of the run: %d, %d of them of a subject "
+                    "not in the graph (an event's listing row named no registered curated source tag; grep -F "
                     "'[CURATED-ORDER]')",
                     curated_not_held_back,
                     int(self.stats.get("curated_claims_not_held_back_unattached", 0) or 0),

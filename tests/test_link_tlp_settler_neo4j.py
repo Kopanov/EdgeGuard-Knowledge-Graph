@@ -78,6 +78,7 @@ CREATE (:Technique:{LABEL} {{mitre_id: 'T1566', uuid: 'u-t', tlp: 'white'}})
 CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2024-0001', uuid: 'u-c', tlp: 'white'}})
 CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-camp'}})
 CREATE (:Campaign:{LABEL} {{name: 'itcampaign2', uuid: 'u-camp2'}})
+CREATE (:Campaign:{LABEL} {{name: 'itcampaign3', uuid: 'u-camp3'}})
 CREATE (:Campaign:{LABEL} {{name: '{MARKER_NAME}', uuid: 'u-mkc'}})
 CREATE (:Sector:{LABEL} {{name: 'energy', uuid: '{compute_node_uuid("Sector", {"name": "energy"})}'}})
 """
@@ -148,7 +149,6 @@ def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
     shapes = {
         "EMPLOYS_TECHNIQUE": ("Campaign", {"name": frm or "itcampaign"}),
         "TARGETS": ("Indicator", {"value": "it.example", "indicator_type": "domain"}),
-        "USES_MALWARE": ("ThreatActor", {"name": "itactor"}),
     }
     from_type, from_key = shapes[rel_type]
     row = {
@@ -168,16 +168,15 @@ def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
     return row
 
 
-MALWARE = ("Malware", {"name": "itmalware"})
 TECHNIQUE = ("Technique", {"mitre_id": "T1566"})
 SECTOR = ("Sector", {"name": "energy"})
 # The links under test. The link compiler writes the technique links of actors, malware and indicators and the sync's
 # writer drops their rows, so the rows go to types the writer and the settler handle: a campaign's EMPLOYS_TECHNIQUE and
-# an indicator's TARGETS. Neither is report-joined: every kind of ``link_tlp.STATING_JOIN`` is the link compiler's. A
-# curated claim of a package is an actor's USES_MALWARE.
+# an indicator's TARGETS. Neither is report-joined: every kind of ``link_tlp.STATING_JOIN`` is the link compiler's, and so
+# is every kind a package's claim states: a claim here is on a campaign's link (``_campaign_claim``).
 CAMP_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 CAMP2_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign2'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
-ACTOR_MAL = f"(:ThreatActor:{LABEL})-[r:USES_MALWARE]->(:Malware:{LABEL} {{name: 'itmalware'}})"
+CAMP3_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign3'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 IND_SEC = f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})"
 
 
@@ -192,13 +191,18 @@ def _write(client, rows, levels=None):
 
 def _campaign_claim(ref_source, claim_id, tlp, event="31", campaign="itcampaign"):
     """A curated claim on a campaign's technique link, so that one link holds records, partner attributes and claims (a
-    package names no campaign; on the links its claims do name, only the link compiler mixes them with records). Its
-    confidence is below a record's row: the writer gives a campaign's link the label of its strongest open assertion."""
-    from test_link_tlp_sync_neo4j import _claim
+    package names no campaign; the links its claims do name are the link compiler's). Its confidence is below a record's
+    row: the writer gives a campaign's link the label of its strongest open assertion."""
+    from source_registry import curated_label_for, format_source_ref
 
-    shape = _row("EMPLOYS_TECHNIQUE", campaign, TECHNIQUE, None, event, tlp)
-    ends = {key: shape[key] for key in ("rel_type", "from_type", "from_key", "to_type", "to_key")}
-    return {**_claim(ref_source, claim_id, tlp, event=event), **ends, "confidence": 0.5}
+    shape = _row("EMPLOYS_TECHNIQUE", campaign, TECHNIQUE, None, event, tlp, source=ref_source)
+    claim = {"match_type": curated_label_for("coreideas"), "kind": "C", "cited_ids": [], "confidence": 0.5}
+    return {**shape, **claim, "source_refs": [format_source_ref(ref_source, claim_id)]}
+
+
+def _claim(ref_source, claim_id, tlp, event="31"):
+    """A curated claim on the third campaign's link, which the tests of a link that claims alone state use."""
+    return _campaign_claim(ref_source, claim_id, tlp, event=event, campaign="itcampaign3")
 
 
 def _one(raw_driver, pattern):
@@ -806,13 +810,11 @@ _BROKEN_CLAIMS = [
 
 @pytest.mark.parametrize("name, change, counter", _BROKEN_CLAIMS, ids=[b[0] for b in _BROKEN_CLAIMS])
 def test_each_curated_rule_fails_18b(client, raw_driver, monkeypatch, name, change, counter):
-    from test_link_tlp_sync_neo4j import _claim
-
     _reports(client, raw_driver)
     _write(client, [_claim("coreideas", "c1", "amber"), _claim("misp_galaxy", "g1", "white")])
     assert _checks(raw_driver, monkeypatch)["curated_claim_levels"]["ok"] is True
     with raw_driver.session() as session:
-        session.run(f"MATCH {ACTOR_MAL} {change}").consume()
+        session.run(f"MATCH {CAMP3_TECH} {change}").consume()
     detail = _checks(raw_driver, monkeypatch)["curated_claim_levels"]["detail"]
     assert detail["defects"] == 1, (name, detail)
     if counter:
@@ -842,18 +844,16 @@ def test_17z1_judges_a_green_link_as_open(client, raw_driver, monkeypatch):
 def test_18a_judges_a_link_that_carries_claim_levels_only(client, raw_driver, monkeypatch):
     # A white curated link carries ``claim_tlps`` and no restricted list: 18a judges it too, so a claim entry of no
     # known level fails it there.
-    from test_link_tlp_sync_neo4j import _claim
-
     _reports(client, raw_driver)
     _write(client, [_claim("misp_galaxy", "g1", "white")])
-    r = _one(raw_driver, ACTOR_MAL)
+    r = _one(raw_driver, CAMP3_TECH)
     assert (r.get("restricted_refs"), r["claim_tlps"]) == (None, ["white|misp_galaxy:g1"])
     a = _checks(raw_driver, monkeypatch)["restricted_lists_well_formed"]
     assert (a["ok"], a["detail"]["judged_edges"]) == (True, 1), a
     with raw_driver.session() as session:
-        session.run(f"MATCH {ACTOR_MAL} SET r.claim_tlps = ['bogus|misp_galaxy:g1']").consume()
+        session.run(f"MATCH {CAMP3_TECH} SET r.claim_tlps = ['bogus|misp_galaxy:g1']").consume()
     a = _checks(raw_driver, monkeypatch)["restricted_lists_well_formed"]
-    assert (a["ok"], a["detail"]["bad_claims"], a["detail"]["examples"]) == (False, 1, ["u-a -> u-m"]), a
+    assert (a["ok"], a["detail"]["bad_claims"], a["detail"]["examples"]) == (False, 1, ["u-camp3 -> u-t"]), a
 
 
 def test_the_checks_print_ids_and_counts_never_text(client, raw_driver, monkeypatch):
@@ -915,20 +915,18 @@ def test_17z1_judges_a_campaign_link_by_its_sources(client, raw_driver, monkeypa
 def test_17z2_counts_a_restricted_claim_key_left_in_source_refs(client, raw_driver, monkeypatch):
     # L1-10.2: the keys of non-open claim_tlps entries are restricted keys of 17z2, also when the key is in
     # source_refs only (not in restricted_refs too).
-    from test_link_tlp_sync_neo4j import _claim
-
     _reports(client, raw_driver)
     _write(client, [_claim("coreideas", "c1", "amber"), _claim("misp_galaxy", "g1", "white")])
     assert _checks(raw_driver, monkeypatch)["source_refs_name_open_records_only"]["ok"] is True
     with raw_driver.session() as session:
         session.run(
-            f"MATCH {ACTOR_MAL} SET r.source_refs = r.source_refs + 'coreideas:c1', "
+            f"MATCH {CAMP3_TECH} SET r.source_refs = r.source_refs + 'coreideas:c1', "
             "r.restricted_refs = null, r.restricted_event_ids = null"
         ).consume()
     detail = _checks(raw_driver, monkeypatch)["source_refs_name_open_records_only"]
     assert detail["ok"] is False, detail
     assert (detail["detail"]["restricted_refs_named"], detail["detail"]["refs_in_both_lists"]) == (1, 0)
-    assert detail["detail"]["examples"] == ["u-a -> u-m"]
+    assert detail["detail"]["examples"] == ["u-camp3 -> u-t"]
 
 
 def test_the_checks_judge_edgeguard_links_only(client, raw_driver, monkeypatch):
@@ -1079,8 +1077,6 @@ def test_removing_the_curated_layer_stores_no_empty_restricted_list(client, raw_
     """A restricted record of another source stays, but the package event was the only restricted event left: the
     list is removed, not stored as [] (18a fails an empty list). An open record of another source keeps the link's
     level as it was; a red and an amber+strict record leave amber+strict."""
-    from test_link_tlp_sync_neo4j import _claim
-
     _reports(client, raw_driver)
     _write(
         client,
@@ -1097,7 +1093,7 @@ def test_removing_the_curated_layer_stores_no_empty_restricted_list(client, raw_
         ],
     )
     partner_rows = [
-        _row("USES_MALWARE", None, MALWARE, None, ev, level, source=src, match_type="x")
+        _row("EMPLOYS_TECHNIQUE", "itcampaign3", TECHNIQUE, None, ev, level, source=src, match_type="x")
         for ev, level, src in (("14", "red", "misp"), ("15", "amber+strict", "threatfox"))
     ]
     _write(client, [*partner_rows, _claim("coreideas", "c3", "white", event=PACKAGE_EVENT)])
@@ -1106,7 +1102,7 @@ def test_removing_the_curated_layer_stores_no_empty_restricted_list(client, raw_
         session.run(f"MATCH {CAMP2_TECH} SET r.restricted_event_ids = [$e]", e=PACKAGE_EVENT).consume()
         # The white claim was the first open assertion, so it gave the curated label; a link another source labelled
         # first keeps that label (step 1 would delete a link with the curated label).
-        session.run(f"MATCH {ACTOR_MAL} SET r.match_type = 'x'").consume()
+        session.run(f"MATCH {CAMP3_TECH} SET r.match_type = 'x'").consume()
     level_before = _one(raw_driver, CAMP_TECH).get("tlp")
 
     _remove_layer(raw_driver)
@@ -1117,6 +1113,6 @@ def test_removing_the_curated_layer_stores_no_empty_restricted_list(client, raw_
     kept = _one(raw_driver, CAMP_TECH)
     assert kept["sources"] == ["alienvault_otx"] and kept["source_refs"] == [G]
     assert kept.get("tlp") == level_before, "an open record of another source is left: the level is kept"
-    uses = _one(raw_driver, ACTOR_MAL)
+    uses = _one(raw_driver, CAMP3_TECH)
     assert uses["tlp"] == "amber+strict"
     assert_checks_pass(raw_driver, monkeypatch)

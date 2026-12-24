@@ -78,6 +78,7 @@ def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_dr
     the technique links of actors, malware and tools)."""
     with raw_driver.session() as session:
         session.run(f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-camp'}})").consume()
+        session.run(f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign2', uuid: 'u-camp2'}})").consume()
     base = {"confidence": 0.5, "misp_event_id": "5", "match_type": "misp_attribute_tag"}
     rows = [
         {
@@ -100,11 +101,11 @@ def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_dr
         },
         {
             **base,
-            "rel_type": "USES_MALWARE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
-            "to_type": "Malware",
-            "to_key": {"name": "cobalt strike"},
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "Campaign",
+            "from_key": {"name": "itcampaign2"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1566"},
         },
     ]
     for _ in range(2):
@@ -115,11 +116,12 @@ def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_dr
         "RETURN t.mitre_id AS target, r.cited_ids AS cited",
     )
     assert techniques == {"T1059.001": ["T1086"], "T1566": None}
-    malware = _cited(
+    without = _cited(
         raw_driver,
-        "MATCH (:ThreatActor {name: 'apt29'})-[r:USES_MALWARE]->(m:Malware) RETURN m.name AS target, r.cited_ids AS cited",
+        "MATCH (:Campaign {name: 'itcampaign2'})-[r:EMPLOYS_TECHNIQUE]->(t:Technique) "
+        "RETURN t.mitre_id AS target, r.cited_ids AS cited",
     )
-    assert malware == {"cobalt strike": None}, "a row without cited_ids leaves the property absent"
+    assert without == {"T1566": None}, "a row without cited_ids leaves the property absent"
 
 
 CAMPAIGN_FIXTURE = f"""

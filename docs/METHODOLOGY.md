@@ -502,6 +502,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from an actor or a malware: written by the link compiler.
 - 2026-12-23 — `USES_TECHNIQUE` from an Indicator: written by the link compiler from the OTX report links.
 - 2026-12-23 — Technique links of actors and malware: written by the link compiler (no step numbers).
 - 2026-12-19 — §5.1 and §5.2: `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` also come from one OTX report that states the pair (steps 5b / 6b, `otx_pulse` 0.6) and from curated claims (0.85), besides MITRE.

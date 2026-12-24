@@ -192,12 +192,12 @@ class TestAllQueriesUseBatched:
         )
 
     def test_safe_run_batched_called_for_all_queries(self):
-        """The eight link statements the build still sends itself (2026-12-23: the link compiler writes the others)."""
+        """The six link statements the build still sends itself (2026-12-23: the link compiler writes the others)."""
         source = inspect.getsource(build_relationships.build_relationships)
         import re
 
         batched_calls = re.findall(r"_safe_run_batched\s*\(", source)
-        assert len(batched_calls) == 8, f"Expected 8 _safe_run_batched() calls, found {len(batched_calls)}"
+        assert len(batched_calls) == 6, f"Expected 6 _safe_run_batched() calls, found {len(batched_calls)}"
 
 
 # ===========================================================================

@@ -366,9 +366,10 @@ def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_drive
     ):
         assert statements.label == label and statements.compiled_close
         assert lc.merge_close_part(label) in statements.compiled_close
-    K13, K15 = link_kinds.K13, link_kinds.K15
-    assert [s.label for s in lc.merged_kinds("ThreatActor")] == [lc.get_kind(k).label for k in (K5, K13)]
-    assert [s.label for s in lc.merged_kinds("Malware")] == [lc.get_kind(k).label for k in (K5, K6, K15)]
+    k = link_kinds
+    of_actor, of_malware = (K5, k.K13, k.K3, k.K4, k.K10), (K5, K6, k.K15, k.K3, k.K11)
+    assert {s.label for s in lc.merged_kinds("ThreatActor")} == {lc.get_kind(kind).label for kind in of_actor}
+    assert {s.label for s in lc.merged_kinds("Malware")} == {lc.get_kind(kind).label for kind in of_malware}
 
 
 def test_a_canonical_own_link_that_yields_at_the_merge_is_deleted_counted_and_logged(

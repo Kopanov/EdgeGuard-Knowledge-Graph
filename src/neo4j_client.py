@@ -634,13 +634,6 @@ class RelationshipBatchResult(int):
     or retries exhausted), so callers can account for the loss instead of treating the
     attempted row count as the written count.
 
-    2026-10 (curated packages): the curated templates MATCH both ends, so a claim whose
-    subject or object is not in the graph writes nothing. ``curated_sent`` counts the curated
-    rows of the batches that ran, ``curated_matched`` those that found both ends (the
-    templates' ``count(r)``), and only the matched ones count in the ``int`` value.
-    ``curated_missing`` is a bounded sample of the ends that were not found, as
-    ``"<Label> '<name or id>'"``.
-
     2026-11-02: rows replayed against two labels (``AFFECTS`` and an indicator's ``EXPLOITS``,
     to ``Vulnerability`` and to ``CVE``) count once, in the ``int`` value when both statements
     were written and in ``failed`` when either failed (they counted once per statement, so a
@@ -653,9 +646,6 @@ class RelationshipBatchResult(int):
     """
 
     failed: int
-    curated_sent: int
-    curated_matched: int
-    curated_missing: Tuple[str, ...]
     created: int
     unknown_type: int
 
@@ -663,24 +653,14 @@ class RelationshipBatchResult(int):
         cls,
         written: int,
         failed: int = 0,
-        curated_sent: int = 0,
-        curated_matched: int = 0,
-        curated_missing: Sequence[str] = (),
         created: int = 0,
         unknown_type: int = 0,
     ) -> "RelationshipBatchResult":
         obj = super().__new__(cls, int(written))
         obj.failed = int(failed)
-        obj.curated_sent = int(curated_sent)
-        obj.curated_matched = int(curated_matched)
-        obj.curated_missing = tuple(curated_missing)
         obj.created = int(created)
         obj.unknown_type = int(unknown_type)
         return obj
-
-
-# 2026-10 (curated packages): how many names of missing ends one batch reports.
-CURATED_MISSING_SAMPLE = 20
 
 
 def _relationships_created(summary: Any) -> int:
@@ -688,47 +668,6 @@ def _relationships_created(summary: Any) -> int:
     no such count (a test double)."""
     value = getattr(getattr(summary, "counters", None), "relationships_created", None)
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
-def _curated_matched_count(result: Any, sent: int) -> int:
-    """The ``count(r) AS matched`` a curated template returns, at most ``sent`` (2026-10).
-
-    A driver result always carries it; a result without one (a test double) keeps the earlier
-    reading, every row sent counts as written.
-    """
-    record = result.single() if hasattr(result, "single") else None
-    try:
-        value = record["matched"] if record is not None else None
-    except (KeyError, IndexError, TypeError):
-        value = None
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return min(value, sent)
-    return sent
-
-
-# ``(label, key, row field)`` of the subject and the object a curated template MATCHes.
-_CuratedEnds = Tuple[Tuple[str, str, str], Tuple[str, str, str]]
-
-
-def _curated_missing_query(subject: Tuple[str, str, str], obj: Tuple[str, str, str]) -> str:
-    """Read-only Cypher naming the ends a curated template's rows did not find (2026-10).
-
-    ``subject`` / ``obj`` are ``(label, key, row field)`` of the template's two MATCHes. Each
-    returned row has the missing subject and / or object (the other column is null), bounded
-    by ``$limit``.
-    """
-    (s_label, s_key, s_field), (o_label, o_key, o_field) = subject, obj
-    _validate_label(s_label)
-    _validate_label(o_label)
-    return (
-        "UNWIND $rows AS row "
-        f"OPTIONAL MATCH (s:{s_label} {{{s_key}: row.{s_field}}}) "
-        f"OPTIONAL MATCH (o:{o_label} {{{o_key}: row.{o_field}}}) "
-        "WITH row, s, o WHERE s IS NULL OR o IS NULL "
-        f"RETURN CASE WHEN s IS NULL THEN row.{s_field} END AS subject, "
-        f"CASE WHEN o IS NULL THEN row.{o_field} END AS object "
-        "LIMIT $limit"
-    )
 
 
 MAX_RETRIES = 5
@@ -1369,25 +1308,40 @@ def _strip_other_edges(
 def _curated_claim_facts_query(label: str, key: str) -> str:
     """The statement of ``Neo4jClient.merge_curated_claim_facts`` for subjects of ``label`` keyed by ``key``
     (2026-12-19, S1b, build spec 0.2.3, S1-4.3): per row the strip of the attribute's facts (``row.prefix``) from
-    every ``SOURCED_FROM`` edge of the subject, then the add of each group's facts on the subject's edge to its
-    curated source, then the size of those edges' lists (0.2.4). One row back per subject found."""
+    every ``SOURCED_FROM`` edge of the subject and (2026-12-24) from the curated claim edges of every other node of the
+    label, then the add of each group's facts on the subject's edge to its curated source, then the size of those
+    edges' lists (0.2.4). One row back per subject found."""
     _validate_label(label)
     _validate_prop_name(key)
     sizes = (
         f"size(_l) > {link_records.LARGE_LIST_ENTRIES} OR reduce(_b = 0, _x IN _l | _b + size(_x)) > "
         f"{link_records.MAX_LIST_BYTES} OR any(_x IN _l WHERE size(_x) > {link_records.MAX_ENTRY_BYTES})"
     )
+    level = f"""CASE WHEN _fo.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
+            THEN {_facts_level("_fo")} ELSE _fo.tlp END"""
     return f"""
 UNWIND $rows AS row
-MATCH (n:{label} {{{key}: row.key}})
+OPTIONAL MATCH (n:{label} {{{key}: row.key}})
+CALL (n, row) {{
+    MATCH (_other:{label})-[_fo:SOURCED_FROM]->(_fsrc:Source)
+    WHERE _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER} AND (n IS NULL OR _other <> n)
+      AND _fo.link_facts IS NOT NULL AND any(_x IN _fo.link_facts WHERE _x STARTS WITH row.prefix)
+    SET _fo.link_facts = [_lf IN [[_x IN _fo.link_facts WHERE NOT _x STARTS WITH row.prefix]] |
+        CASE WHEN size(_lf) = 0 THEN null ELSE _lf END][0]
+    SET _fo.tlp = {level}, _fo.updated_at = datetime()
+    WITH _other, _fo
+    WHERE _fo.record_tlps IS NULL AND _fo.link_facts IS NULL
+    DELETE _fo
+    SET _other.{link_records.SOURCED_REMOVED_AT} = datetime()
+}}
+WITH n, row
+WHERE n IS NOT NULL
 CALL (n, row) {{
     MATCH (n)-[_fo:SOURCED_FROM]->(_fsrc:Source)
     WHERE _fo.link_facts IS NOT NULL AND any(_x IN _fo.link_facts WHERE _x STARTS WITH row.prefix)
     SET _fo.link_facts = [_lf IN [[_x IN _fo.link_facts WHERE NOT _x STARTS WITH row.prefix]] |
         CASE WHEN size(_lf) = 0 THEN null ELSE _lf END][0]
-    SET _fo.tlp = CASE WHEN _fo.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
-            THEN {_facts_level("_fo")} ELSE _fo.tlp END,
-        _fo.updated_at = datetime()
+    SET _fo.tlp = {level}, _fo.updated_at = datetime()
     WITH n, _fo, _fsrc
     WHERE _fo.record_tlps IS NULL AND _fo.link_facts IS NULL AND NOT _fsrc.source_id IN [_g IN row.groups | _g.source]
     DELETE _fo
@@ -5610,12 +5564,38 @@ class Neo4jClient:
         self.__dict__["_link_input_seen"] = set()
         return counts
 
+    def _curated_subjects(self, label: str, key: str, values: Sequence[str]) -> Optional[Dict[str, str]]:
+        """For the subject names *values* that no node of *label* has: the node an enrichment merge folded the name into
+        (``merged_from``; a name two nodes hold is left out), by the rules the report links and the family links read
+        (``report_links.merged_actor_names``, ``folded_family_names``; 2026-12-24). None when a read failed for good
+        (logged by its type only). Only ``ThreatActor`` and ``Malware`` nodes are merged."""
+        reads = {
+            "ThreatActor": (report_links.CYPHER_LINK_ACTORS_READ, {}),
+            "Malware": (report_links.CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": report_links.MITRE_SOURCE}),
+        }
+        if key != "name" or label not in reads:
+            return {}
+
+        by_name = f"MATCH (n:{label}) WHERE n.name IN $names RETURN n.name AS name"
+        try:
+            missing = set(values) - {row["name"] for row in self.run_strict(by_name, {"names": list(values)})}
+            folded = self.run_strict(*reads[label]) if missing else []
+        except Exception as e:  # noqa: BLE001 — named by its type only
+            logger.error("[CURATED-FACTS] the %s subjects could not be read: %s", label, type(e).__name__)
+            return None
+        if label == "Malware":
+            into = report_links.folded_family_names(folded)
+        else:
+            into = report_links.merged_actor_names(folded)[1]
+        return {name: into[name] for name in missing if name in into}
+
     def merge_curated_claim_facts(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
         """Write the claims of curated package attributes as facts on curated claim edges (2026-12-19, S1b, build spec
         0.2.3, S1-4.3): per row (one package attribute: its record key ``a``, its ``subject`` as ``[label, key,
         value]`` and its claim ``facts``, ``run_misp_to_neo4j._curated_claim_facts``), in one statement per batch:
 
-        * the attribute's facts are stripped from every ``SOURCED_FROM`` edge of the subject (item and curated edges);
+        * the attribute's facts are stripped from every ``SOURCED_FROM`` edge of the subject (item and curated edges)
+          and from the curated edges of every other node of the label (2026-12-24: the attribute's value was edited);
           a curated edge recomputes its ``tlp`` from the facts left; an edge left with no fact and no record entry is
           deleted, unless the row writes to it again;
         * the new facts are added, per curated source, on the subject's edge to that source:
@@ -5624,10 +5604,12 @@ class Neo4jClient:
           (``[]``: checks 8 and 12b), ``link_facts``, ``tlp`` (the strictest level of its facts, ``_facts_level``),
           ``updated_at``, ``src_uuid`` and ``trg_uuid``. No ``record_tlps``, ``zones`` or ``raw_data``.
 
-        The subject is matched, never created: a row whose subject is not in the graph writes nothing (counted in
-        ``attributes_subject_missing`` and, by its facts, ``claims_subject_missing``). A list left above a bound of
-        0.2.4 is logged (``_note_link_input_sizes``). Returns the counts (and ``attributes_failed`` for the rows of a
-        batch that failed for good). Never logs a name, a fact or a claim."""
+        The subject is matched, never created: the node of its name, else (2026-12-24) the node the enrichment merges
+        folded that name into (``_curated_subjects``), so a claim tightened or withdrawn in MISP reaches the graph
+        after a merge. A row whose subject is not in the graph adds nothing (counted in ``attributes_subject_missing``
+        and, by its facts, ``claims_subject_missing``). A list left above a bound of 0.2.4 is logged
+        (``_note_link_input_sizes``). Returns the counts (and ``attributes_failed`` for the rows of a batch that
+        failed for good). Never logs a name, a fact or a claim."""
         out = {
             "attributes_written": 0,
             "attributes_subject_missing": 0,
@@ -5650,18 +5632,25 @@ class Neo4jClient:
                 if source and source_registry.is_curated_source(source):
                     by_source.setdefault(source, []).append(dict(fact, f=source))
             groups = []
-            claims = 0
             for source in sorted(by_source):
                 facts, _prefixes = link_records.fact_inputs(by_source[source], [a])
-                if not facts:
-                    continue
-                claims += len(facts)
-                src_uuid, trg_uuid = edge_endpoint_uuids(label, {key: value}, "Source", {"source_id": source})
-                groups.append({"source": source, "facts": facts, "src_uuid": src_uuid, "trg_uuid": trg_uuid})
+                if facts:
+                    groups.append({"source": source, "facts": facts})
+            claims = sum(len(group["facts"]) for group in groups)
             by_subject.setdefault((label, key), []).append(
                 {"idx": idx, "key": value, "prefix": link_records.fact_prefix(a), "groups": groups, "claims": claims}
             )
         for (label, key), batch in sorted(by_subject.items()):
+            nodes = self._curated_subjects(label, key, [row["key"] for row in batch])
+            if nodes is None:
+                out["attributes_failed"] += len(batch)
+                continue
+            for row in batch:
+                row["key"] = nodes.get(row["key"], row["key"])
+                for group in row["groups"]:
+                    group["src_uuid"], group["trg_uuid"] = edge_endpoint_uuids(
+                        label, {key: row["key"]}, "Source", {"source_id": group["source"]}
+                    )
             sizes: List[Dict[str, Any]] = []
             ok, _attempted = _execute_batch_with_retry(
                 self.driver,
@@ -6396,7 +6385,7 @@ class Neo4jClient:
         extra_props: Dict[str, Any] = {
             "aliases": aliases,
             "uses_techniques": uses_techniques,
-            # 2026-10 (R6): MITRE group → software claims → USES_MALWARE / USES_TOOL (build_relationships 2b/2c)
+            # 2026-10 (R6): MITRE group → software claims → USES_MALWARE / USES_TOOL (the link compiler)
             "uses_malware": data.get("uses_malware", []) or [],
             "uses_tools": data.get("uses_tools", []) or [],
         }
@@ -7362,14 +7351,13 @@ class Neo4jClient:
         ``link_levels`` (the run's levels map, ``link_tlp.load_link_levels``; a ref not in it is white). The label,
         confidence, ``cited_ids`` and ``imported_at`` follow the open-view rule (``open_view_set``), and ``tlp`` is
         the least level among the link's assertions (``link_tlp_set``, with the report join for the kinds of
-        ``link_tlp.STATING_JOIN``). A curated claim's level goes to ``claim_tlps``.
+        ``link_tlp.STATING_JOIN``).
 
         Each UNWIND query runs in its own try/except so earlier groups still commit if a
         later group fails. Returns a ``RelationshipBatchResult``: as an ``int`` it is the
         sum of row counts for the groups that were written; its ``failed`` attribute is the
         number of rows belonging to groups that failed permanently (non-retryable error or
-        retries exhausted) and were therefore not written. For the curated templates the sum
-        holds only the rows that found both ends (2026-10, see ``RelationshipBatchResult``).
+        retries exhausted) and were therefore not written.
         """
         if not self.driver or not relationships:
             return RelationshipBatchResult(0)
@@ -7389,11 +7377,6 @@ class Neo4jClient:
         tgt_ind_rows: List[Dict[str, Any]] = []
         tgt_vuln_rows: List[Dict[str, Any]] = []
         expl_rows: List[Dict[str, Any]] = []
-        # 2026-10 (curated packages): MITRE-style claims of a curated source
-        uses_malware_rows: List[Dict[str, Any]] = []
-        uses_tool_rows: List[Dict[str, Any]] = []
-        actor_exploits_rows: List[Dict[str, Any]] = []
-        malware_exploits_rows: List[Dict[str, Any]] = []
 
         _dropped_rels = 0
         # 2026-11-28 (build spec B37): rows of a type, or of a type and end, no group below writes, by
@@ -7436,8 +7419,7 @@ class Neo4jClient:
             # ``r.sources`` / ``r.source_refs``.
             row_source = source_registry.canonical_source_id(rel.get("source") or source_id) or "misp"
             row_refs = [str(x) for x in (rel.get("source_refs") or []) if x is not None and str(x).strip()]
-            # 2026-11-29 (feed-link levels): the row's level and kind (``link_tlp``); a curated row is "C" whatever
-            # it states (the curated groups below set it).
+            # 2026-11-29 (feed-link levels): the row's level and kind (``link_tlp``).
             row_tlp = _row_link_tlp(rel.get("tlp"))
             row_kind = str(rel.get("kind") or "") or link_tlp.row_kind(row_source, row_refs)
             # 2026-10 (explainability): the technique ids the source cited that ATT&CK revoked into
@@ -7561,36 +7543,6 @@ class Neo4jClient:
                     )
                 else:
                     _dropped_rels += 1
-            elif rt in ("USES_MALWARE", "USES_TOOL") or (
-                rt == "EXPLOITS" and rel.get("from_type") in ("ThreatActor", "Malware")
-            ):
-                # 2026-10 (curated packages): actor → malware / tool, actor or malware → CVE.
-                # Exact canonical names (canonicalised above); objects are MATCHed, never created.
-                subject = nonempty_graph_string(fk.get("name"))
-                if rt == "USES_MALWARE":
-                    obj, rows_out, obj_field = nonempty_graph_string(tk.get("name")), uses_malware_rows, "malware"
-                elif rt == "USES_TOOL":
-                    obj, rows_out, obj_field = nonempty_graph_string(tk.get("mitre_id")), uses_tool_rows, "tool"
-                else:
-                    obj = normalize_cve_id_for_graph(tk.get("cve_id"))
-                    rows_out = actor_exploits_rows if rel.get("from_type") == "ThreatActor" else malware_exploits_rows
-                    obj_field = "cve_id"
-                if subject and obj:
-                    rows_out.append(
-                        {
-                            "subject": subject,
-                            obj_field: obj,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            "match_type": rel.get("match_type"),
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
             elif rt == "EXPLOITS":
                 iv = nonempty_graph_string(fk.get("value"))
                 cid = normalize_cve_id_for_graph(tk.get("cve_id"))
@@ -7641,24 +7593,9 @@ class Neo4jClient:
         # Rows belonging to groups that failed permanently; surfaced to the caller through
         # ``RelationshipBatchResult.failed`` so the loss is accounted for, not only logged.
         failed = 0
-        # 2026-10 (curated packages): rows sent to / matched by the curated templates, and a
-        # sample of the ends they did not find (``RelationshipBatchResult.curated_*``).
-        curated_sent = 0
-        curated_matched = 0
-        curated_missing: List[str] = []
         # 2026-11-02: relationships the statements created, from Neo4j's counters
         # (``RelationshipBatchResult.created``).
         created = 0
-
-        # Curated rows are "C" whatever the dispatch computed.
-        for _curated_rows in (
-            uses_malware_rows,
-            uses_tool_rows,
-            actor_exploits_rows,
-            malware_exploits_rows,
-        ):
-            for _row in _curated_rows:
-                _row["kind"] = "C"
 
         # Canonical write clause shared by every batch-relationship template below (2026-11-29, ``link_tlp``):
         # ``split_with`` splits the row's assertion by level and computes the link's new lists; the first SET writes
@@ -7666,10 +7603,7 @@ class Neo4jClient:
         # ownership marker; the second SET computes ``tlp`` from the lists just written. Every list is a sorted set
         # and the events are capped by the fixed rule (``relationship_provenance.capped_event_ids``).
         #
-        # 2026-10 (curated packages, label takeover fix): a curated claim never relabels a link that already has an
-        # open assertion: it sets its label and 0.85 on a link it creates (open-view mode ``create``). The feed
-        # templates keep the stronger evidence (mode ``max``: a weaker later row never lowers an edge). The curated
-        # most-restrictive ``r.tlp`` (2026-10) is gone: a claim's level is its ``claim_tlps`` entry, and ``tlp`` is the
+        # The templates keep the stronger evidence (mode ``max``: a weaker later row never lowers an edge); ``tlp`` is the
         # least level among all assertions. ``fixed_label`` (``cve_tag`` on the indicator EXPLOITS) is set by every
         # write that may set the label.
         def _set_clause(
@@ -7678,14 +7612,13 @@ class Neo4jClient:
             merge: str,
             *,
             kind: Optional[Tuple[str, str, str]] = None,
-            curated: bool = False,
             fixed_label: Optional[str] = None,
         ) -> str:
             view = _rel_prov.open_view_set(
                 "r",
                 fixed_label or "row.match_type",
                 "row.confidence",
-                "create" if curated else "max",
+                "max",
                 label_mode="explicit" if fixed_label else None,
                 cited="row.cited_ids",
                 times=("imported_at",),
@@ -7706,7 +7639,6 @@ class Neo4jClient:
                 f"            r.src_uuid = coalesce(r.src_uuid, {src_var}.uuid),\n"
                 f"            r.trg_uuid = coalesce(r.trg_uuid, {trg_var}.uuid)\n"
                 "        SET " + _rel_prov.link_tlp_set("r", kind, src_var, trg_var),
-                returns="r" if curated else None,
             )
 
         # Attribution edge: Campaign → Technique
@@ -7773,79 +7705,6 @@ class Neo4jClient:
         {_set_clause("i", "v", "MERGE (i)-[r:EXPLOITS]->(v)", fixed_label='"cve_tag"')}
         """
 
-        # 2026-10 (curated packages): exact canonical names on both ends — never aliases (aliases
-        # are rehydrated from MISP tags; matching on them under a curated label would be the
-        # forgery vector build_relationships Q2 branch 3 was removed for). Only curated-package
-        # rows reach these four templates; their label and confidence are written on creation only
-        # (``_set_clause(curated=True)``), and each returns ``count(r)``: a claim whose subject or
-        # object is not in the graph matches nothing, and only matched rows count as written.
-        q_actor_uses_malware = f"""
-        UNWIND $rows AS row
-        MATCH (a:ThreatActor {{name: row.subject}})
-        MATCH (m:Malware {{name: row.malware}})
-        {_set_clause("a", "m", "MERGE (a)-[r:USES_MALWARE]->(m)", curated=True)}
-        RETURN count(r) AS matched
-        """
-        q_actor_uses_tool = f"""
-        UNWIND $rows AS row
-        MATCH (a:ThreatActor {{name: row.subject}})
-        MATCH (t:Tool {{mitre_id: row.tool}})
-        {_set_clause("a", "t", "MERGE (a)-[r:USES_TOOL]->(t)", curated=True)}
-        RETURN count(r) AS matched
-        """
-        q_actor_exploits = f"""
-        UNWIND $rows AS row
-        MATCH (a:ThreatActor {{name: row.subject}})
-        MATCH (c:CVE {{cve_id: row.cve_id}})
-        {_set_clause("a", "c", "MERGE (a)-[r:EXPLOITS]->(c)", curated=True)}
-        RETURN count(r) AS matched
-        """
-        q_malware_exploits = f"""
-        UNWIND $rows AS row
-        MATCH (m:Malware {{name: row.subject}})
-        MATCH (c:CVE {{cve_id: row.cve_id}})
-        {_set_clause("m", "c", "MERGE (m)-[r:EXPLOITS]->(c)", curated=True)}
-        RETURN count(r) AS matched
-        """
-
-        # The curated templates by batch label, with the (label, key, row field) of the two ends
-        # each MATCHes: ``_run_rows`` counts their matched rows and names the ends not found.
-        _actor = ("ThreatActor", "name", "subject")
-        _cve = ("CVE", "cve_id", "cve_id")
-        curated_ends: Dict[str, _CuratedEnds] = {
-            "USES_MALWARE_curated": (_actor, ("Malware", "name", "malware")),
-            "USES_TOOL_curated": (_actor, ("Tool", "mitre_id", "tool")),
-            "EXPLOITS_actor_cve": (_actor, _cve),
-            "EXPLOITS_malware_cve": (("Malware", "name", "subject"), _cve),
-        }
-
-        def _record_curated(session: Any, label: str, rows: List[Dict], matched: int) -> None:
-            """Count a curated batch; when rows found no link, name the ends that are missing.
-
-            Never raises: the batch is written, and a failed name lookup loses only the sample.
-            """
-            nonlocal curated_sent, curated_matched
-            ends = curated_ends[label]
-            curated_sent += len(rows)
-            curated_matched += matched
-            if matched >= len(rows) or len(curated_missing) >= CURATED_MISSING_SAMPLE:
-                return
-            try:
-                result = session.run(
-                    _curated_missing_query(*ends), rows=rows, limit=CURATED_MISSING_SAMPLE, timeout=_REL_QUERY_TIMEOUT
-                )
-                for record in result:
-                    for (end_label, _key, _field), column in zip(ends, ("subject", "object"), strict=True):
-                        value = record[column]
-                        name = f"{end_label} {str(value)!r}"
-                        if value is not None and name not in curated_missing:
-                            curated_missing.append(name)
-            except Exception as e:
-                logger.warning(
-                    "[CURATED] could not name the missing ends of batch %s: %s: %s", label, type(e).__name__, e
-                )
-            del curated_missing[CURATED_MISSING_SAMPLE:]
-
         def _run_rows(
             session: Any, label: str, query: str, rows: List[Dict[str, Any]], *, count_rows: bool = True
         ) -> bool:
@@ -7875,22 +7734,13 @@ class Neo4jClient:
             for attempt in range(max_retries + 1):
                 try:
                     result = session.run(query, rows=rows, link_levels=levels_param, timeout=_REL_QUERY_TIMEOUT)
-                    if label not in curated_ends:
-                        # 2026-10-16: read this group's result here. The groups share one session:
-                        # unread, its execution error was raised by the next group's run() (and
-                        # retried or counted as that group's) or, for the last group, logged by the
-                        # session's close and the rows counted as written.
-                        created += _relationships_created(result.consume())
-                        if count_rows:
-                            total += len(rows)
-                        return True
-                    # 2026-10 (curated packages): a curated row whose subject or object is not in
-                    # the graph matches nothing, so the template's count(r), not the rows sent,
-                    # is what was written.
-                    matched = _curated_matched_count(result, len(rows))
-                    created += _relationships_created(result.consume() if hasattr(result, "consume") else None)
-                    total += matched
-                    _record_curated(session, label, rows, matched)
+                    # 2026-10-16: read this group's result here. The groups share one session:
+                    # unread, its execution error was raised by the next group's run() (and
+                    # retried or counted as that group's) or, for the last group, logged by the
+                    # session's close and the rows counted as written.
+                    created += _relationships_created(result.consume())
+                    if count_rows:
+                        total += len(rows)
                     return True
                 except Exception as e:
                     last_exc = e
@@ -7968,30 +7818,18 @@ class Neo4jClient:
                 query_pause()
                 expl_cve_ok = _run_rows(session, "EXPLOITS_cve", q_expl_cve, expl_rows, count_rows=False)
                 _count_replayed(expl_rows, expl_vuln_ok and expl_cve_ok)
-            for _label, _query, _rows in (
-                ("USES_MALWARE_curated", q_actor_uses_malware, uses_malware_rows),
-                ("USES_TOOL_curated", q_actor_uses_tool, uses_tool_rows),
-                ("EXPLOITS_actor_cve", q_actor_exploits, actor_exploits_rows),
-                ("EXPLOITS_malware_cve", q_malware_exploits, malware_exploits_rows),
-            ):
-                if _rows:
-                    query_pause()
-                    _run_rows(session, _label, _query, _rows)
 
         if failed:
             logger.warning(
                 "Relationship batch: %s of %s rows not written for source %s (permanent batch failures; "
                 "see the [BATCH-PERMANENT-FAILURE] lines above)",
                 failed,
-                total + failed + curated_sent - curated_matched,
+                total + failed,
                 source_id,
             )
         return RelationshipBatchResult(
             total,
             failed,
-            curated_sent,
-            curated_matched,
-            curated_missing,
             created=created,
             unknown_type=sum(unknown_types.values()),
         )

@@ -29,7 +29,9 @@ Malware->Technique draw each of their inputs: ATT&CK's list of the node, reports
 (some by a revoked id), a technique tag on the actor's own attributes, and curated claims, re-tagged, changed and
 withdrawn. An OTX attribute carries its pulse's techniques too (``rt`` in its comment, and at times a list under
 ATT&CK's own key ``t``), which states nothing. K12 ``USES_TECHNIQUE`` Indicator->Technique draws reports that list
-indicators and name techniques; the indicators' own ``attack_ids`` state nothing.
+indicators and name techniques; the indicators' own ``attack_ids`` state nothing. K3 ``USES_MALWARE``, K4 ``USES_TOOL``,
+K10 and K11 ``EXPLOITS`` (from a ThreatActor, from a Malware) draw curated claims, and the first two ATT&CK's lists of
+the actor (a malware name in any case).
 
 Then, after one clean pass (share 1, no fault):
 
@@ -52,7 +54,7 @@ test, the source-tag edits) guard that class on every PR.
 
 K7 draws one more change (2026-12-22; K12 too, 2026-12-23): a pulse's list drops an indicator whose record still cites it,
 as OTX drops an IPv4 address about 30 days after publication; the links to the pulse's CVEs and techniques stay
-(``cited_report``). While no pass has failed since the last build, every link of K7, K12, K13 and K15 is fresh after a clean settle, visited or not (the scenarios
+(``cited_report``). While no pass has failed since the last build, every link of K7, K12, K13, K15, K3, K4, K10 and K11 is fresh after a clean settle, visited or not (the scenarios
 hold no entry a read skips; ``test_link_compiler_model_neo4j`` draws such entries). The test after the scenarios
 requires that they drew such indicators.
 
@@ -109,7 +111,7 @@ import random
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -155,7 +157,8 @@ K5, K6, K7 = KINDS
 K1, K2, K16 = hist.named("K1", "K2", "K16")  # stated by ATT&CK's own records alone
 K13, K15 = TECHNIQUE_KINDS = hist.named("K13", "K15")  # by ATT&CK's list, the OTX reports and the node's facts
 (K12,) = hist.named("K12")  # by the OTX reports alone, with ``cited_report`` as K7
-ATTACK_KINDS = (K1, K2, K16, K13, K15)  # the kinds that read a record of ATT&CK
+K3, K4, K10, K11 = CLAIM_KINDS = hist.named("K3", "K4", "K10", "K11")  # by curated claims; K3, K4 by ATT&CK's lists too
+ATTACK_KINDS = (K1, K2, K16, K13, K15, K3, K4)  # the kinds that read a record of ATT&CK
 PULSE_KINDS = (K5, K6, K7, K13, K15, K12)  # the kinds whose world holds OTX reports
 CITING_KINDS = (K7, K12)  # the kinds that link an indicator a report let go of (``cited_report``)
 # The mixed scenarios (2026-12-22): the inputs of every kind in one graph, every kind built, settled as the sync calls
@@ -343,7 +346,14 @@ def _attack_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: st
     meta: Dict[str, Any] = {}
     tags = [f"attack-domain:{'ics' if rng.random() < 0.15 else 'enterprise'}"]
     if what[-3:] in ("act", "mal"):
-        meta = {"t": _named_techniques(rng)}
+        # The software lists of a ThreatActor (2026-12-23): one name in another case, one that is no node.
+        if K13 in kinds and what.endswith("_act") or K15 in kinds and what.endswith("_mal"):
+            meta["t"] = _named_techniques(rng)
+        if K3 in kinds and what.endswith("_act"):
+            named = rng.sample([*FAMILIES, "fuzzfam-none"], rng.randint(1, 3))
+            meta["m"] = [x.title() if rng.random() < 0.3 else x for x in named]
+        if K4 in kinds and what.endswith("_act"):
+            meta["s"] = rng.sample([*TOOLS, "S9999"], rng.randint(1, 3))
     elif what.endswith("_tac"):
         tags.append(f"mitre-tactic:{PHASES[TACTICS.index(value)] if rng.random() < 0.8 else rng.choice(PHASES)}")
     elif what.endswith("_too"):
@@ -352,6 +362,17 @@ def _attack_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: st
     elif value in PHASED or K1 in kinds:
         meta = {"p": [p.title() if rng.random() < 0.2 else p for p in rng.sample(PHASES, rng.randint(1, 2))]}
     return Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), rng.choice(LEVELS), meta, tags)
+
+
+# The curated claims of the kinds no other input names (2026-12-23): the predicate, the ends, one that is no node.
+_CLAIMED = {
+    "cur_act": (
+        (K3, "uses_malware", [*FAMILIES, "fuzzfam-none"]),
+        (K4, "uses_tool", [*TOOLS, "S9999"]),
+        (K10, "exploits", [*CVES, "CVE-2026-7999"]),
+    ),
+    "cur_mal": ((K11, "exploits", [*CVES, "CVE-2026-7999"]),),
+}
 
 
 def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, value: str) -> Attr:
@@ -370,8 +391,14 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
     if what == "otx_cve":
         return Attr(inputs.uuid(), what, value, event, level, {"pulse_id": rng.choice(PIDS)})
     if what.startswith("cur_"):
-        verb = {"cur_act": "uses_technique", "cur_mal": "implements_technique"}[what]
-        claims = [{"p": verb, "o": t, "id": f"c{rng.randint(1, 3)}"} for t in _named_techniques(rng, 0)]
+        claims = []
+        if (K13 if what == "cur_act" else K15) in kinds:
+            verb = {"cur_act": "uses_technique", "cur_mal": "implements_technique"}[what]
+            claims = [{"p": verb, "o": t, "id": f"c{rng.randint(1, 3)}"} for t in _named_techniques(rng, 0)]
+        for kind, verb, ends in _CLAIMED[what]:
+            if kind in kinds:
+                named = rng.sample(ends, rng.randint(0, min(3, len(ends))))
+                claims += [{"p": verb, "o": x, "id": f"c{rng.randint(4, 6)}"} for x in named]
         return Attr(inputs.uuid(), what, value, event, level, {"c": claims} if claims else {})
     tags = [f"threat-actor:{rng.choice(ACTORS)}"] if what.endswith("_mal") and rng.random() < 0.5 else []
     meta = _node_meta(rng) if what.startswith("otx") else {}
@@ -387,7 +414,9 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
 def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = None) -> Inputs:
     """The MISP inputs of *kinds*: the attributes each of them reads, and pulses that name the ends of all of them."""
     inputs = inputs if inputs is not None else Inputs()
-    assert kinds and set(kinds) <= {*PULSE_KINDS, *ATTACK_KINDS}, "a kind without inputs of its own has no scenario"
+    assert kinds and set(kinds) <= {*PULSE_KINDS, *ATTACK_KINDS, *CLAIM_KINDS}, (
+        "a kind without inputs of its own has no scenario"
+    )
 
     def add(what: str, value: str) -> None:
         attr = _new_attr(rng, inputs, kinds, what, value)
@@ -438,10 +467,43 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
             for other in (f"mit_{what}", f"misp_{what}", f"cur_{what}"):
                 if rng.random() < 0.6:
                     add(other, v)
+    _claim_inputs(rng, kinds, inputs, add)
     if set(kinds) & set(PULSE_KINDS):
         for pid in PIDS[:3]:
             inputs.pulses[pid] = _pulse(rng, kinds, pid)
     return inputs
+
+
+def _claim_inputs(rng: random.Random, kinds: hist.Kinds, inputs: Inputs, add: Callable[[str, str], None]) -> None:
+    """The attributes of K3, K4, K10 and K11 (2026-12-23): the start nodes with their claims and, for K3 and K4,
+    ATT&CK's list, and the end nodes. No OTX attribute: a graph without an OTX report would refuse its settle (0.6).
+    An attribute the world holds already (a mixed scenario's) is not drawn twice."""
+    held = {(a.kind, a.value) for a in inputs.attrs.values()}
+
+    def once(what: str, value: str) -> None:
+        if (what, value) not in held:
+            add(what, value)
+
+    if {K3, K4, K10} & set(kinds):
+        for v in ACTORS:
+            once("misp_act", v)
+            if {K3, K4} & set(kinds) and rng.random() < 0.8:
+                once("mit_act", v)
+            if rng.random() < 0.8:
+                once("cur_act", v)
+    if K3 in kinds:
+        for v in FAMILIES:
+            once("mit_mal", v)
+    if K4 in kinds:
+        for v in TOOLS:
+            once("mit_too", v)
+    if K11 in kinds:
+        for v in FAMILIES:
+            once("misp_mal", v)
+            once("cur_mal", v)
+    if {K10, K11} & set(kinds):
+        for v in CVES:
+            once("misp_cve", v)
 
 
 def _pulse(rng: random.Random, kinds: hist.Kinds, pid: str) -> Pulse:
@@ -585,8 +647,8 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         listed = [a for _, a in sorted(inputs.attrs.items()) if a.of_attack and a.kind.startswith("mit") and a.meta]
         if listed:
             attr = rng.choice(listed)
-            (key, claims) = next(iter(attr.meta.items()))
-            attr.meta = {key: claims[1:]} if len(claims) > 1 else {}
+            key = next(iter(attr.meta)) if len(attr.meta) == 1 else rng.choice(sorted(attr.meta))
+            attr.meta = {k: v[1:] if k == key else v for k, v in attr.meta.items() if k != key or len(v) > 1}
             change.attrs.add(attr.uuid)
             change.gap13.add(WITHDRAWN)
             return
@@ -812,6 +874,10 @@ _VALUES = {
     K13: (ACTORS, IMPLEMENTED),
     K15: (FAMILIES, IMPLEMENTED),
     K12: (DOMAINS, IMPLEMENTED),
+    K3: (ACTORS, FAMILIES),
+    K4: (ACTORS, TOOLS),
+    K10: (ACTORS, CVES),
+    K11: (FAMILIES, CVES),
 }
 
 
@@ -1018,7 +1084,7 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
                 "no link more open than fresh after a clean settle",
                 fault,
             )
-            for k in {*CITING_KINDS, *TECHNIQUE_KINDS} & set(kinds) if exact else ():
+            for k in {*CITING_KINDS, *TECHNIQUE_KINDS, *CLAIM_KINDS} & set(kinds) if exact else ():
                 # 2026-12-22: no change drawn here is one the settle of these kinds misses: every link is fresh, visited
                 # or not.
                 assert hist.differing({k: post[k]}, {k: fresh[k]}) == {}, ("the settle gives the build's links", k)
@@ -1151,6 +1217,28 @@ def test_s2_t6_the_technique_worlds_state_pairs_by_every_input(client, raw_drive
     tags = {("facts", "F"), ("facts", "R")} if name == "K13" else set()
     assert stated == by_id | tags
     assert by_id <= cited
+
+
+@pytest.mark.parametrize("name", [name for name in FUZZED if hist.NAMES[name] in CLAIM_KINDS])
+def test_s2_t6_the_claim_worlds_state_pairs_by_every_input(client, raw_driver, name):
+    """2026-12-23: in worlds drawn as the scenarios of *name* draw them, a curated claim states a pair, open and
+    restricted, and ATT&CK's list does (K3, K4), a pair of them by both."""
+    kind = hist.NAMES[name]
+    stated: Set[Tuple[str, str]] = set()
+    claims: Set[bool] = set()
+    both = 0
+    for n in range(10):
+        _reset(raw_driver)
+        inputs = _inputs(_rng(name, n), (kind,))
+        _write(_sync(client), raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+        for row in lc.debug_kind(client, kind, {"link_levels": client.read_link_levels()}):
+            of_pair = {(a["g"], a["kind"]) for a in row["assertions"]}
+            stated |= of_pair
+            both += len(of_pair) == 2
+            claims |= {a["level"] in link_tlp.PUBLIC_TLP for a in row["assertions"] if a["kind"] == "C"}
+    lists = {"K3": {("g2b", "F")}, "K4": {("g2c", "F")}}.get(name, set())
+    assert stated == {("facts", "C")} | lists and claims == {True, False}
+    assert both or not lists
 
 
 @pytest.mark.parametrize("name", [name for name in FUZZED if hist.NAMES[name] in CITING_KINDS])

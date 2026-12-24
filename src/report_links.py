@@ -483,18 +483,10 @@ class LinkContext:
         return None, None
 
 
-def build_link_context(
-    *,
-    reference: Optional[CanonicalReference],
-    revoked: RevokedAttackIds,
-    malware_rows: Iterable[Mapping[str, Any]] = (),
-    actor_rows: Iterable[Mapping[str, Any]] = (),
-    max_value_bytes: Optional[int] = None,
-    industry_aliases: Optional[Mapping[str, str]] = None,
-) -> LinkContext:
-    """The link context of one link pass from what the pass read: *malware_rows* (``CYPHER_FOLDED_FAMILIES_READ``:
-    ``name``, ``merged_from``, ``mitre``) and *actor_rows* (``CYPHER_LINK_ACTORS_READ``: ``name``, ``merged_from``),
-    with the canonical threat-actor *reference* (None when unavailable) and the revoked ATT&CK id map *revoked*."""
+def merged_actor_names(actor_rows: Iterable[Mapping[str, Any]]) -> Tuple[Set[str], Dict[str, str], int]:
+    """From the ``ThreatActor`` rows (``CYPHER_LINK_ACTORS_READ``: ``name``, ``merged_from``): the node names, each name
+    the actor alias merge folded (by its key) to the one node that holds it, and how many folded names two nodes hold
+    (left out)."""
     actor_nodes: Set[str] = set()
     holders: Dict[str, Set[str]] = {}
     for row in actor_rows:
@@ -509,7 +501,22 @@ def build_link_context(
             if key and key != node:
                 holders.setdefault(key, set()).add(node)
     merged_into = {key: next(iter(nodes)) for key, nodes in holders.items() if len(nodes) == 1}
-    ambiguous = sum(1 for nodes in holders.values() if len(nodes) > 1)
+    return actor_nodes, merged_into, sum(1 for nodes in holders.values() if len(nodes) > 1)
+
+
+def build_link_context(
+    *,
+    reference: Optional[CanonicalReference],
+    revoked: RevokedAttackIds,
+    malware_rows: Iterable[Mapping[str, Any]] = (),
+    actor_rows: Iterable[Mapping[str, Any]] = (),
+    max_value_bytes: Optional[int] = None,
+    industry_aliases: Optional[Mapping[str, str]] = None,
+) -> LinkContext:
+    """The link context of one link pass from what the pass read: *malware_rows* (``CYPHER_FOLDED_FAMILIES_READ``:
+    ``name``, ``merged_from``, ``mitre``) and *actor_rows* (``CYPHER_LINK_ACTORS_READ``: ``name``, ``merged_from``),
+    with the canonical threat-actor *reference* (None when unavailable) and the revoked ATT&CK id map *revoked*."""
+    actor_nodes, merged_into, ambiguous = merged_actor_names(actor_rows)
     folded = folded_family_names(row for row in malware_rows if isinstance(row, Mapping))
     return LinkContext(
         reference=reference,

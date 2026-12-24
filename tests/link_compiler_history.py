@@ -59,16 +59,21 @@ NAMES: Dict[str, link_tlp.Kind] = {
     "K13": ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
     "K15": ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
     "K12": ("USES_TECHNIQUE", "Indicator", "Technique"),
+    "K3": ("USES_MALWARE", "ThreatActor", "Malware"),
+    "K4": ("USES_TOOL", "ThreatActor", "Tool"),
+    "K10": ("EXPLOITS", "ThreatActor", "CVE"),
+    "K11": ("EXPLOITS", "Malware", "CVE"),
 }
-# The kinds whose pairs come from a list the node keeps (``tactic_phases``, ``uses_techniques``): the sync only adds to
-# it, so a claim MISP no longer holds stays (GAP-13, before S4).
-NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16", "K13", "K15")
+# The kinds whose pairs come from a list the node keeps (``tactic_phases``, ``uses_techniques``, ``uses_malware``,
+# ``uses_tools``): the sync only adds to it, so a claim MISP no longer holds stays (GAP-13, before S4).
+NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16", "K13", "K15", "K3", "K4")
 # The kinds that share a kind's inputs: those whose generators state a pair in the worlds the fuzz draws for it alone. A
 # one-kind scenario builds, settles, reads and checks them too. An indicator of a K5 world cites the report of its pair,
 # and the report names the malware, so a K5 world states K6 links (``cited_report``). No other: a K5 world has no
 # technique and no CVE, a K6 world no actor and no CVE, a K7 world no malware, a K1 world no sub-technique, a K2 world
 # no kill-chain phase, a K16 world neither, a K13 world no malware and no tool, a K15 world no actor and no tool, a K12
-# world no malware, no actor and no CVE (measured on drawn worlds by
+# world no malware, no actor and no CVE, a K3, K4, K10 or K11 world no report, no technique and the claims of its own
+# kind only (measured on drawn worlds by
 # ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
 SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {**{name: () for name in NAMES}, "K5": ("K6",)}
 MODEL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
@@ -85,10 +90,15 @@ _INDICATOR_TECHNIQUE_KIND = (
     "K7's two generators over the techniques the reports name; the fuzz draws its histories and "
     "tests/test_link_kinds_indicator_techniques_neo4j.py compares its generators with their Python model"
 )
+_CLAIM_KIND = (
+    "the generators of K16 (ATT&CK's list) and K5 (the facts) alone, no report join; the fuzz draws its histories and "
+    "tests/test_link_kinds_curated_claims_neo4j.py compares its generators with their Python models"
+)
 _OUTSIDE = {
     **dict.fromkeys(("K1", "K2", "K16"), _ATTACK_KIND),
     **dict.fromkeys(("K13", "K15"), _TECHNIQUE_KIND),
     "K12": _INDICATOR_TECHNIQUE_KIND,
+    **dict.fromkeys(("K3", "K4", "K10", "K11"), _CLAIM_KIND),
 }
 OUTSIDE: Dict[str, Dict[str, str]] = {"model": dict(_OUTSIDE), "real kinds": dict(_OUTSIDE)}
 Kinds = Sequence[link_tlp.Kind]

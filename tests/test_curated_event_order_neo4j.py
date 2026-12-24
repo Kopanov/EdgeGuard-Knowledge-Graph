@@ -403,9 +403,8 @@ def test_a_full_sync_into_an_empty_graph_attaches_every_claim(graph, importer, m
     ]
     assert processed[-1] == PACKAGE_EVENT and sorted(processed) == sorted(events), processed
     sent = sync.stats["curated_claims_attached"] + sync.stats["curated_claims_unattached"]
-    written = CLAIMS - len(TECHNIQUE_CLAIMS)
-    assert (len(TECHNIQUE_CLAIMS), written) == (8, 14)
-    assert (sync.stats["curated_claims_attached"], sent) == (written, written), [
+    assert (len(TECHNIQUE_CLAIMS), CLAIMS) == (8, 22)
+    assert (sync.stats["curated_claims_attached"], sent) == (CLAIMS, CLAIMS), [
         r.getMessage() for r in caplog.records if r.getMessage().startswith("[CURATED]")
     ]
     assert (sync.stats["curated_claims_not_held_back"], sync.stats["curated_claims_not_held_back_unattached"]) == (0, 0)

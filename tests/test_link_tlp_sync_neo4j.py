@@ -24,7 +24,6 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from build_rel_queries import assigned_queries  # noqa: E402
 from link_tlp_fixtures import (  # noqa: E402
     GREEN_OTX,
     WHITE_ICS,
@@ -41,7 +40,6 @@ from link_tlp_fixtures import (  # noqa: E402
 )
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
-import build_relationships  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
@@ -291,122 +289,6 @@ def test_an_open_write_keeps_the_stronger_evidence_rule(client, raw_driver, repo
     assert (r["match_type"], r["confidence_score"]) == ("malware_family", 0.8)
 
 
-# The object of a curated claim of each predicate, and its subject by label (a claim of ``implements_technique`` is a
-# malware's; ``exploits`` may be an actor's or a malware's).
-_CLAIM_OBJECTS = {
-    "USES_MALWARE": ("Malware", {"name": "itmalware"}),
-    "USES_TOOL": ("Tool", {"mitre_id": "S0002"}),
-    "EXPLOITS": ("CVE", {"cve_id": "CVE-2024-0001"}),
-}
-_CLAIM_SUBJECTS = {"ThreatActor": {"name": "itactor"}, "Malware": {"name": "itmalware"}}
-
-
-def _claim(ref_source, claim_id, tlp, package="coreideas", rel_type="USES_MALWARE", event="31", subject=None):
-    from source_registry import curated_label_for, format_source_ref
-
-    to_type, to_key = _CLAIM_OBJECTS[rel_type]
-    from_type = subject or "ThreatActor"
-    ref = format_source_ref(ref_source, claim_id) if claim_id else None
-    return {
-        "rel_type": rel_type,
-        "from_type": from_type,
-        "from_key": dict(_CLAIM_SUBJECTS[from_type]),
-        "to_type": to_type,
-        "to_key": to_key,
-        "confidence": 0.85,
-        "match_type": curated_label_for(package),
-        "source": ref_source,
-        "source_refs": [ref] if ref else [],
-        "misp_event_id": event,
-        "tlp": tlp,
-        "kind": "C",
-        "cited_ids": [],
-    }
-
-
-ACTOR_MALWARE = f"(:ThreatActor:{LABEL})-[r:USES_MALWARE]->(:Malware:{LABEL})"
-
-
-def test_a_white_galaxy_claim_and_an_amber_curated_claim_give_an_open_link(client, raw_driver, reports):
-    # L1-T9: the 35 mixed links.
-    _write(client, [_claim("misp_galaxy", "g1", "white"), _claim("coreideas", "c1", "amber")], reports)
-    r = _one(raw_driver, ACTOR_MALWARE)
-    assert r["claim_tlps"] == sorted(["white|misp_galaxy:g1", "amber|coreideas:c1"])
-    assert r["source_refs"] == ["misp_galaxy:g1"]
-    assert r["restricted_refs"] == ["amber|coreideas:c1"]
-    assert r["sources"] == ["misp_galaxy"]
-    assert r.get("tlp") is None
-    assert (r["match_type"], r["confidence_score"]) == ("coreideas_curated", 0.85)
-    assert r["misp_event_ids"] == ["31"] and r["restricted_event_ids"] == ["31"]
-
-
-@pytest.mark.parametrize("stated_by", ["attack_step", "weaker_label"])
-def test_a_curated_claim_never_relabels_a_link_with_an_open_assertion(client, raw_driver, reports, stated_by):
-    """A link another source states openly keeps its label and confidence when a white or an amber curated claim reaches
-    it; the claim adds its provenance. The two open assertions: ATT&CK's, written by the build's own step
-    (``mitre_explicit`` 0.95), and one written by hand with a confidence below the claim's 0.85. No writer gives this
-    kind the second one; it tells the rule from the feed templates' rule (the stronger evidence sets the label)."""
-    if stated_by == "attack_step":
-        with raw_driver.session() as session:
-            session.run(
-                f"MATCH (a:ThreatActor:{LABEL} {{name: 'itactor'}}), (s:Source:{LABEL} {{source_id: 'mitre_attck'}}) "
-                "SET a.uses_malware = ['itmalware'] CREATE (a)-[:SOURCED_FROM {source: 'mitre_attck', tlp: 'white', "
-                "source_refs: ['mitre_attck:G0001'], misp_event_ids: ['21'], edgeguard_managed: true}]->(s)"
-            ).consume()
-        (outer,), (inner,) = assigned_queries("_q2b_outer"), assigned_queries("_q2b_inner")
-        levels = {"link_levels": reports.as_param()}
-        assert build_relationships._safe_run_batched(client, "it", outer, inner, {}, "uses_malware", params=levels)
-        feed, ref, event, label = "mitre_attck", "mitre_attck:G0001", "21", ("mitre_explicit", 0.95)
-    else:
-        feed, ref, event, label = "alienvault_otx", W, "11", ("otx_pulse", 0.6)
-        with raw_driver.session() as session:
-            session.run(
-                f"MATCH (a:ThreatActor:{LABEL} {{name: 'itactor'}}), (m:Malware:{LABEL} {{name: 'itmalware'}}) "
-                "CREATE (a)-[:USES_MALWARE {edgeguard_managed: true, match_type: $label, confidence_score: $confidence, "
-                "sources: [$feed], source_refs: [$ref], misp_event_ids: [$event]}]->(m)",
-                feed=feed,
-                ref=ref,
-                event=event,
-                label=label[0],
-                confidence=label[1],
-            ).consume()
-    before = _one(raw_driver, ACTOR_MALWARE)
-    assert ((before["match_type"], before["confidence_score"]), before["sources"]) == (label, [feed])
-    _write(client, [_claim("coreideas", "c5", "white"), _claim("coreideas", "c6", "amber")], reports)
-    r = _one(raw_driver, ACTOR_MALWARE)
-    assert (r["match_type"], r["confidence_score"]) == label
-    assert r["sources"] == sorted([feed, "coreideas"])
-    assert r["source_refs"] == sorted([ref, "coreideas:c5"]) and r["restricted_refs"] == ["amber|coreideas:c6"]
-    assert r["claim_tlps"] == sorted(["white|coreideas:c5", "amber|coreideas:c6"]) and r.get("tlp") is None
-    assert sorted(r["misp_event_ids"]) == sorted([event, "31"])
-
-
-def test_a_reimport_at_white_moves_the_claim_ref(client, raw_driver, reports):
-    _write(client, [_claim("coreideas", "c1", "amber", event="31")], reports)
-    amber = _one(raw_driver, ACTOR_MALWARE)
-    assert (amber["sources"], amber["source_refs"], amber["tlp"]) == ([], [], "amber")
-    assert (amber["misp_event_ids"], amber["restricted_event_ids"]) == ([], ["31"])
-    _write(client, [_claim("coreideas", "c1", "white", event="32")], reports)
-    white = _one(raw_driver, ACTOR_MALWARE)
-    assert white["claim_tlps"] == ["white|coreideas:c1"]
-    assert (white["sources"], white["source_refs"], white.get("restricted_refs")) == (
-        ["coreideas"],
-        ["coreideas:c1"],
-        None,
-    )
-    assert white.get("tlp") is None
-    assert white["misp_event_ids"] == ["32", "31"] and white.get("restricted_event_ids") is None
-
-
-def test_a_claim_without_a_ref_is_keyed_by_its_source_at_the_most_restrictive_level(client, raw_driver, reports):
-    _write(client, [_claim("coreideas", None, "amber")], reports)
-    _write(client, [_claim("coreideas", None, "white")], reports)
-    r = _one(raw_driver, ACTOR_MALWARE)
-    assert r["claim_tlps"] == ["amber|coreideas"]
-    assert r["restricted_refs"] == ["amber|coreideas"]
-    assert (r["sources"], r["tlp"]) == ([], "amber")
-
-
 def test_no_template_writes_the_most_restrictive_curated_level(client):
     import inspect
 
@@ -459,12 +341,6 @@ _TEMPLATES = {
         f"(:Indicator:{LABEL})-[r:EXPLOITS]->()",
     ),
 }
-_CURATED_TEMPLATES = {
-    "uses_malware_curated": ("USES_MALWARE", None, ACTOR_MALWARE),
-    "uses_tool_curated": ("USES_TOOL", None, f"(:ThreatActor:{LABEL})-[r:USES_TOOL]->(:Tool:{LABEL})"),
-    "actor_exploits_curated": ("EXPLOITS", "ThreatActor", f"(:ThreatActor:{LABEL})-[r:EXPLOITS]->(:CVE:{LABEL})"),
-    "malware_exploits_curated": ("EXPLOITS", "Malware", f"(:Malware:{LABEL})-[r:EXPLOITS]->(:CVE:{LABEL})"),
-}
 
 
 @pytest.mark.parametrize("template", sorted(_TEMPLATES))
@@ -491,27 +367,6 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
     for r in rel_props(raw_driver, pattern):
         assert_split_invariants(r)
         assert r["source_refs"] == [open_ref] and r["restricted_refs"] == [f"amber|{ref}"] and r.get("tlp") is None
-    assert_link_checks_pass(raw_driver, pattern)
-
-
-@pytest.mark.parametrize("template", sorted(_CURATED_TEMPLATES))
-def test_every_curated_template_keeps_an_amber_claim_out_of_the_open_lists(client, raw_driver, reports, template):
-    rel_type, subject, pattern = _CURATED_TEMPLATES[template]
-    _write(client, [_claim("coreideas", "c9", "amber", rel_type=rel_type, subject=subject)], reports)
-    r = _one(raw_driver, pattern)
-    assert (r["source_refs"], r["sources"], r["misp_event_ids"]) == ([], [], [])
-    assert r["restricted_refs"] == ["amber|coreideas:c9"] and r["claim_tlps"] == ["amber|coreideas:c9"]
-    assert r["tlp"] == "amber" and r["restricted_event_ids"] == ["31"]
-    assert_link_checks_pass(raw_driver, pattern)  # L1-T17
-    # A white claim of the galaxy on the same link opens it; the amber claim stays restricted.
-    _write(client, [_claim("misp_galaxy", "g9", "white", rel_type=rel_type, subject=subject, event="32")], reports)
-    r = _one(raw_driver, pattern)
-    assert (r["source_refs"], r["sources"], r["restricted_refs"]) == (
-        ["misp_galaxy:g9"],
-        ["misp_galaxy"],
-        ["amber|coreideas:c9"],
-    )
-    assert r.get("tlp") is None and r["claim_tlps"] == sorted(["amber|coreideas:c9", "white|misp_galaxy:g9"])
     assert_link_checks_pass(raw_driver, pattern)
 
 
@@ -824,6 +679,10 @@ _COMPILED_ROWS = {
         "CVE",
         {"cve_id": "CVE-2024-0001"},
     ),
+    "uses_malware": ("USES_MALWARE", "ThreatActor", {"name": "itactor"}, "Malware", {"name": "itmalware"}),
+    "uses_tool": ("USES_TOOL", "ThreatActor", {"name": "itactor"}, "Tool", {"mitre_id": "S0002"}),
+    "actor_exploits": ("EXPLOITS", "ThreatActor", {"name": "itactor"}, "CVE", {"cve_id": "CVE-2024-0001"}),
+    "malware_exploits": ("EXPLOITS", "Malware", {"name": "itmalware"}, "CVE", {"cve_id": "CVE-2024-0001"}),
 }
 
 
