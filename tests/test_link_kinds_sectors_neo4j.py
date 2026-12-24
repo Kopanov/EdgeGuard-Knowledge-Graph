@@ -161,8 +161,9 @@ def _otx(level: str, refs: List[str], zone: str = "energy", stated: List[str] = 
 
 def test_a_guessed_sector_of_several_reports_reads_at_the_strictest_level(client, raw_driver):
     """i0's record folds an amber pulse A and a white one B; the sector came from the text, which the record does not
-    say whose: both read amber, and the link is restricted. i1's states the sector by B: open, by B alone. i2 has i0's
-    record and one of another feed that gives the sector openly: open by that record."""
+    say whose: it rests on A, the stricter one, and the link is restricted. i1's states the sector by B: open, by B alone.
+    i2 has i0's record and one of another feed that gives the sector openly: open by that record. i3 has i0's record and
+    an open one that cites B alone: open by B."""
     a, b = PULSES[0], PULSES[1]
     world = World()
     add_sectors(world)
@@ -172,13 +173,16 @@ def test_a_guessed_sector_of_several_reports_reads_at_the_strictest_level(client
     world.add("Indicator", "i1", "fuzz-1.example", edges=[_otx("amber", [a, b], stated=[b])])
     other = Edge("threatfox", records=[record("43", "white", ["threatfox:9"], z=["energy"])])
     world.add("Indicator", "i2", "fuzz-2.example", edges=[_otx("amber", [a, b]), other])
+    of_b = record("44", "white", [b], z=["energy"])
+    mixed = Edge(link_tlp.OTX_FEED, records=[*_otx("amber", [a, b]).records, of_b])
+    world.add("Indicator", "i3", "fuzz-3.example", edges=[mixed])
     build(raw_driver, world)
     compile_(client, link_kinds.K17)
-    both = [f"amber|{a}", f"amber|{b}"]
     assert _links(raw_driver, link_kinds.K17) == {
-        "i0 energy": ("zone_classification", [], both),
+        "i0 energy": ("zone_classification", [], [f"amber|{a}"]),
         "i1 energy": ("otx_industries", [b], []),
-        "i2 energy": ("zone_classification", ["threatfox:9"], both),
+        "i2 energy": ("zone_classification", ["threatfox:9"], [f"amber|{a}"]),
+        "i3 energy": ("zone_classification", [b], [f"amber|{a}"]),
     }
 
 
@@ -275,6 +279,12 @@ def _checks(driver, monkeypatch) -> Dict[str, Any]:
     return {c["check"]: c for c in vfb.run_checks(False, False, False, False).checks}
 
 
+# One open link CISA's record gives, of a CVE whose CISA edge the checks judge (no entry the compiler skips).
+JUDGED_ADVISORY_LINK = (
+    "MATCH (:Source {source_id: 'cisa_ics'})<-[sf:SOURCED_FROM]-(:CVE)-[r:AFFECTS {match_type: 'advisory_sector'}]->(:Sector) "
+    "WHERE r.tlp IS NULL AND r.restricted_refs IS NULL AND all(x IN sf.record_tlps WHERE x STARTS WITH '{\"a\"') "
+    "WITH r ORDER BY r.src_uuid, r.trg_uuid LIMIT 1 "
+)
 # One defect of the compiled fixture and the check that must see it: (check, statement).
 DEFECTS = (
     (
@@ -290,13 +300,11 @@ DEFECTS = (
     ),
     (
         CHECKS[2],
-        "MATCH (:CVE)-[r:AFFECTS {match_type: 'advisory_sector'}]->(:Sector) WITH r LIMIT 1 "
-        "SET r.match_type = 'zone_classification'",
+        JUDGED_ADVISORY_LINK + "SET r.match_type = 'zone_classification'",
     ),
     (
         CHECKS[3],
-        "MATCH (:CVE)-[r:AFFECTS {match_type: 'advisory_sector'}]->(:Sector) WITH r LIMIT 1 "
-        "SET r.source_refs = r.source_refs + 'cisa_ics:ICSA-26-999-01'",
+        JUDGED_ADVISORY_LINK + "SET r.source_refs = r.source_refs + 'cisa_ics:ICSA-26-999-01'",
     ),
     (
         CHECKS[4],

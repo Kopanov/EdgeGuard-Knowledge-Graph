@@ -2193,9 +2193,11 @@ def _sector_body(g: str, rel_type: str, p: str, node: str = "n") -> str:
 
     Level: F the record's (at least amber when it is closed), R as 0.5.3 raises it, over all the record's refs. A
     guessed sector of a record with several report refs (2026-12-22, owner decision): OTX folds several pulses into one
-    record, which does not say whose text gave the sector, so each ref reads at the strictest map level among them: only
-    another open record opens such a link."""
+    record, which does not say whose text gave the sector, so it reads at the strictest level among them: only another
+    open record opens such a link. When that level is restricted, the sector rests on the refs of that level alone, so
+    that another record can state it openly by one of the others (2026-12-24)."""
     rec, ref, lo, isr, pos, each, given, o = (p + x for x in ("rec", "ref", "lo", "isr", "pos", "each", "given", "o"))
+    own = p + "own"
     labels = STATEMENT_LABELS.get(rel_type, {})
     stated = f"e IN {rec}.sz"
     label = f'"{ZONE_CLASSIFICATION}"'
@@ -2206,7 +2208,7 @@ def _sector_body(g: str, rel_type: str, p: str, node: str = "n") -> str:
     f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
     r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
     folded = f"[{o} IN {rec}.r WHERE {is_report_ref(o, p + 'oq')} | {_map_ord(o, lo, p + 'om')}]"
-    r_level = f"CASE WHEN size({given}) > 0 THEN {r_level} ELSE apoc.coll.max([{r_level}] + {folded}) END"
+    level = f"CASE WHEN {isr} AND size({given}) = 0 THEN apoc.coll.max([{own}] + {folded}) ELSE {own} END"
     events = (
         f"CASE WHEN {isr} AND $sector_report_events[{ref}] IS NOT NULL "
         f"THEN [{p}v IN $sector_report_events[{ref}] | toString({p}v)] ELSE {rec}.es END"
@@ -2222,7 +2224,8 @@ def _sector_body(g: str, rel_type: str, p: str, node: str = "n") -> str:
         f"WITH n, e, {rec}, {given}, {ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
         f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
         f"WITH n, e, {each} AS {rec}, {given}, {ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
-        f"WITH n, e, {rec}, {ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
+        f"WITH n, e, {rec}, {given}, {ref}, {isr}, {lo}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {own} "
+        f"WITH n, e, {rec}, {ref}, {isr}, {own}, {level} AS {pos} WHERE {own} = {pos} OR {pos} < {_AMBER} "
         f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '
         f"key: coalesce({ref}, {rec}.f), level: {_LEVELS}[{pos}], events: {events}, label: {label}, conf: {conf}, "
         f"cited: [], stated: false, rec: {rec}.a}} AS a"

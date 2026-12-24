@@ -880,7 +880,7 @@ def tagged(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List
 def sectors(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
     """The sector kinds (2026-12-23): each record gives the sectors of its zones. A sector its source stated rests on the
     refs that stated it (``sr``), any other on all refs of the record; a guess from the text of a record that cites
-    several reports reads each of them at the strictest one's level. An indicator's and a CVE's sector tag is a fact. A
+    several reports reads at the strictest one's level, and when that is restricted rests on the reports of that level. An indicator's and a CVE's sector tag is a fact. A
     finding (K21) has the sectors of its CVE."""
     if kind[1] == "Vulnerability":
         of_cve = sectors(world, ("AFFECTS", "CVE", "Sector"), levels)
@@ -915,7 +915,10 @@ def sectors(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, Lis
                             level = levels.raised(y, ref, levels.map_ord(ref, lo))
                             if not given:
                                 folded_in = [r for r in rec["r"] if link_tlp.is_report_ref(r)]
-                                level = max([level, *(levels.map_ord(r, lo) for r in folded_in)])
+                                strictest = max([level, *(levels.map_ord(r, lo) for r in folded_in)])
+                                if level < strictest and strictest >= AMBER:
+                                    continue
+                                level = strictest
                             x = _a("zones", "R", ref, level, events, False, rec["f"], label, conf)
                         else:
                             level = max(lo, AMBER) if y["x"] else lo
