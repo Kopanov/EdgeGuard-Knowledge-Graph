@@ -78,8 +78,10 @@ Export hardening (2026-10):
   ``stix2.TLP_*``) are included when referenced, and every SDO carries
   ``object_marking_refs`` derived from the node's ``tlp`` property; SROs
   carry the most restrictive marking of their two endpoints and of the
-  relationship's own ``tlp`` (curated-package links and the campaign
-  links built on them, 2026-10).
+  relationship's own ``tlp`` (the least restrictive level of the records
+  that state it; on a campaign link the most restrictive of its evidence).
+  Several graph edges that express one STIX relationship are one SRO, of
+  the open ones when there are any (``_stating_edges``, 2026-12-24).
 - **Patterns.** Indicator patterns are built in this module from the
   STIX 2.1 patterning grammar: ``email-addr``, ``file:hashes`` keyed by
   the detected algorithm, ``x509-certificate:hashes`` for TLS certificate
@@ -105,8 +107,8 @@ Export hardening (2026-10):
   rule is ``_indicator_created_modified``); an SRO's ``created`` is the
   edge's ``created_at`` (else ``imported_at``), its ``modified`` the later
   of ``created`` and ``updated_at`` (``_relationship_created_modified``),
-  and an SRO behind several edges takes the earliest ``created`` and the
-  latest ``modified``. Only an object without any such time takes the
+  and an SRO built from several edges (``_merge_rel_props``) takes their
+  earliest ``created`` and latest ``modified``. Only an object without any such time takes the
   fixed ``_PROVENANCE_OBJECTS_CREATED``. No value comes from the clock, so
   ``stix2`` never stamps one.
 - **Report records (2026-11-28).** A ``ThreatReport`` (OTX pulse) or
@@ -257,9 +259,8 @@ def _relationship_created_modified(rel: Optional[Dict[str, Any]]) -> Dict[str, s
     """Return ``{created, modified}`` kwargs for an SRO, from its graph relationship's times:
     ``created`` is ``r.created_at`` (else ``r.imported_at``), ``modified`` the later of ``created``
     and ``r.updated_at``; a relationship without them takes the fixed constant
-    (``_graph_created_modified``). Several edges behind one SRO are merged first
-    (``_merge_rel_props``, ``_merge_relationship``): the earliest ``created``, the latest
-    ``modified``."""
+    (``_graph_created_modified``). Several edges behind one SRO are merged first (``_merge_rel_props``):
+    the earliest ``created`` and the latest ``modified`` of those the object is built from."""
     return _graph_created_modified(rel or {}, _RELATIONSHIP_CREATED_KEYS, "updated_at")
 
 
@@ -790,11 +791,10 @@ def _marking_ref_for(props: Dict[str, Any]) -> str:
     interpreted.
     """
     raw = props.get("tlp")
-    level = str(raw).strip().lower() if raw is not None else ""
-    if not level:
+    if raw is None or not str(raw).strip():
         # Node carries no TLP: apply the deployment default.
         return _default_tlp_marking_id()
-    marking = _TLP_MARKING_BY_LEVEL.get(level)
+    marking = _TLP_MARKING_BY_LEVEL.get(report_records.tlp_level(raw) or "")
     if marking is None:
         logger.warning(
             "[stix-export] Unrecognised TLP level %r on exported node; marking the SDO TLP:AMBER",
@@ -815,22 +815,26 @@ def _most_restrictive_marking(*marking_ids: Optional[str]) -> str:
 def _relationship_marking_ref(rel: Optional[Dict[str, Any]]) -> Optional[str]:
     """The TLP marking id of a graph relationship's own ``tlp``; ``None`` when it has none (2026-10).
 
-    Curated-package links carry the package's level in ``r.tlp``, and the campaign links built on
-    them (``RUNS``, ``PART_OF_CAMPAIGN``) the most restrictive level of the links they rest on: the
-    link and the provenance on it are as restricted as the package, whatever the endpoints'
-    markings. A level outside the ladder is exported as TLP:AMBER, like an unrecognised node level.
+    ``r.tlp`` is the least restrictive level of the records that state the link (``link_compiler``), and on
+    the campaign links (``RUNS``, ``PART_OF_CAMPAIGN``) the most restrictive level of the links they rest on:
+    a link that only an amber record states is amber, whatever the endpoints' markings. The lists on a link
+    name open records only. A level outside the ladder is exported as TLP:AMBER, like an unrecognised node
+    level.
     """
     raw = (rel or {}).get("tlp")
-    level = str(raw).strip().lower() if raw is not None else ""
-    if not level:
+    if raw is None or not str(raw).strip():
         return None
-    marking = _TLP_MARKING_BY_LEVEL.get(level)
+    marking = _TLP_MARKING_BY_LEVEL.get(report_records.tlp_level(raw) or "")
     if marking is None:
         logger.warning(
             "[stix-export] Unrecognised TLP level %r on an exported relationship; marking the SRO TLP:AMBER", raw
         )
         return stix2.TLP_AMBER.id
     return marking.id
+
+
+# The rank up to which a level is open (white, clear, green).
+_OPEN_RANK = _TLP_RANK_BY_ID[stix2.TLP_GREEN.id]
 
 
 def _relationship_tlp_rank(level: str) -> int:
@@ -1432,6 +1436,9 @@ class StixExporter:
         # restrictive marking of their endpoints. Bundle-scoped like the
         # aggregate cache.
         self._marking_by_id: Dict[str, str] = {}
+        # Bundle-scoped: the property maps of the graph edges behind each SRO, by its id (``_edge_to_sro``), so that
+        # several edges that express one STIX relationship give one SRO (``_add``).
+        self._edges_by_sro: Dict[str, List[Dict[str, Any]]] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -1647,8 +1654,10 @@ class StixExporter:
               WHERE """
             + link_tlp.node_served("m")
             + """
+            // Both link types of the pair (one relationship object, ``_merge_rel_props``), so that neither ``depth`` nor
+            // ``limit`` decides which links the object is built from.
             WITH a, m, r1 ORDER BY m.name LIMIT $limit
-            WITH a, collect({n: m, r: properties(r1)}) AS malware
+            WITH a, collect({n: m, r: [properties(r1)] + [(a)-[_o1:USES_MALWARE]->(m) | properties(_o1)]}) AS malware
             OPTIONAL MATCH (a)-[r2:EMPLOYS_TECHNIQUE]->(t:Technique)
               WHERE """
             + link_tlp.node_served("t")
@@ -1675,7 +1684,8 @@ class StixExporter:
             + link_tlp.node_served("um")
             + """
             WITH a, malware, actor_tech, mal_tech, campaigns, um, r5 ORDER BY um.name LIMIT $limit
-            WITH a, malware, actor_tech, mal_tech, campaigns, collect({n: um, r: properties(r5)}) AS uses_malware
+            WITH a, malware, actor_tech, mal_tech, campaigns,
+                 collect({n: um, r: [properties(r5)] + [(um)-[_o5:ATTRIBUTED_TO]->(a) | properties(_o5)]}) AS uses_malware
             OPTIONAL MATCH (a)-[r6:USES_TOOL]->(tool:Tool)
               WHERE """
             + link_tlp.node_served("tool")
@@ -2493,7 +2503,7 @@ class StixExporter:
                 }
 
     def _reset_export_cache(self) -> None:
-        """Clear the bundle-scoped caches (source aggregates, SDO markings).
+        """Clear the bundle-scoped caches (source aggregates, SDO markings, the edges behind each SRO).
 
         PR (S5): called at the start of every public ``export_*``
         method so subsequent exports don't see stale aggregates from
@@ -2502,6 +2512,7 @@ class StixExporter:
         """
         self._aggregate_cache.clear()
         self._marking_by_id.clear()
+        self._edges_by_sro.clear()
 
     def _node_to_sdo(self, label: str, props: Dict[str, Any]) -> Dict[str, Any]:
         """Turn a Neo4j node dict into a STIX 2.1 SDO dict.
@@ -2970,7 +2981,8 @@ class StixExporter:
             identity_class="class",
             sectors=_industry_sectors(name),
             created_by_ref=EDGEGUARD_IDENTITY_ID,
-            object_marking_refs=[_marking_ref_for(props)],
+            # A sector has no level: it is open, whatever the deployment default, which its relationships would take too.
+            object_marking_refs=[_marking_ref_for({"tlp": props.get("tlp") or "white"})],
             allow_custom=True,
             # A Sector node carries ``first_imported_at`` (relationship build) or ``created_at``
             # (sync sector links).
@@ -2994,9 +3006,8 @@ class StixExporter:
         ``_SRO_BY_EDGE`` (see the table for the rationale per pair);
         pairs absent from the table are emitted as ``related-to`` in graph
         direction. The SRO carries ``created_by_ref`` and the most
-        restrictive ``object_marking_refs`` of its two endpoints and, since
-        2026-10, of the relationship's own ``tlp`` (curated-package links and
-        the campaign links built on them).
+        restrictive ``object_marking_refs`` of its two endpoints and of the
+        relationship's own ``tlp`` (``_relationship_marking_ref``).
 
         ``rel_props`` (2026-10) are the graph relationship's properties: the SRO
         then also carries its ``confidence`` (0–100), its record ids as
@@ -3022,10 +3033,18 @@ class StixExporter:
             relationship_type, reverse = mapping
         if reverse:
             source_ref, target_ref = target_ref, source_ref
-        rel = rel_props or {}
+        rel = dict(rel_props or {})
+        sro = self._relationship_sro(source_ref, relationship_type, target_ref, rel)
+        self.__dict__.setdefault("_edges_by_sro", {}).setdefault(sro["id"], []).append(rel)
+        return sro
+
+    def _relationship_sro(
+        self, source_ref: str, relationship_type: str, target_ref: str, rel: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """The SRO of one STIX relationship from the properties *rel* of its graph edge, or of several merged
+        (``_merge_rel_props``). See ``_edge_to_sro``."""
         marking_by_id = getattr(self, "_marking_by_id", {})
-        # 2026-10 (curated packages, TLP fix): a curated link carries the package's level in
-        # ``r.tlp``; taking only the endpoints' markings exported such links as TLP:WHITE.
+        # The link's own level too: taking only the endpoints' markings exported restricted links as TLP:WHITE.
         marking = _most_restrictive_marking(
             marking_by_id.get(source_ref), marking_by_id.get(target_ref), _relationship_marking_ref(rel)
         )
@@ -3060,15 +3079,20 @@ class StixExporter:
     def _add(self, objects: Dict[str, Dict[str, Any]], sdo: Optional[Dict[str, Any]]) -> Optional[str]:
         """Insert a SDO/SRO into the bundle dict, keyed by its STIX id.
 
-        The first SDO with an id is kept. A second SRO with the same id (two graph edges that
-        express one STIX relationship, e.g. ``ATTRIBUTED_TO`` and ``USES_MALWARE``) adds its
-        provenance to the first (``_merge_relationship``, 2026-10).
+        The first SDO with an id is kept. Two graph edges that express one STIX relationship (e.g.
+        ``ATTRIBUTED_TO`` and ``USES_MALWARE``) give SROs with the same id: the bundle holds the SRO of
+        both edges' merged properties (``_merge_rel_props``), whichever came first.
         """
         if not sdo:
             return None
         existing = objects.setdefault(sdo["id"], sdo)
-        if existing is not sdo and existing.get("type") == "relationship" and sdo.get("type") == "relationship":
-            _merge_relationship(existing, sdo)
+        if existing is not sdo and existing.get("type") == "relationship":
+            objects[sdo["id"]] = self._relationship_sro(
+                sdo["source_ref"],
+                sdo["relationship_type"],
+                sdo["target_ref"],
+                _merge_rel_props(self._edges_by_sro[sdo["id"]]),
+            )
         return sdo["id"]
 
     def _bundle(self, objects: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
@@ -3193,25 +3217,46 @@ def _unit_confidence(value: Any) -> float:
     return -1.0
 
 
+def _stating_edges(maps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The edges, of those that express one STIX relationship, its SRO is built from (2026-12-24).
+
+    - A partner's edge (``edgeguard_managed`` not ``true``) beside one of EdgeGuard's: the partner's alone. The
+      exporter never folds the two into one object.
+    - Every open edge (no ``tlp``, white, clear or green) when there is one, so an open statement stays open and
+      nothing of a restricted edge (its confidence, evidence type, records or times) is on the open SRO; without an
+      open one, the edges of the least restrictive level.
+    """
+    partner = [r for r in maps if r.get("edgeguard_managed") is not True]
+    maps = partner or maps
+    ranks = [max(_relationship_tlp_rank(str(r.get("tlp") or "")), _OPEN_RANK) for r in maps]
+    return [r for r, rank in zip(maps, ranks, strict=True) if rank == min(ranks)]
+
+
 def _merge_rel_props(rels: Any) -> Dict[str, Any]:
     """One provenance map from the property maps of the graph edges behind one SRO (2026-10).
 
     A single map is returned unchanged. Several maps arise when edges share an SRO: the twin
     ``CVE`` / ``Vulnerability`` nodes share one STIX id, and ``ATTRIBUTED_TO`` and
-    ``USES_MALWARE`` both become ``intrusion-set uses malware``. The merged map carries the
+    ``USES_MALWARE`` both become ``intrusion-set uses malware``. The merged map reads only the
+    edges ``_stating_edges`` keeps (2026-12-24). It carries the
     union of ``sources`` / ``source_refs`` / ``misp_event_ids``, the highest
     ``confidence_score``, the ``match_type`` of the strongest edge (on a tie, the
-    alphabetically first), the most restrictive ``tlp``, and as ``created_at`` / ``updated_at``
+    alphabetically first), the least restrictive ``tlp`` (none when an edge has none), and as
+    ``created_at`` / ``updated_at``
     the earliest ``created`` and the latest ``modified`` of the edges
     (``_relationship_created_modified``; edges without times add none), so the result does not
     depend on row order.
     """
     if isinstance(rels, dict):
         return dict(rels)
-    maps = [dict(r) for r in rels or [] if isinstance(r, dict) and r]
+    maps = [dict(r) for r in rels or [] if isinstance(r, dict)]  # an empty one is a partner's edge
+    if len(maps) > 1:
+        maps = _stating_edges(maps)
     if len(maps) <= 1:
         return maps[0] if maps else {}
     merged: Dict[str, Any] = {}
+    if all(r.get("edgeguard_managed") is True for r in maps):
+        merged["edgeguard_managed"] = True  # the map may meet another edge of the same SRO
     for prop, _key, _cap in _SRO_PROVENANCE_LISTS:
         values = sorted({v for r in maps for v in (_listify(r.get(prop)) or [])})
         if values:
@@ -3227,11 +3272,10 @@ def _merge_rel_props(rels: Any) -> Dict[str, Any]:
     match_types = _match_types(strongest) or _match_types(maps)
     if match_types:
         merged["match_type"] = match_types[0]
-    # 2026-10 (curated packages): a link's own TLP — the SRO is as restricted as its most
-    # restricted edge (a curated edge to one CVE twin, a feed edge to the other).
-    levels = sorted({str(r["tlp"]).strip().lower() for r in maps if str(r.get("tlp") or "").strip()})
-    if levels:
-        merged["tlp"] = max(levels, key=_relationship_tlp_rank)
+    # A relationship is as open as its most open statement: every edge has its own level.
+    levels = [str(r.get("tlp") or "").strip().lower() for r in maps]
+    if all(levels):
+        merged["tlp"] = min(sorted(levels), key=_relationship_tlp_rank)
     created = [ts for ts in (_first_time(r, _RELATIONSHIP_CREATED_KEYS) for r in maps) if ts]
     updated = [ts for ts in (_time_of(r.get("updated_at")) for r in maps) if ts] + created
     if created:
@@ -3351,66 +3395,22 @@ def _attach_relationship_provenance(sro: Dict[str, Any], rel: Dict[str, Any]) ->
     id led to, ``x_edgeguard_cited_ids`` and, on a campaign link (2026-10-16),
     ``x_edgeguard_evidence_types``. Set after the stix2 SDK serialisation, like
     ``_attach_misp_provenance``.
+
+    A link of EdgeGuard's that only restricted records state has no ``x_edgeguard_match_type``: the label may name
+    its source (``coreideas_curated``). The campaign links' names none (2026-12-24).
     """
     if not isinstance(sro, dict) or not rel:
         return
     match_type = rel.get("match_type")
-    if isinstance(match_type, str) and match_type:
+    restricted = rel.get("edgeguard_managed") is True and (
+        _relationship_tlp_rank(str(rel.get("tlp") or "")) > _OPEN_RANK and match_type != "campaign_grouping"
+    )
+    if isinstance(match_type, str) and match_type and not restricted:
         sro["x_edgeguard_match_type"] = match_type
     for prop, key, cap in _SRO_PROVENANCE_LISTS:
         values = _listify(rel.get(prop))
         if values:
             sro[key] = sorted(dict.fromkeys(values))[:cap] if cap else sorted(dict.fromkeys(values))
-
-
-def _merge_relationship(existing: Dict[str, Any], incoming: Dict[str, Any]) -> None:
-    """Fold the provenance of a second SRO with the same id into the first (2026-10).
-
-    Both SROs are read back into relationship-property form and merged by ``_merge_rel_props``;
-    ``confidence``, ``external_references`` and the ``x_edgeguard_*`` provenance of ``existing``
-    are then rebuilt from the merged map, so the result does not depend on which edge came
-    first. The capped lists stay exact: each SRO holds the first entries of its sorted list, and
-    the first entries of the merged list are among them. ``created`` is the earlier and
-    ``modified`` the later of the two SROs' values; a side that carries only the fixed
-    ``_PROVENANCE_OBJECTS_CREATED`` adds no time, as in ``_merge_rel_props``.
-    """
-
-    def _as_rel_props(sro: Dict[str, Any]) -> Dict[str, Any]:
-        props: Dict[str, Any] = {}
-        confidence = sro.get("confidence")
-        if isinstance(confidence, int) and not isinstance(confidence, bool):
-            props["confidence_score"] = confidence / 100
-        if sro.get("x_edgeguard_match_type"):
-            props["match_type"] = sro["x_edgeguard_match_type"]
-        for prop, key, _cap in _SRO_PROVENANCE_LISTS:
-            if sro.get(key):
-                props[prop] = sro[key]
-        return props
-
-    # 2026-10 (curated packages, TLP fix): the merged SRO keeps the more restrictive marking of the
-    # two — a curated edge (``r.tlp``) and a feed edge can become the same SRO.
-    existing["object_marking_refs"] = [
-        _most_restrictive_marking(
-            *(existing.get("object_marking_refs") or []), *(incoming.get("object_marking_refs") or [])
-        )
-    ]
-    for key, pick in (("created", _earliest), ("modified", _latest)):
-        values = [o[key] for o in (existing, incoming) if o.get(key)]
-        graph_values = [v for v in values if v != _PROVENANCE_OBJECTS_CREATED]
-        if values:
-            existing[key] = pick(graph_values or values)
-    merged = _merge_rel_props([_as_rel_props(existing), _as_rel_props(incoming)])
-    for key in ("confidence", "external_references", "x_edgeguard_match_type") + tuple(
-        key for _prop, key, _cap in _SRO_PROVENANCE_LISTS
-    ):
-        existing.pop(key, None)
-    confidence = _unit_confidence(merged.get("confidence_score"))
-    if confidence >= 0:
-        existing["confidence"] = int(round(confidence * 100))
-    external_references = _external_references(merged.get("source_refs"))
-    if external_references:
-        existing["external_references"] = external_references
-    _attach_relationship_provenance(existing, merged)
 
 
 def _extract_zones(props: Dict[str, Any]) -> List[str]:

@@ -154,7 +154,11 @@ Every bundle carries:
   changing or unsetting `EDGEGUARD_MISP_PUBLIC_URL` on the API server,
   which adds, changes or removes every `report`'s `misp` external
   reference (a deployment setting, not graph content; set it before
-  consumers first ingest the reports).
+  consumers first ingest the reports). `modified` can also go back:
+  when one of the graph links behind a relationship goes (its record was
+  withdrawn), or a partner's link takes its place, the object is that of
+  the remaining link, whose `created` and `modified` can be earlier and
+  whose marking can be stricter.
   A consumer that must see those compares objects rather than keying on
   (`id`, `modified`) alone
 - `objects: [...]` — SDOs + SROs for the seed and its neighborhood,
@@ -179,14 +183,26 @@ property (`white`/`clear` → TLP:WHITE, `green`, `amber`, `red`;
 `amber+strict` has no STIX 2.1 built-in and is exported as TLP:RED;
 an unrecognised level is exported as TLP:AMBER; a node without `tlp`
 receives the deployment default `EDGEGUARD_DEFAULT_TLP`, except a
-`report`, which is then marked TLP:AMBER, below). Relationship
+`report`, which is then marked TLP:AMBER, below, and a campaign or a
+sector, which are then TLP:WHITE: a campaign has no `tlp` when all it
+rests on is white or clear, and a sector has no level). Relationship
 objects carry the most restrictive marking of their two endpoints and of
-the relationship's own `tlp`: a curated-package link carries the
-package's level, so it is never exported less restricted than the
-package, whatever its endpoints' markings. A campaign and its links
-carry the most restrictive level of the links they rest on, so a
-campaign built on a curated claim is exported at no less than the
-claim's level.
+the relationship's own `tlp`, which is the level of the least restricted
+record that states it: a relationship an open record states is open,
+and one only amber records state is marked TLP:AMBER, without
+`external_references`, `x_edgeguard_match_type`, `x_edgeguard_sources`,
+`x_edgeguard_source_refs` or `x_edgeguard_misp_event_ids`, because these
+are of open records only (a campaign's links keep their label).
+The bookkeeping of restricted records in the graph (`restricted_refs`,
+`restricted_event_ids`, `claim_tlps`, `record_tlps`, `link_facts`) is
+never exported. Where several graph links are one STIX relationship (a
+malware an actor is linked to by `ATTRIBUTED_TO` and `USES_MALWARE`),
+the object is built from the open ones when there are any, and carries
+nothing of a restricted one; a link another system wrote is never
+folded with EdgeGuard's: the object is then that link alone. A campaign
+and its links carry the most restrictive level of the links they rest
+on, so a campaign built on a restricted claim is exported at no less
+than the claim's level.
 
 Each SDO built from a Neo4j node with zone tags carries
 `x_edgeguard_zones: ["healthcare", "energy"]` (a node in a sector never
@@ -739,8 +755,8 @@ Notes:
   | `report` `published` | the record's date, else its last modification, else `created` (the latter two marked `x_edgeguard_published_estimated`) |
   | `indicator` `modified` | the latest of `created`, `last_recorded_at` (the latest MISP record of a report) and `aging_since` (the latest change of its aging state) |
   | SRO `created` | the relationship's `created_at`, else its `imported_at` |
-  | SRO `modified` | the later of `created` and the relationship's `updated_at` |
-  | SRO behind several graph relationships (the edges to the `CVE` and `Vulnerability` nodes of one CVE; `ATTRIBUTED_TO` and `USES_MALWARE`) | the earliest `created` and the latest `modified` |
+  | SRO `modified` | the later of `created` and the relationship's `updated_at`; it also moves when a restricted record joins or leaves the link, which the object does not show |
+  | SRO behind several graph relationships (the edges to the `CVE` and `Vulnerability` nodes of one CVE; `ATTRIBUTED_TO` and `USES_MALWARE`) | of the links the object is built from (§ 4, TLP): the earliest `created` and the latest `modified` |
   | an object without any of these times | `2026-10-11T00:00:00.000Z` |
   | `indicator` `valid_from` | the earliest source claim of a first observation, else `first_imported_at`, else `created` (both marked `x_edgeguard_first_seen_inferred`) |
   | `indicator` `confidence` | `confidence_score` (the aged value) × 100, else `source_confidence` × 100 |
@@ -804,6 +820,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — TLP: a relationship is marked with the level of the least restricted record that states it; several graph links that are one STIX relationship give an object of the open ones (it took the most restrictive marking), and a partner's link is never folded with EdgeGuard's. An actor's relationship to a malware is the same object at every `depth` and `limit`. § 4 and § 8 say when `modified` goes back, and that a restricted record moves it.
 - 2026-12-24 — Objects that only restricted records give are not exported; a request for one returns the empty bundle of an unknown identifier.
 - 2026-12-19 — The size of a `cve` bundle with its advisories is stated without the dated measurement (with the live advisories of 2026-11 a single CVE's bundle reached about 700 KB at `depth=2`, 6 KB at `depth=1`, and about a third of the advisory CVEs passed 100 KB).
 - 2026-11-28 — Timestamps: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).

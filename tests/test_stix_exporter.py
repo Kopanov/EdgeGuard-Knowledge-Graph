@@ -2113,3 +2113,10 @@ def test_a_campaign_without_a_level_is_marked_open_whatever_the_default(monkeypa
     monkeypatch.setattr("config.EDGEGUARD_DEFAULT_TLP", "amber")
     sdo = StixExporter(object())._campaign_sdo({"name": "x Campaign", "tlp": tlp})
     assert sdo["object_marking_refs"] == [_TLP_SPEC_IDS[level]]
+
+
+def test_a_sector_is_marked_open_whatever_the_default(monkeypatch):
+    """A ``Sector`` never has a ``tlp``; a relationship to it takes the more restrictive marking of its two ends."""
+    monkeypatch.setattr("config.EDGEGUARD_DEFAULT_TLP", "amber")
+    sdo = StixExporter(object())._sector_sdo({"name": "energy"})
+    assert sdo["object_marking_refs"] == [_TLP_SPEC_IDS["white"]]
