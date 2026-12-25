@@ -20,7 +20,18 @@ from collectors import abuseipdb_collector, virustotal_budget
 from collectors.abuseipdb_collector import AbuseIPDBCollector, _blacklist_cache_path
 from collectors.collector_utils import state_dir
 
-API = {"data": [{"ipAddress": "1.2.3.4", "abuseConfidenceScore": 100, "countryCode": "US"}]}
+# An answer of the blacklist endpoint (API v2) with one address.
+API = {
+    "meta": {"generatedAt": "2026-11-28T21:30:00+00:00"},
+    "data": [
+        {
+            "ipAddress": "192.0.2.44",
+            "countryCode": "NL",
+            "abuseConfidenceScore": 97,
+            "lastReportedAt": "2026-11-28T21:17:01+00:00",
+        }
+    ],
+}
 REPO_STATE_DIR = Path(__file__).resolve().parents[1] / "state"
 # A fixed UTC time; the cache's clock is pinned to it (``_cache_clock_is_now``). At 22:00 UTC a fetch 21 h
 # earlier and one 10 min later fall on the same UTC day, so the maximum age and the future bound reject them,
@@ -55,6 +66,49 @@ def col(tmp_path, monkeypatch):
 
 def _patch(*responses):
     return patch("collectors.abuseipdb_collector.request_with_rate_limit_retries", side_effect=list(responses))
+
+
+def test_the_item_of_a_blacklist_row(col):
+    """The blacklist dates an address by its last report only: a ``first_seen`` made of that date, or of the run's
+    time, would reach the graph as the day AbuseIPDB first saw the address."""
+    with _patch(_resp(200, API)):
+        col.collect(baseline=True)
+    ((item,), source) = col.misp_writer.push_indicators.call_args.args
+    assert source == "abuseipdb"
+    assert {key: value for key, value in item.items() if key != "last_updated"} == {
+        "indicator_type": "ipv4",
+        "value": "192.0.2.44",
+        "zone": ["global"],
+        "tag": "abuseipdb",
+        "source": ["abuseipdb"],
+        "last_seen": "2026-11-28T21:17:01+00:00",
+        "last_reported": "2026-11-28T21:17:01+00:00",
+        "description": "AbuseIPDB blacklist, confidence: 97%, Country: NL",
+        "confidence_score": 0.97,
+        "abuse_confidence_score": 97,
+        "ip_country_code": "NL",
+    }
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_a_refused_key_is_a_named_skip(col, status_code):
+    """The source is optional: a key AbuseIPDB refuses does not fail the DAG, and the run says why it has nothing."""
+    with _patch(_resp(status_code)):
+        status = col.collect(baseline=True)
+    assert (status["success"], status["skipped"], status["count"]) == (True, True, 0)
+    assert status["skip_reason_class"] == "abuseipdb_auth_denied"
+    col.misp_writer.push_indicators.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["", "  ", "YOUR_ABUSEIPDB_API_KEY_HERE"])
+def test_without_a_key_nothing_is_asked(col, key):
+    col.api_key = key
+    with _patch() as req:
+        status = col.collect(baseline=True)
+        assert col.collect(push_to_misp=False) == []
+    req.assert_not_called()
+    assert (status["success"], status["skipped"], status["count"]) == (True, True, 0)
+    assert status["skip_reason_class"] == "missing_abuseipdb_key"
 
 
 def test_429_reports_failure(col):

@@ -23,6 +23,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from collectors import (  # noqa: E402
+    abuseipdb_collector,
     cisa_collector,
     collector_utils,
     global_feed_collector,
@@ -200,6 +201,39 @@ def test_a_urlhaus_row(web):
         "reporter": "reporter1",
         "reference": "https://urlhaus.abuse.ch/url/3650001/",
     }
+
+
+# --------------------------------------------------------------------------- a push MISP mostly refuses
+
+_NUMBERS = range(1, 11)
+_FEEDS = {
+    "abuseipdb": (
+        lambda writer: abuseipdb_collector.AbuseIPDBCollector(api_key=KEY, misp_writer=writer),
+        {"data": [{"ipAddress": f"192.0.2.{n}", "abuseConfidenceScore": 100} for n in _NUMBERS]},
+    ),
+    "threatfox": (
+        lambda writer: global_feed_collector.ThreatFoxCollector(api_key=KEY, misp_writer=writer),
+        {"query_status": "ok", "data": [{**THREATFOX_RECORD, "ioc": f"192.0.2.{n}:443"} for n in _NUMBERS]},
+    ),
+    "urlhaus": (
+        lambda writer: global_feed_collector.URLhausCollector(api_key=KEY, misp_writer=writer),
+        "# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\r\n"
+        + "".join(f'"{n}","2026-12-20 07:01:04","http://192.0.2.{n}/i","online","","","","",""\r\n' for n in _NUMBERS),
+    ),
+}
+
+
+@pytest.mark.parametrize("feed", _FEEDS)
+def test_a_push_that_loses_most_items_is_a_failed_run(web, feed):
+    """A success would say the source's records are in MISP while nine of ten are not (VirusTotal:
+    ``test_virustotal_budget_enrichment.py``)."""
+    build, web["body"] = _FEEDS[feed]
+    writer = MagicMock()
+    writer.push_indicators.return_value = (1, 9)
+    status = build(writer).collect(push_to_misp=True)
+    assert len(writer.push_indicators.call_args.args[0]) == 10
+    assert status["success"] is False and status["failed"] == 9
+    assert status["error"]
 
 
 # --------------------------------------------------------------------------- CISA KEV
