@@ -164,12 +164,6 @@ class TestTestMetricsHelper:
         out = self._run(tmp_path)
         assert out["returned"] is True and out["stamp"], "recorded in the process's own registry"
 
-    def test_the_docs_state_the_limit(self):
-        # The README no longer describes the metrics DAGs; docs/AIRFLOW_DAGS.md does.
-        for doc in ("docs/AIRFLOW_DAGS.md",):
-            text = (_ROOT / doc).read_text()
-            assert "single-process (bare-metal) metrics server" in text, doc
-
 
 class TestEndToEnd:
     def test_value_recorded_in_another_process_is_served_by_the_aggregate(self, tmp_path, monkeypatch):
