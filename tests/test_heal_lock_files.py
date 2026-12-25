@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -283,9 +284,9 @@ def test_heal_reports_and_keeps_the_pipeline_lock(env):
 # --------------------------------------------------------------------------- the heal command
 
 
-def _heal(monkeypatch, env, capsys) -> str:
+def _heal(monkeypatch, env, capsys, retried=(True, "No DAG triggered")) -> str:
     monkeypatch.setattr(edgeguard, "reset_circuit_breakers", lambda: (True, "No circuit breakers to reset"))
-    monkeypatch.setattr(edgeguard, "retry_pending_collections", lambda: (True, "No DAG triggered"))
+    monkeypatch.setattr(edgeguard, "retry_pending_collections", lambda: retried)
     monkeypatch.setattr(
         edgeguard, "get_circuit_breaker_state_file", lambda: str(env["root"] / "dags" / "circuit_breaker_state.json")
     )
@@ -321,6 +322,33 @@ def test_cmd_heal_prints_the_presence_locks_it_kept(env, monkeypatch, capsys):
     assert f"Kept {pipeline}" in out
     assert f"Kept {baseline_lock.baseline_lock_path()}" in out
     assert pipeline.exists() and os.path.exists(baseline_lock.baseline_lock_path())
+
+
+def test_cmd_heal_says_whether_the_collection_run_was_triggered(env, monkeypatch, capsys):
+    """2026-12-25: a trigger that failed was printed with the green mark, and one that worked was not counted."""
+    warned = []
+    monkeypatch.setattr(edgeguard, "warn", warned.append)
+    out = _heal(monkeypatch, env, capsys, (True, "Triggered edgeguard_pipeline DAG via docker"))
+    assert "EdgeGuard healed: collection run triggered" in out and warned == []
+    out = _heal(monkeypatch, env, capsys, (False, "Could not trigger DAG"))
+    assert "healed" not in out and "healthy" not in out
+    assert warned == ["Could not trigger DAG", "Nothing repaired; collection run not triggered (see above)"]
+
+
+def test_a_trigger_no_command_can_make_is_a_failure(monkeypatch):
+    calls = []
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr(edgeguard.subprocess, "run", run)
+    monkeypatch.setitem(sys.modules, "airflow_client", SimpleNamespace(airflow_health=lambda: {"error": "refused"}))
+    assert edgeguard.retry_pending_collections()[0] is False and len(calls) == 3
+    monkeypatch.setitem(sys.modules, "airflow_client", SimpleNamespace(airflow_health=lambda: {"status": "healthy"}))
+    assert edgeguard.retry_pending_collections()[0] is False
+    monkeypatch.setattr(edgeguard.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=0))
+    assert edgeguard.retry_pending_collections() == (True, "Triggered edgeguard_pipeline DAG via docker")
 
 
 def test_cmd_heal_without_lock_files(env, monkeypatch, capsys):

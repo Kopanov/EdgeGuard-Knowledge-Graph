@@ -899,9 +899,14 @@ environment; in production they require the key. The routes are those of
 endpoint; it is NATS-based via `src/alert_processor.py` (see *NATS
 Topics* below).
 
+The REST and the GraphQL API start without Neo4j: they wait up to 10 s for
+the connection, then answer `/health` with 503 and refuse the data endpoints
+until it is there; between two connect attempts they pause 30 s
+(`src/neo4j_connection.py`).
+
 | Method | Path | Description | Parameters |
 |--------|------|-------------|------------|
-| GET | `/health` | Health check — **HTTP 200** when Neo4j is healthy, **HTTP 503** while degraded (no client, a reconnect in progress, or a failed `Neo4jClient.health_check()`: ping + APOC); the JSON body in both cases holds `status` (`ok`/`degraded`), `neo4j_connected`, `version` and `git_sha` (the deployed commit from `EDGEGUARD_GIT_SHA`, `null` when unset). | - |
+| GET | `/health` | Health check — **HTTP 200** when Neo4j is healthy, **HTTP 503** while degraded (no connection yet, a connect attempt in progress, or a failed `Neo4jClient.health_check()`: ping + APOC); the JSON body in both cases holds `status` (`ok`/`degraded`), `neo4j_connected`, `version` and `git_sha` (the deployed commit from `EDGEGUARD_GIT_SHA`, `null` when unset). | - |
 | POST | `/query` | Natural-language threat query; a campaign whose own TLP is restricted is never returned (see *Restricted links* below) | `query`, `zone`, `limit`, `return_cypher` (body) |
 | POST | `/search/indicator` | Search a single indicator. Input is canonicalized via `ioc_normalize.canonicalize_lookup` (refang, NFC, case-fold, type resolution) before querying — see *Type Mapping* below. `related` lists the related nodes' properties in a stable order — Malware, ThreatActor and CVE / Vulnerability, then the reports that list the indicator (ThreatReport, VulnerabilityAdvisory; newest `published` first, a report without one last), before Technique, Campaign, Sector and other labels, at most 10 per kind; a report node shows only its API fields (`report_nodes.api_projection`: no title, summary or other stated text unless its TLP is white, clear or green; never its record digest, rule version or link state) plus `node_label` and `text_withheld` — and `relationships` (same order) the relationship type, direction (`outgoing` = indicator → node) and labels of each. A neighbour reached only through a restricted link, or a campaign whose own TLP is restricted, is left out (see *Restricted links* below); a report's own link is not gated, so a restricted report stays listed through the projection. When one value is stored under several types, the indicator of the resolved type answers (the `indicator_type` given, mapped to the graph type — `md5` → `hash` — or the type inferred from the value), otherwise the lowest type; `related` and `relationships` are that indicator's alone. | `value`, `indicator_type`, `zone` (body) |
 | GET | `/zone/{zone}` | Threats for a zone/sector, newest first by one clock for every label: `coalesce(last_reported_at, first_imported_at, created_at)`, an indicator's latest report, otherwise when the node entered the graph (a campaign's `created_at`); nodes without a time last, ties by `uuid`. `last_updated`, which every sync and campaign rebuild moves, is not read. A campaign whose own TLP is restricted is neither listed nor counted in `summary` (see *Restricted links* below) | `zone` (path), `limit`, `severity` |
@@ -1190,10 +1195,11 @@ other type is compared as given.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The REST and the GraphQL API start without Neo4j and connect when it is there; `/admin/query` answers with nodes, relationships, paths and times.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — `EMPLOYS_TECHNIQUE` starts at an actor only.
 - 2026-12-24 — `/admin/query`: what it refuses.

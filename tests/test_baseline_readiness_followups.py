@@ -80,6 +80,25 @@ def test_a_failed_baseline_sync_leaves_the_state_alone(monkeypatch, tmp_path):
     assert not (tmp_path / "edgeguard_last_neo4j_sync.json").exists()
 
 
+def test_the_clear_misp_script_keeps_an_event_without_a_readable_date():
+    """2026-12-25: ``--old`` deleted it with the old ones; its age is unknown and a deletion is final."""
+    import clear_misp
+
+    events = [
+        {"id": "1", "info": "old", "date": "2020-01-01"},
+        {"id": "2", "info": "no date"},
+        {"id": "3", "info": "unreadable", "date": "0000-00-00"},
+        {"id": "4", "info": "none", "date": None},
+        {"id": "5", "info": "far ahead", "date": "2999-01-01"},
+    ]
+    deleted: list = []
+    cleaner = clear_misp.MISPClearer.__new__(clear_misp.MISPClearer)
+    cleaner.list_edgeguard_events = lambda: events
+    cleaner.delete_event = lambda event_id: deleted.append(event_id) or True
+    cleaner.clear_old_events(days=30)
+    assert deleted == ["1"]
+
+
 def test_the_clear_misp_script_waits_for_a_large_event_delete(monkeypatch):
     monkeypatch.setenv("EDGEGUARD_MISP_DELETE_TIMEOUT_SEC", "777")
     import clear_misp

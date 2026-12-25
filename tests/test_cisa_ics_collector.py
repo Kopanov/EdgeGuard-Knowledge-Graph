@@ -839,7 +839,7 @@ def test_baseline_floor_not_applied_below_attempt_threshold(monkeypatch):
 
 def test_incremental_mode_never_applies_the_floor(monkeypatch):
     monkeypatch.setattr(mod, "CISA_ICS_MIN_EXPECTED_ADVISORIES", 1)
-    http = _FakeHTTP({"changes.csv": ""})
+    http = _FakeHTTP({"changes.csv": '"2020/a.json","2020-01-01T00:00:00.000000Z"\n'})  # nothing changed lately
     c = _collector(http, monkeypatch)
     st = c.collect(push_to_misp=True, baseline=False)
     assert st["success"] is True and st["count"] == 0 and "skipped" not in st

@@ -8380,8 +8380,10 @@ class MISPToNeo4jSync:
                         break  # Stop burning through events with a dead Neo4j
                     logger.warning("Attempting Neo4j reconnect after connection failure...")
                     try:
-                        self.neo4j.connect()
-                        logger.info("Neo4j reconnected successfully")
+                        if self.neo4j.connect():
+                            logger.info("Neo4j reconnected successfully")
+                        else:
+                            logger.error("Neo4j reconnect failed")
                     except Exception:
                         logger.error("Neo4j reconnect failed")
                 else:

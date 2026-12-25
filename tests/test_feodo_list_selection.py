@@ -140,19 +140,17 @@ def test_short_and_empty_rows_are_skipped_and_do_not_consume_the_limit(feodo, mo
     assert [i["value"] for i in items] == ["198.51.100.8"], "the limit counts accepted rows"
 
 
-def test_a_body_that_is_not_the_csv_yields_no_servers(feodo, monkeypatch, caplog) -> None:
-    """An error page served with HTTP 200 must not be published as addresses."""
+def test_a_body_that_is_not_the_csv_is_an_outage(feodo, monkeypatch) -> None:
+    """An error page served with HTTP 200 is neither published as addresses nor a list without servers."""
     from collectors import finance_feed_collector as mod
 
     class Html(FakeResponse):
         text = "<html><body>\r\n<p>a, b, c, d, e, f</p>\r\nService, temporarily, unavailable, please, retry, later\r\n</body></html>"
 
     monkeypatch.setattr(mod, "request_with_rate_limit_retries", lambda *a, **k: Html())
-    with caplog.at_level(logging.WARNING):
-        status = feodo.collect(limit=None, push_to_misp=True, baseline=True)
-    assert status["success"] is True and status["count"] == 0
+    with pytest.raises(mod.FeedTransientError, match="the download is not the list"):
+        feodo.collect(limit=None, push_to_misp=True, baseline=True)
     feodo.misp_writer.push_indicators.assert_not_called()
-    assert any("does not look like the Feodo CSV" in r.getMessage() for r in caplog.records)
 
 
 def test_rows_with_an_invalid_address_are_skipped(feodo, monkeypatch) -> None:

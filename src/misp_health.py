@@ -72,6 +72,38 @@ class MISPHealthCheckResult:
         return asdict(self)
 
 
+def _is_api_answer(response: requests.Response) -> bool:
+    """Whether MISP answered an API request: HTTP 200 with a JSON object or list (2026-12-25). The status alone also
+    accepted the login page MISP redirects a request without a valid key to."""
+    if response.status_code != 200:
+        return False
+    try:
+        return isinstance(response.json(), (dict, list))
+    except ValueError:
+        return False
+
+
+def _refusal(response: requests.Response) -> str:
+    """Why :func:`_is_api_answer` refused *response*."""
+    return "HTTP 200 without JSON (a login page?)" if response.status_code == 200 else f"HTTP {response.status_code}"
+
+
+def _queue_has_a_live_worker(queue: Any) -> bool:
+    """Whether a queue of the ``getWorkers`` answer has a worker that runs. A listed worker counted as one, so a queue
+    whose processes had died passed (2026-12-25); MISP reports those with ``"alive": false``. ``"N/A"``, which it
+    reports when it cannot look, counts as running, and so does a worker of another user (``"correct_user": false``),
+    whose process MISP does not look at."""
+    if isinstance(queue, dict) and not queue.get("workers"):
+        return bool(queue.get("alive"))
+    if isinstance(queue, (dict, list)):
+        workers = queue["workers"] if isinstance(queue, dict) else queue
+        workers = list(workers.values()) if isinstance(workers, dict) else workers
+        return any(
+            not isinstance(w, dict) or w.get("alive") is not False or w.get("correct_user") is False for w in workers
+        )
+    return bool(queue)
+
+
 class MISPHealthCheck:
     """
     MISP Health Check and Monitoring.
@@ -240,7 +272,7 @@ class MISPHealthCheck:
                 f"{self.url}/servers/serverSettings/diagnostics", verify=self.verify_ssl, timeout=MISP_HEALTH_TIMEOUT
             )
 
-            if response.status_code == 200:
+            if _is_api_answer(response):
                 return True, {"version": "unknown", "uptime": "unknown", "via": "diagnostics"}
 
             # 4) list events
@@ -248,10 +280,10 @@ class MISPHealthCheck:
                 f"{self.url}/events/index", params={"limit": 1}, verify=self.verify_ssl, timeout=MISP_HEALTH_TIMEOUT
             )
 
-            if response.status_code == 200:
+            if _is_api_answer(response):
                 return True, {"version": "unknown", "uptime": "unknown", "via": "events/index"}
 
-            return False, {"error": f"HTTP {response.status_code}"}
+            return False, {"error": _refusal(response)}
 
         except requests.exceptions.Timeout:
             return False, {"error": "Connection timeout"}
@@ -317,7 +349,7 @@ class MISPHealthCheck:
                 f"{self.url}/events/index", params={"limit": 1}, verify=self.verify_ssl, timeout=MISP_HEALTH_TIMEOUT
             )
 
-            if response.status_code == 200:
+            if _is_api_answer(response):
                 return True, {"status": "connected"}
 
             # Try to fetch tags list
@@ -325,10 +357,10 @@ class MISPHealthCheck:
                 f"{self.url}/tags", params={"limit": 1}, verify=self.verify_ssl, timeout=MISP_HEALTH_TIMEOUT
             )
 
-            if response.status_code == 200:
+            if _is_api_answer(response):
                 return True, {"status": "connected"}
 
-            return False, {"error": f"Database check failed: HTTP {response.status_code}"}
+            return False, {"error": f"Database check failed: {_refusal(response)}"}
 
         except requests.exceptions.Timeout:
             return False, {"error": "Database connection timeout"}
@@ -377,17 +409,7 @@ class MISPHealthCheck:
                 for worker_type in critical_workers:
                     if worker_type in workers:
                         worker_info = workers[worker_type]
-                        # Dict with nested "workers" list (Docker/Supervisor)
-                        if isinstance(worker_info, dict):
-                            worker_list = worker_info.get("workers", [])
-                            alive = worker_info.get("alive", False)
-                            if worker_list or alive:
-                                running += 1
-                        # Direct list of worker dicts (CakePHP/bare-metal)
-                        elif isinstance(worker_info, list) and len(worker_info) > 0:
-                            running += 1
-                        # Scalar/bool (some MISP versions return just alive status)
-                        elif worker_info:
+                        if _queue_has_a_live_worker(worker_info):
                             running += 1
 
                 logger.debug(
