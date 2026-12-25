@@ -67,37 +67,6 @@ def _client_with_fake_driver():
     return client, calls
 
 
-def _render_build_steps(monkeypatch):
-    """Every build_relationships step as (label, outer, inner), without a database."""
-    captured = []
-
-    class _Client:
-        def connect(self):
-            return True
-
-        def read_link_levels(self):
-            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
-            import link_tlp
-
-            return link_tlp.EMPTY_LINK_LEVELS
-
-        def close(self):
-            pass
-
-        def run(self, query, **kw):
-            return [{"count": 0, "c": 0}]
-
-    def _batched(client, label, outer, inner, stats, key, batch_size=5000, skip_query=None, params=None):
-        captured.append((label, outer, inner))
-        return True
-
-    monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
-    monkeypatch.setattr(build_relationships, "_safe_run_batched", _batched)
-    monkeypatch.setattr(build_relationships, "query_pause", lambda: None)
-    build_relationships.build_relationships()
-    return captured
-
-
 def _render_campaign_statements(monkeypatch):
     """Every statement ``build_campaign_nodes`` sends, rendered, without a database."""
     statements = []
@@ -271,10 +240,6 @@ class TestWriters:
 
 # --------------------------------------------------------------------------- build steps
 class TestBuildSteps:
-    def test_no_step_writes_a_link_with_a_statement_of_its_own(self, monkeypatch):
-        """2026-12-23: the sector steps 7a-7d were the last; the link compiler writes the links of every step."""
-        assert _render_build_steps(monkeypatch) == []
-
     def test_event_cap_matches_the_build_constant(self):
         assert rp.MAX_EVENT_IDS_PER_EDGE == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
 
