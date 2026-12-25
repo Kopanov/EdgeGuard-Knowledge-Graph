@@ -64,6 +64,9 @@ def _an_answer() -> MagicMock:
     """A result with one row, whose every column is 0, and no further rows."""
 
     class Row(dict):
+        def __bool__(self):  # as a real record: a route that finds one goes on to its next query
+            return True
+
         def __missing__(self, _column):
             return 0
 
