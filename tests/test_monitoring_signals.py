@@ -759,6 +759,22 @@ class TestDagAlerts:
             dag_id: int(dag.dagrun_timeout.total_seconds()) for dag_id, dag in dags.items()
         }
 
+    def test_a_task_success_moves_the_last_success_of_its_dag_and_a_failure_does_not(
+        self, dag_module, compose_metrics, monkeypatch
+    ):
+        """``EdgeGuardDAGLastSuccessStale`` reads the time of this stamp."""
+        monkeypatch.setattr(dag_module, "ENABLE_SLACK_ALERTS", False)
+        context = {"dag": SimpleNamespace(dag_id="probe_dag"), "task_instance": SimpleNamespace(task_id="probe_task")}
+        labels = {"dag_id": "probe_dag"}
+        metrics_server.DAG_LAST_SUCCESS.labels(**labels).set(1)
+
+        dag_module._on_task_failure(context)
+        assert _sample("edgeguard_dag_last_success_timestamp", labels) == 1
+
+        started = time.time()
+        dag_module._on_task_success(context)
+        assert _sample("edgeguard_dag_last_success_timestamp", labels) >= started
+
     def test_last_success_limit_follows_each_dags_schedule(self, dags):
         expr = _norm(_rule("EdgeGuardDAGLastSuccessStale")["expr"])
         assert expr == (
@@ -1690,6 +1706,69 @@ class TestCollectorOutcomes:
         assert self._outcomes(source) == {
             o: (1.0 if o == outcome else 0.0) for o in metrics_server.COLLECTOR_RUN_OUTCOMES
         }
+
+    @pytest.mark.parametrize(
+        "path, stamped",
+        [
+            ("collected", True),
+            ("empty", True),
+            ("not_modified", True),
+            ("skipped", False),
+            ("disabled", False),
+            ("baseline_in_progress", False),
+            ("failed", False),
+            ("parent_dag_aborted", False),
+            ("transient_external_error", False),
+            ("catastrophic_error", False),
+        ],
+    )
+    def test_only_a_run_that_read_its_source_moves_the_last_success(
+        self, dag_module, compose_metrics, monkeypatch, path, stamped
+    ):
+        """``EdgeGuardCollectionStale`` (critical) reads this gauge alone. A skipped run is a green task, so a stamp
+        there hides a source that never delivers (a rejected key); a missing stamp raises the alert for a working one."""
+        import baseline_lock
+        from parent_dag_liveness import AbortedByDagFailureException
+
+        source = f"probe_last_success_{path}"
+        gauge = {"source": source}
+        dag_module.LAST_SUCCESS.labels(**gauge).set(1)
+        monkeypatch.setattr(dag_module, "send_slack_alert", lambda *args, **kwargs: None)
+        answers = {
+            "empty": make_status(source, True, count=0),
+            "not_modified": make_status(source, True, count=0, not_modified=True),
+            "skipped": make_skipped_optional_source(
+                source, skip_reason="key rejected", skip_reason_class="auth_denied"
+            ),
+            "failed": make_status(source, False, count=0, failed=3),
+            "parent_dag_aborted": AbortedByDagFailureException("edgeguard_baseline", "manual__probe", "failed"),
+            "transient_external_error": ConnectionError("Connection reset by peer"),
+            "catastrophic_error": TypeError("unsupported operand"),
+        }
+
+        class _Collector:
+            def __init__(self, misp_writer=None, **kwargs):
+                pass
+
+            def collect(self, limit=None, push_to_misp=True):
+                answer = answers.get(path, make_status(source, True, count=7))
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        if path == "disabled":
+            monkeypatch.setattr(dag_module, "is_collector_enabled_by_allowlist", lambda name: False)
+        if path == "baseline_in_progress":
+            monkeypatch.setattr(baseline_lock, "baseline_skip_reason", lambda **_kwargs: "a baseline is running")
+        started = time.time()
+        if path in ("failed", "catastrophic_error"):
+            with pytest.raises((dag_module.AirflowException, TypeError)):
+                dag_module.run_collector_with_metrics(source, _Collector, MagicMock(), limit=10)
+        else:
+            dag_module.run_collector_with_metrics(source, _Collector, MagicMock(), limit=10)
+
+        value = _sample("edgeguard_last_success_timestamp", gauge)
+        assert value >= started if stamped else value == 1
 
     def test_no_indicators_alert_leaves_out_not_modified_and_skipped_sources(self):
         expr = _norm(_rule("EdgeGuardNoIndicatorsCollected")["expr"])
