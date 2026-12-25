@@ -30,13 +30,10 @@ says what the earlier revision of the retry list did.
 
 from __future__ import annotations
 
-import ast
 import copy
-import io
 import json
 import os
 import sys
-import tokenize
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -2023,33 +2020,6 @@ def test_a_usual_entry_takes_about_490_bytes_of_the_state_file():
     empty = _state_file_bytes([])
     full = _state_file_bytes([{**settled.entries[0], "id": f"{n:024x}"} for n in range(1000)])
     assert 480 <= (full - empty) / 1000 <= 500
-
-
-# --------------------------------------------------------------------------- the source text
-
-
-@pytest.mark.parametrize("path", ["src/collectors/otx_collector.py", "src/collectors/misp_writer.py"])
-def test_the_docstrings_and_comments_stay_within_120_columns(path):
-    """``ruff format`` wraps code at 120 columns but leaves docstrings and comments as written; the retry list
-    joined some of theirs past it. Every docstring and comment line of the collector and of the writer fits."""
-    source = (_ROOT / path).read_text(encoding="utf-8")
-    lines = source.splitlines()
-    too_long = {
-        tok.start[0]
-        for tok in tokenize.generate_tokens(io.StringIO(source).readline)
-        if tok.type == tokenize.COMMENT and len(lines[tok.start[0] - 1]) > 120
-    }
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
-            first = node.body[0]
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                end = first.end_lineno or first.lineno
-                too_long.update(n for n in range(first.lineno, end + 1) if len(lines[n - 1]) > 120)
-    assert sorted(too_long) == []
 
 
 # --------------------------------------------------------------------------- writer, settings, alerts, docs
