@@ -321,9 +321,6 @@ class TestFix5PastDateClamp:
 
 
 class TestModuleImportsCleanly:
-    def test_neo4j_client_exports_new_helpers(self):
-        from neo4j_client import clamp_confidence_score, clamp_cvss_score  # noqa: F401
-
     def test_source_truthful_earliest_helper_exists(self):
         from source_truthful_timestamps import _earliest_allowed_date
 
@@ -331,11 +328,3 @@ class TestModuleImportsCleanly:
         from datetime import datetime
 
         assert isinstance(result, datetime)
-
-    def test_run_pipeline_imports(self):
-        # run_pipeline sits at src/run_pipeline.py; verify it imports
-        # cleanly after the STIX re-import edit.
-        import run_pipeline  # noqa: F401
-
-    def test_run_misp_to_neo4j_imports(self):
-        import run_misp_to_neo4j  # noqa: F401

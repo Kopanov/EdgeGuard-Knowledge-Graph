@@ -97,7 +97,7 @@ class TestCheckpointDirPathTraversalGuard:
 
     def test_baseline_checkpoint_module_uses_is_relative_to(self):
         """Source-pin: the actual fix must be present in the module."""
-        with open("src/baseline_checkpoint.py") as fh:
+        with open(ROOT / "src/baseline_checkpoint.py") as fh:
             src = fh.read()
 
         # Strip comment lines so the rationale comment doesn't false-pass
@@ -176,7 +176,7 @@ class TestBuildRelationshipsDegradedAttributeRemoved:
         (rationale comments are OK)."""
         # Walk src/ and check for any non-comment reference
         offenders = []
-        for path in Path("src").rglob("*.py"):
+        for path in (ROOT / "src").rglob("*.py"):
             with open(path) as fh:
                 lines = fh.readlines()
             for i, line in enumerate(lines, start=1):
@@ -201,7 +201,7 @@ class TestInstallShAutoGensAirflowSecrets:
     EDGEGUARD_API_KEY + GRAFANA_ADMIN_PASSWORD pattern."""
 
     def test_install_sh_generates_jwt_secret_on_empty_value(self):
-        with open("install.sh") as fh:
+        with open(ROOT / "install.sh") as fh:
             src = fh.read()
         # Detection grep + generator + awk replace
         assert "AIRFLOW_API_AUTH_JWT_SECRET=$" in src, "expected detection of empty AIRFLOW_API_AUTH_JWT_SECRET"
@@ -209,7 +209,7 @@ class TestInstallShAutoGensAirflowSecrets:
         assert "AIRFLOW_API_AUTH_JWT_SECRET=" in src
 
     def test_install_sh_generates_fernet_key(self):
-        with open("install.sh") as fh:
+        with open(ROOT / "install.sh") as fh:
             src = fh.read()
         assert "AIRFLOW_FERNET_KEY=$" in src, "expected detection of empty AIRFLOW_FERNET_KEY"
         # Must use the canonical Fernet generator OR openssl-base64
@@ -218,7 +218,7 @@ class TestInstallShAutoGensAirflowSecrets:
     def test_env_example_documents_airflow_fernet_key(self):
         """The .env.example must document AIRFLOW_FERNET_KEY (mirror the
         existing JWT_SECRET docstring)."""
-        with open(".env.example") as fh:
+        with open(ROOT / ".env.example") as fh:
             content = fh.read()
         assert "AIRFLOW_FERNET_KEY" in content
         assert "Fernet.generate_key" in content, "expected the canonical generator command in .env.example"

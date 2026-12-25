@@ -166,7 +166,7 @@ def _import_dag_module():
 
     from stub_cleanup import dag_module_import
 
-    spec = importlib.util.spec_from_file_location("_dag_module_for_test", "dags/edgeguard_pipeline.py")
+    spec = importlib.util.spec_from_file_location("_dag_module_for_test", ROOT / "dags" / "edgeguard_pipeline.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     with dag_module_import():
@@ -313,7 +313,7 @@ class TestBaselineCleanConsumptionUsesSharedHelper:
     def test_baseline_clean_uses_shared_truthy_helper(self):
         """Source-pin: ``_baseline_clean`` MUST call
         ``_is_truthy_conf_value`` for the fresh_baseline parse."""
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("def _baseline_clean(")
         assert idx > 0
@@ -358,7 +358,7 @@ class TestBaselineCleanWiresFailFast:
     removal in a future refactor."""
 
     def test_baseline_clean_calls_fail_fast_helper(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("def _baseline_clean(")
         assert idx > 0
@@ -395,7 +395,7 @@ class TestDocsDocumentEnvVarMapping:
         dbms-vs-server convention so operators know the .env key names
         aren't arbitrary. Without this, the next doc reader will
         'correct' the compose file back to the single-underscore form."""
-        with open("docs/MEMORY_TUNING.md") as fh:
+        with open(ROOT / "docs/MEMORY_TUNING.md") as fh:
             content = fh.read()
         # The Cross-Checker audit fix — both the mapping rules AND the
         # wrapper-variable-recommendation must be present

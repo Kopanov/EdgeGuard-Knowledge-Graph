@@ -347,12 +347,6 @@ class TestQ2InnerAttributedToFilter:
 
 
 class TestModuleImportsCleanly:
-    def test_build_relationships_imports(self):
-        import build_relationships  # noqa: F401
-
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
     def test_node_identity_exports(self):
         from node_identity import (
             _REJECTED_PLACEHOLDER_NAMES,

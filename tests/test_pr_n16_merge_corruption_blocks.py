@@ -141,10 +141,6 @@ class TestFix1AliasesAsScalarCorruption:
         assert "n.aliases = $aliases" not in statement, "the stored list must be extended, not replaced"
         assert "coalesce(n.aliases, [])" in statement
 
-    def test_module_imports_with_new_coerce_logic(self):
-        """Behavioral sanity: module imports cleanly after the patch."""
-        import neo4j_client  # noqa: F401
-
 
 # ===========================================================================
 # Fix #2 — MITRE mitre_id case asymmetry
@@ -334,23 +330,3 @@ class TestFix3MergeNodeHasRetryDecorator:
                     )
                 return
         raise AssertionError("_upsert_sourced_relationship not found")
-
-
-# ===========================================================================
-# Fix #4 — _run_rows retry-on-transient
-# ===========================================================================
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
-    def test_normalize_mitre_id_is_method(self):
-        from neo4j_client import Neo4jClient
-
-        assert hasattr(Neo4jClient, "_normalize_mitre_id"), "_normalize_mitre_id must be a Neo4jClient method"

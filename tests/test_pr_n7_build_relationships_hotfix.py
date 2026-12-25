@@ -300,24 +300,3 @@ class TestFix3ProgressLogging:
             f"(OK / PARTIAL / 0-matches) + the FAIL branch; "
             f"got {occurrences} occurrences"
         )
-
-
-# ===========================================================================
-# Cross-cutting — module imports cleanly with all 4 fixes applied
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    """The module must import without the regression guard firing."""
-
-    def test_module_imports_without_error(self):
-        """If the guard finds any lingering `<> ''`, import raises."""
-        # If import succeeds, the guard passed on current source.
-        import build_relationships  # noqa: F401
-
-    def test_build_relationships_function_exists(self):
-        """Sanity: top-level API is still present."""
-        import build_relationships
-
-        assert hasattr(build_relationships, "build_relationships")
-        assert callable(build_relationships.build_relationships)

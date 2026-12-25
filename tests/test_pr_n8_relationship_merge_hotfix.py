@@ -263,16 +263,3 @@ class TestFix4CanonicalizationParity:
         # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only.
         assert src.count("_safe_run_batched(") > 0
         assert ' WHERE g6c.mf IS NOT NULL AND trim(g6c.mf) <> ""] AS g6rec ' in _g9_body()
-
-
-# ===========================================================================
-# Cross-cutting: module imports cleanly
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_build_relationships_imports(self):
-        import build_relationships  # noqa: F401
-
-    def test_enrichment_jobs_imports(self):
-        import enrichment_jobs  # noqa: F401

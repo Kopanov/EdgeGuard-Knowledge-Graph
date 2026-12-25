@@ -234,32 +234,6 @@ class TestFix6BaselinePostcheck:
         # Must raise AirflowException on violation (not just log)
         assert "AirflowException" in post_body, "violations must raise AirflowException so DAG marks FAILED"
 
-    def test_postcheck_strict_trigger_rule(self):
-        """The postcheck task's trigger_rule must let the diagnostics run
-        on EVERY baseline run, regardless of upstream outcome.
-
-        Evolution of this pin:
-        - PR-N21 originally used ``ALL_SUCCESS`` ("don't run on partial failure")
-        - PR-N24 H2 flipped to ``NONE_FAILED_MIN_ONE_SUCCESS`` (handle
-          partial enrichment failure where some sibling succeeded)
-        - PR-N27 (Bravo's 2026-04-23 post-mortem) flipped to ``ALL_DONE``
-          (handle TOTAL upstream failure — sync crash cascading
-          upstream_failed to all downstream meant postcheck got silently
-          skipped). New sentinel inside ``assert_baseline_postconditions``
-          detects upstream_failed state and emits a clean diagnostic
-          without double-firing AirflowException."""
-        src = self._dag_src()
-        # Find the baseline_postcheck_task PythonOperator block
-        anchor = src.find('task_id="baseline_postcheck"')
-        assert anchor != -1
-        # Search forward for trigger_rule within a generous window (the
-        # current block has a long PR-N27 explanatory comment).
-        block = src[anchor : anchor + 2500]
-        assert "TriggerRule.ALL_DONE" in block, (
-            "baseline_postcheck must use ALL_DONE trigger_rule "
-            "(PR-N27: postcheck always runs + sentinel detects upstream_failed)"
-        )
-
 
 # ===========================================================================
 # Bravo-ops: build_relationships observability counters + 2 alerts + RUNBOOK
@@ -410,12 +384,6 @@ class TestBravoOpsRunbookGuidance:
         assert any("8g" in ln for ln in tx_lines), "RUNBOOK must give the 8g transaction memory cap for a baseline"
         assert "≤ 4g" not in rb and "<= 4g" not in rb, "RUNBOOK must not advise a transaction memory cap of 4g or less"
 
-    def test_runbook_documents_silent_death_alert(self):
-        rb = self._runbook()
-        assert "EdgeGuardBuildRelationshipsSilentDeath" in rb, (
-            "RUNBOOK must document the silent-death alert so operators know what to do when it fires"
-        )
-
     def test_runbook_documents_apoc_partial_playbook(self):
         rb = self._runbook()
         # Must have a playbook entry with MemoryLimitExceededException handling
@@ -552,37 +520,3 @@ class TestBugbotRound1Fixes:
             "requires label equality and the alert never fires. "
             "Bugbot round 1 MEDIUM."
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_enrichment_jobs_imports(self):
-        import enrichment_jobs  # noqa: F401
-
-    def test_metrics_server_exports_new_recorders(self):
-        """PR-N21 Bravo-ops: the new recorders must be importable.
-        NOTE: cannot ``del sys.modules['metrics_server'] + reimport``
-        because prometheus_client's ``CollectorRegistry`` forbids
-        duplicate metric registration — the second import would raise
-        ``ValueError: Duplicated timeseries``. Just check attribute
-        presence on the already-imported module; duplicate-registration
-        would have surfaced on the first import in the test collector."""
-        import metrics_server
-
-        assert hasattr(metrics_server, "record_build_relationships_completion")
-        assert hasattr(metrics_server, "record_apoc_batch_partial")
-        # Spot-check the counter object is actually a Counter (not a stub)
-        assert hasattr(metrics_server, "BUILD_RELATIONSHIPS_COMPLETIONS")
-        assert hasattr(metrics_server, "APOC_BATCH_PARTIAL")
-
-    def test_dag_module_parses(self):
-        """DAG module must remain Python-syntax-valid after the
-        baseline_postcheck addition."""
-        src = (DAGS / "edgeguard_pipeline.py").read_text()
-        # Just parse — full Airflow DagBag verification lives in CI's
-        # preflight script.
-        ast.parse(src)

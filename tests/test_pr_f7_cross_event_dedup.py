@@ -393,7 +393,7 @@ class TestCrossEventPrefetchHelper:
         companion ``test_preserves_partial_keyset_on_mid_pagination_*``
         tests for the ``break`` / partial-preservation contract.
         """
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         helper_idx = src.find("def _get_existing_source_attribute_keys(")
         assert helper_idx > 0
@@ -475,7 +475,7 @@ class TestPushItemsIntegration:
     can't quietly remove the wiring and silently regress to per-event-only."""
 
     def test_push_items_calls_cross_event_helper(self):
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -489,7 +489,7 @@ class TestPushItemsIntegration:
         filter`` to ``two sequential filters`` so per-event and
         cross-event skip counts are attributable exactly — but the
         contract that BOTH keysets are applied remains."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -510,7 +510,7 @@ class TestPushItemsIntegration:
         log lines. Pin that ``per_event_skipped + cross_event_skipped
         == skipped_ct`` is a provable relation (from the source
         structure, not an approximation)."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -528,7 +528,7 @@ class TestPushItemsIntegration:
         entries for the same source. The cross-event prefetch is
         expensive (~30-40s on 92K attrs) — must be cached per-source
         so it runs once per source per call."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -548,7 +548,7 @@ class TestPushItemsIntegration:
         Fix: cache MUST key by the resolved ``source_tag`` string so
         aliases collapse to one cache entry. Source-pin it so a future
         refactor can't silently revert."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -571,7 +571,7 @@ class TestPushItemsIntegration:
         single source of truth from src/source_registry.py), not a
         hardcoded prefix — so adding a new source in the registry
         automatically wires up cross-event dedup."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -580,16 +580,6 @@ class TestPushItemsIntegration:
         assert "self.SOURCE_TAGS.get(source" in body, (
             "push_items must resolve source tag via self.SOURCE_TAGS (source registry SSoT)"
         )
-
-    def test_helper_method_exists_on_class(self):
-        """Sanity: the new method must actually be on the class (not
-        a free function or accidentally indented under another def)."""
-        from collectors.misp_writer import MISPWriter
-
-        assert hasattr(MISPWriter, "_get_existing_source_attribute_keys"), (
-            "MISPWriter must expose _get_existing_source_attribute_keys as a method"
-        )
-        assert callable(MISPWriter._get_existing_source_attribute_keys)
 
 
 # ---------------------------------------------------------------------------

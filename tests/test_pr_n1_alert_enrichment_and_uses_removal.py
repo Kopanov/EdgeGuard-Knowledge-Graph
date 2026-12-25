@@ -186,8 +186,3 @@ class TestLegacyUsesEdgeTypeFullyRemoved:
             "Use one of the specialized types instead "
             "(EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE / USES_TECHNIQUE):\n" + "\n".join(f"  - {o}" for o in offenders)
         )
-
-
-# ===========================================================================
-# Cross-check: $alert_id parameter is referenced inside the Cypher text
-# ===========================================================================

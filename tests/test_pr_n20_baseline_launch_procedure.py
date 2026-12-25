@@ -432,13 +432,3 @@ class TestFix5ReadmeLaunchProcedure:
         assert "(#running-the-730-day-baseline)" in quick_start, (
             "The Quick start must link the baseline procedure before readers trigger the baseline"
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401

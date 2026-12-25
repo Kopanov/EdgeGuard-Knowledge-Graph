@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-sys.path.insert(0, "src")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +188,7 @@ class TestFreshBaselineSkipBackupCheckFlag:
         # Source-pin: the flag MUST be registered on the fresh_baseline_p
         # subparser. Walking the source is the lightest-weight check that
         # doesn't require importing the entire CLI.
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("fresh_baseline_p = subparsers.add_parser(")
         assert idx > 0
@@ -197,7 +199,7 @@ class TestFreshBaselineSkipBackupCheckFlag:
     def test_cmd_fresh_baseline_checks_skip_flag_attribute(self):
         """The command must read ``args.skip_backup_check`` to determine
         whether to invoke the gate."""
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def cmd_fresh_baseline(")
         assert idx > 0
@@ -219,7 +221,7 @@ class TestBackupDocsExist:
     fresh-baseline. README must reference it from the In-Progress section."""
 
     def test_backup_md_exists_and_documents_required_procedures(self):
-        with open("docs/BACKUP.md") as fh:
+        with open(ROOT / "docs/BACKUP.md") as fh:
             content = fh.read()
         # Required sections / commands
         assert "neo4j-admin database dump" in content, "Neo4j backup command required"
@@ -233,12 +235,12 @@ class TestBackupDocsExist:
     def test_readme_references_backup_md(self):
         """The README must link BACKUP.md (from its baseline procedure) so
         operators find it from the entry-point doc."""
-        with open("README.md") as fh:
+        with open(ROOT / "README.md") as fh:
             content = fh.read()
         assert "docs/BACKUP.md" in content, "README must link to docs/BACKUP.md"
 
     def test_env_example_documents_last_backup_at(self):
-        with open(".env.example") as fh:
+        with open(ROOT / ".env.example") as fh:
             content = fh.read()
         assert "EDGEGUARD_LAST_BACKUP_AT" in content
         assert "docs/BACKUP.md" in content, ".env.example must reference the backup docs"

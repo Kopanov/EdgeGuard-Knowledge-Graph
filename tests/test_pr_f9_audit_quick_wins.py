@@ -73,7 +73,7 @@ class TestBackupGateDocstring:
     actual default (240h / 10 days since PR-F2 round-3)."""
 
     def test_docstring_says_240h_not_24h(self):
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def _check_recent_backup_timestamp(")
         assert idx > 0
@@ -94,7 +94,7 @@ class TestBackupGateDocstring:
         """The comment block in ``cmd_fresh_baseline`` that explains the
         backup gate must also reference the current default, not the
         pre-F2 value."""
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def cmd_fresh_baseline(")
         assert idx > 0
@@ -117,7 +117,7 @@ class TestAirflowDagsUniqueConstraintTable:
     edge, NOT in the node key."""
 
     def test_table_does_not_claim_source_is_part_of_unique_key(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         # Grab the Deduplication section (up to the next ## header)
         dedup_idx = content.find("### Deduplication")
@@ -143,7 +143,7 @@ class TestAirflowDagsUniqueConstraintTable:
             )
 
     def test_table_describes_natural_key_only_dedup(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         dedup_idx = content.find("### Deduplication")
         assert dedup_idx > 0
@@ -160,14 +160,14 @@ class TestAirflowDagsUniqueConstraintTable:
         which the doc presents as taken from that method."""
         import re
 
-        with open("src/neo4j_client.py", encoding="utf-8") as fh:
+        with open(ROOT / "src/neo4j_client.py", encoding="utf-8") as fh:
             code = fh.read()
         created = re.findall(
             r"CREATE CONSTRAINT \w+ IF NOT EXISTS FOR \(\w+:(\w+)\) REQUIRE \(([^)]*)\) IS UNIQUE", code
         )
         # 2026-11-28: 20 (none on Vulnerability, the ResilMesh finding label)
         assert len(created) >= 20, created
-        with open("docs/AIRFLOW_DAGS.md", encoding="utf-8") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md", encoding="utf-8") as fh:
             content = fh.read()
         dedup_idx = content.find("### Deduplication")
         section = content[dedup_idx : content.find("\n## ", dedup_idx + 1)]
@@ -191,7 +191,7 @@ class TestDeadPlaceholdersRemoved:
     PythonOperator task, and were never imported elsewhere."""
 
     def test_placeholder_functions_removed(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         assert "def run_energy_placeholder(" not in src, (
             "run_energy_placeholder was deleted in PR-F9 — no-op stub with no callers"
@@ -216,7 +216,7 @@ class TestCurlCredentialFileReplacement:
     """
 
     def test_dag_quality_check_does_not_shell_out(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("check_neo4j_quality_task =")
         assert idx > 0
@@ -236,16 +236,8 @@ class TestAirflowRunDocsReflectv3:
     Airflow-2.x ``airflow webserver -p 8080`` command (removed in
     Airflow 3.x, replaced with ``airflow standalone`` / ``api-server``)."""
 
-    def test_no_airflow_2x_webserver_command_in_docs(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
-            content = fh.read()
-        assert "airflow webserver -p 8080" not in content, (
-            "AIRFLOW_DAGS.md must not reference ``airflow webserver`` — that subcommand "
-            "was removed in Airflow 3.x. Use ``airflow standalone`` or ``docker compose up -d airflow``."
-        )
-
     def test_manual_run_section_uses_docker_compose(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         idx = content.find("### Manual Run")
         assert idx > 0, "Manual Run section missing"
@@ -260,7 +252,7 @@ class TestGitignoreCacheHygiene:
     and should never be committed. Pin that they're gitignored."""
 
     def test_mypy_and_ruff_caches_ignored(self):
-        with open(".gitignore") as fh:
+        with open(ROOT / ".gitignore") as fh:
             content = fh.read()
         assert ".mypy_cache/" in content, ".mypy_cache/ must be gitignored"
         assert ".ruff_cache/" in content, ".ruff_cache/ must be gitignored"

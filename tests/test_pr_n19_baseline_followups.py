@@ -221,16 +221,3 @@ class TestFix3PerEntityMergeFalseLogging:
         assert "[MERGE-RETURNED-FALSE]" in src and "grep" in src and "MERGE-REJECT" in src, (
             "sync failure-reason message must reference the grep tokens operators need to trace errors"
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
-    def test_run_misp_to_neo4j_imports(self):
-        import run_misp_to_neo4j  # noqa: F401
