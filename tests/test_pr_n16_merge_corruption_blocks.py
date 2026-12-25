@@ -97,6 +97,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
@@ -105,6 +107,14 @@ if str(SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n16")
 os.environ.setdefault("MISP_API_KEY", "test-key-pr-n16")
 
+from test_merge_key_dedup import _make_neo4j_mock  # noqa: E402
+
+
+def _sent(session, text):
+    """The one statement sent that holds *text*, with its parameters."""
+    (call,) = [c for c in session.run.call_args_list if text in c.args[0]]
+    return call.args[0], {**(call.args[1] if len(call.args) > 1 else {}), **call.kwargs}
+
 
 # ===========================================================================
 # Fix #1 — aliases-as-scalar corruption
@@ -112,44 +122,28 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n16")
 
 
 class TestFix1AliasesAsScalarCorruption:
-    def test_sanitizer_coerces_string_to_list_before_accumulate(self):
-        """AST pin: the extra_props loop must coerce string → [string]
-        for accumulating-array props BEFORE the sanitize call, not
-        fall through to the scalar SET branch."""
-        src = (SRC / "neo4j_client.py").read_text()
-        idx = src.find("_ARRAY_ACCUMULATE_PROPS = frozenset(")
-        assert idx != -1
-        # Scan the extra_props loop for the new coerce logic.
-        block = src[idx : idx + 9000]
-        # Must branch on membership in accumulate-props WITHOUT the
-        # old isinstance-list guard dropping strings.
-        assert "if prop_name in _ARRAY_ACCUMULATE_PROPS:" in block
-        assert "elif isinstance(prop_value, str):" in block, (
-            "scalar-string coerce path missing — corruption vector reintroduced"
+    @pytest.mark.parametrize("given", ["  Invented Bear ", ["Invented Bear"]])
+    def test_a_single_alias_joins_the_list_as_one_name(self, given):
+        """MISP objects give ``aliases`` as text. Split into letters or written over the list, the names earlier
+        syncs collected are gone and the alias no longer finds its actor."""
+        client, session = _make_neo4j_mock()
+
+        assert client.merge_node_with_source(
+            "ThreatActor",
+            {"name": "invented actor"},
+            {"name": "invented actor"},
+            "misp",
+            extra_props={"aliases": given},
         )
-        # Legacy failure mode: `if prop_name in _ARRAY_ACCUMULATE_PROPS and isinstance(prop_value, list):`
-        # must NOT be present (that was the bug).
-        assert "if prop_name in _ARRAY_ACCUMULATE_PROPS and isinstance(prop_value, list):" not in block, (
-            "regression: the old scalar-to-SET fallthrough is back"
-        )
+
+        statement, params = _sent(session, "MERGE (n:ThreatActor")
+        assert params["aliases"] == ["Invented Bear"]
+        assert "n.aliases = $aliases" not in statement, "the stored list must be extended, not replaced"
+        assert "coalesce(n.aliases, [])" in statement
 
     def test_module_imports_with_new_coerce_logic(self):
         """Behavioral sanity: module imports cleanly after the patch."""
         import neo4j_client  # noqa: F401
-
-    def test_merge_node_sanitize_function_handles_string_input(self):
-        """Walk the module AST, find ``_sanitize_array_value`` function
-        definition, and confirm the coerce-to-list logic lives above
-        it in the extra_props loop (the sanitizer itself already
-        handles lists; the coerce is the caller's job)."""
-        src = (SRC / "neo4j_client.py").read_text()
-        # Find the `for prop_name, prop_value in extra_props.items():` loop
-        idx = src.find("for prop_name, prop_value in extra_props.items():")
-        assert idx != -1
-        # Scan forward for both the coerce + the sanitize call.
-        block = src[idx : idx + 4000]
-        assert "prop_value = [stripped]" in block, "scalar-string → single-element-list coerce missing"
-        assert "_sanitize_array_value(prop_name, prop_value)" in block, "sanitizer must still be invoked after coerce"
 
 
 # ===========================================================================

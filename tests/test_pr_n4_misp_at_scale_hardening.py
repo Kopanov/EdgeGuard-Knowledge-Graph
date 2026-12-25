@@ -113,17 +113,6 @@ class TestPushItemsHasAdaptiveScalingSourcePins:
         # 5-minute cooldown
         assert '"EDGEGUARD_MISP_BACKOFF_COOLDOWN_SEC", 300.0' in src
 
-    def test_three_tier_adaptive_logic_present(self):
-        src = self._read()
-        # Tier 1: huge (100K+) → batch_size=50, throttle=30s
-        assert "_huge_threshold" in src
-        assert "min(50, batch_size)" in src
-        assert "max(30.0, batch_throttle)" in src
-        # Tier 2: large (50K-100K) → batch_size=100, throttle=15s
-        assert "_large_threshold" in src
-        assert "min(100, batch_size)" in src
-        assert "max(15.0, batch_throttle)" in src
-
     def test_consecutive_failure_tracking(self):
         src = self._read()
         # PR-N4 round 2 (Cross-Checker #2 / Bug Hunter #5): the counter
@@ -550,50 +539,27 @@ class TestAdaptiveBatchSizing:
         w._find_event_id = lambda *_a, **_k: None
         return w
 
-    def test_huge_event_uses_50_batch_size(self, monkeypatch):
-        """Existing attrs >= 100K → batch_size=50 (downscaled from
-        the default 500)."""
-
+    @pytest.mark.parametrize("held, size, pause", [(60_000, 100, 15.0), (120_000, 50, 30.0)], ids=["large", "huge"])
+    def test_a_big_event_gets_smaller_batches_further_apart(self, held, size, pause, monkeypatch):
+        """MISP answers a full batch to an event of this size with an error, and the attributes of the batch are
+        lost. The configured batch size of 500 and no pause apply to small events only."""
         w = self._make_writer()
-        # The event split (EDGEGUARD_MISP_EVENT_SPLIT_ABOVE) would send these items to a new, empty part;
-        # this test is about the tier of one huge event.
+        # The event split would send these items to a new, empty part; this test is about one big event.
         monkeypatch.setenv("EDGEGUARD_MISP_EVENT_SPLIT_ABOVE", "0")
-        # Simulate a huge event: 120K existing attrs
-        huge_keys = {("ip-dst", f"10.{i // 65536}.{(i // 256) % 256}.{i % 256}") for i in range(120_000)}
-        monkeypatch.setattr(w, "_get_or_create_event", lambda *a, **k: "EID-HUGE")
-        monkeypatch.setattr(w, "_get_existing_attribute_keys", lambda *a, **k: huge_keys)
-        monkeypatch.setattr(w, "_get_existing_source_attribute_keys", lambda *a, **k: set())
-        monkeypatch.setattr(
-            w,
-            "create_attribute",
-            lambda item: {"type": "ip-dst", "value": item["value"]},
-        )
         monkeypatch.setenv("EDGEGUARD_MISP_BATCH_THROTTLE_SEC", "0.0")
-        monkeypatch.setattr("time.sleep", lambda s: None)
+        keys = {("ip-dst", f"10.{i // 65536}.{(i // 256) % 256}.{i % 256}") for i in range(held)}
+        monkeypatch.setattr(w, "_get_or_create_event", lambda *a, **k: "EID-BIG")
+        monkeypatch.setattr(w, "_get_existing_attribute_keys", lambda *a, **k: keys)
+        monkeypatch.setattr(w, "_get_existing_source_attribute_keys", lambda *a, **k: set())
+        monkeypatch.setattr(w, "create_attribute", lambda item: {"type": "ip-dst", "value": item["value"]})
+        done: list = []
+        monkeypatch.setattr("time.sleep", lambda seconds: done.append(f"pause {seconds}"))
+        monkeypatch.setattr(w, "_push_batch", lambda _event, batch: (done.append(len(batch)) or len(batch), 0))
 
-        # Track batch sizes the writer actually sends
-        observed_batch_sizes: list = []
-
-        def capture_batch(event_id, batch):
-            observed_batch_sizes.append(len(batch))
-            return len(batch), 0
-
-        monkeypatch.setattr(w, "_push_batch", capture_batch)
-
-        # 200 NEW items (not in huge_keys); default batch_size=500
-        # → without adaptive scaling, would be 1 batch of 200
-        # → with HUGE tier scaling, should be 4 batches of 50
         items = [{"indicator_type": "ipv4", "value": f"203.0.113.{i}", "tag": "test"} for i in range(1, 201)]
         w.push_items(items, batch_size=500)
 
-        # All batches must be <= 50 (the huge tier ceiling)
-        assert observed_batch_sizes, "no batches sent"
-        assert all(sz <= 50 for sz in observed_batch_sizes), (
-            f"huge-event tier should cap batch_size at 50; got {observed_batch_sizes}"
-        )
-        # Specifically: 200 items / 50 = 4 batches
-        assert sum(observed_batch_sizes) == 200
-        assert len(observed_batch_sizes) == 4
+        assert done == [size, *[f"pause {pause}", size] * (200 // size - 1)]
 
     def test_default_tier_uses_configured_batch_size(self, monkeypatch):
         """Existing attrs < 50K → use the configured batch_size as-is."""

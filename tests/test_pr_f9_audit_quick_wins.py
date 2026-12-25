@@ -32,8 +32,13 @@ Each fix is pinned here against future regression.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+from unittest.mock import MagicMock
 
-sys.path.insert(0, "src")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 
 
 # ===========================================================================
@@ -42,33 +47,20 @@ sys.path.insert(0, "src")
 
 
 class TestGraphQLToolsLimitCap:
-    """The ``tools`` resolver MUST apply the same ``_MAX_GRAPHQL_LIMIT``
-    cap every other resolver uses. Red Team audit found this as a
-    trivial DoS on the public GraphQL surface."""
+    """The ``tools`` query of the public GraphQL API reads at most 500 rows, like the other lists. Without the cap one
+    request for 100 million tools takes the database's memory."""
 
-    def test_tools_resolver_uses_max_graphql_limit_cap(self):
-        """Source-pin: the ``tools`` resolver's ``params`` dict MUST
-        build ``limit`` via ``min(..., _MAX_GRAPHQL_LIMIT)`` — matching
-        the pattern used by vulnerabilities / malwares / actors."""
-        with open("src/graphql_api.py") as fh:
-            src = fh.read()
-        # Find the tools resolver body
-        idx = src.find("def tools(")
-        assert idx > 0
-        # Function body ends at the next ``@strawberry.field`` or ``def`` block
-        end = src.find("\n    @strawberry.field", idx + 1)
-        if end < 0:
-            end = src.find("\n    def ", idx + 1)
-        body = src[idx:end]
+    @pytest.mark.parametrize("asked, read", [(100_000_000, 500), (500, 500), (20, 20), (-5, 1)])
+    def test_the_tools_list_is_capped(self, asked, read, monkeypatch):
+        import graphql_api
 
-        # Must clamp the limit via _MAX_GRAPHQL_LIMIT (same pattern as
-        # siblings at graphql_api.py:271, 328, 400)
-        assert "_MAX_GRAPHQL_LIMIT" in body, (
-            "tools resolver must reference _MAX_GRAPHQL_LIMIT (Red Team HIGH: trivial DoS)"
-        )
-        assert "min(" in body and "limit" in body, (
-            "tools resolver must clamp the limit via ``min(..., _MAX_GRAPHQL_LIMIT)``"
-        )
+        client = MagicMock()
+        session = client.driver.session.return_value.__enter__.return_value
+        session.run.return_value = []
+        monkeypatch.setattr(graphql_api, "_get_client", lambda: client)
+
+        assert graphql_api.Query().tools(limit=asked) == []
+        assert session.run.call_args.kwargs["limit"] == read
 
 
 # ===========================================================================

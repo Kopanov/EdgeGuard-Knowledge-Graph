@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -115,23 +116,20 @@ def test_uuid_unchanged_after_consolidation():
 # ---------------------------------------------------------------------------
 
 
-def test_cve_graphql_resolver_passes_uuid_through():
-    """Every other node-type resolver in graphql_api.py was updated to
-    ``uuid=n.get("uuid")`` when the GraphQL schema gained the field. The CVE
-    resolver was the one miss — bugbot caught it on PR #33 round 2. Without
-    this pass-through, GraphQL CVE queries always returned ``uuid: null``
-    even when the underlying Neo4j CVE node had a populated uuid."""
+def test_a_cve_from_graphql_carries_its_uuid():
+    """The uuid ties a CVE to its STIX object. Returned as null, a client cannot follow the CVE from one interface to
+    the other."""
     import graphql_api
 
-    with open(graphql_api.__file__) as fh:
-        source = fh.read()
-
-    # Locate the CVE(...) constructor (near line 151 historically).
-    idx = source.find("return CVE(")
-    assert idx > 0, "CVE constructor not found in graphql_api"
-    # Look at the next ~1500 chars (the constructor's keyword args).
-    chunk = source[idx : idx + 1500]
-    assert "uuid=c.get(" in chunk, "CVE resolver must pass uuid=c.get('uuid') — bugbot finding on PR #33 round 2"
+    uuid = "11111111-2222-5333-8444-555555555555"
+    client = MagicMock()
+    session = client.driver.session.return_value.__enter__.return_value
+    session.run.return_value.single.return_value = {
+        "c": {"cve_id": "CVE-2099-0001", "uuid": uuid},
+        **dict.fromkeys(("cv40", "cv31", "cv30", "cv2")),
+    }
+    cve = graphql_api._resolve_cve(client, "CVE-2099-0001")
+    assert (cve.cve_id, cve.uuid) == ("CVE-2099-0001", uuid)
 
 
 # ---------------------------------------------------------------------------
@@ -580,36 +578,34 @@ def test_topology_uuid_matches_compute_node_uuid_contract():
 # ---------------------------------------------------------------------------
 
 
-def test_merge_cvss_node_params_spread_filtered_first(monkeypatch):
-    """Bugbot (round 8, MED): in ``_merge_cvss_node`` the params dict spreads
-    ``filtered_cvss`` AFTER explicit ``cve_uuid``/``cvss_uuid`` keys, so a
-    cvss_data entry named ``cve_uuid`` or ``cvss_uuid`` would silently
-    overwrite the deterministic uuid. Fix: spread ``**filtered_cvss`` FIRST
-    and put the explicit uuid keys last so they always win."""
-    import importlib
-    import inspect
+def test_a_cvss_payload_cannot_replace_the_node_ids():
+    """A CVSS payload is source data. A property of it named like one of the statement's own parameters must not take
+    that parameter's place: the score would go to another CVE, or the node would get a foreign uuid."""
+    from neo4j_client import Neo4jClient, compute_node_uuid
 
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
+    client = Neo4jClient.__new__(Neo4jClient)
+    client.driver = MagicMock()
+    session = client.driver.session.return_value.__enter__.return_value
+    names = ("cve_id", "tag", "cve_uuid", "cvss_uuid")
 
-    src = inspect.getsource(neo4j_client.Neo4jClient._merge_cvss_node)
-    # Find the params dict literal block.
-    import re
-
-    m = re.search(r"params\s*=\s*\{(.*?)\}", src, re.DOTALL)
-    assert m, "could not locate params dict in _merge_cvss_node"
-    body = m.group(1)
-    # Position of the spread vs the explicit cve_uuid/cvss_uuid.
-    spread_pos = body.find("**filtered_cvss")
-    cve_pos = body.find('"cve_uuid"')
-    cvss_pos = body.find('"cvss_uuid"')
-    assert spread_pos >= 0 and cve_pos >= 0 and cvss_pos >= 0, (
-        "expected **filtered_cvss + cve_uuid/cvss_uuid keys all present in params dict"
+    client._merge_cvss_node(
+        "CVE-2099-0001",
+        "nvd",
+        "CVSSv31",
+        "HAS_CVSS_v31",
+        {"base_score": 9.8, **dict.fromkeys(names, "from the payload")},
     )
-    assert spread_pos < cve_pos and spread_pos < cvss_pos, (
-        "**filtered_cvss must come BEFORE cve_uuid / cvss_uuid in the params dict so the "
-        "explicit deterministic uuids can't be overwritten by attribute data"
-    )
+
+    (call,) = [c for c in session.run.call_args_list if "HAS_CVSS_v31" in c.args[0]]
+    sent = {**(call.args[1] if len(call.args) > 1 else {}), **call.kwargs}
+    key = {"cve_id": "CVE-2099-0001"}
+    assert sent["base_score"] == 9.8
+    assert [sent[name] for name in names] == [
+        "CVE-2099-0001",
+        "nvd",
+        compute_node_uuid("CVE", key),
+        compute_node_uuid("CVSSv31", key),
+    ]
 
 
 # (Removed) test_backfill_validates_labels_before_interpolation

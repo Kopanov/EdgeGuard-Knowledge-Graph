@@ -37,9 +37,14 @@ These three changes together mean that the NEXT baseline either:
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from prometheus_client import REGISTRY
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -51,6 +56,8 @@ if str(SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n21")
 os.environ.setdefault("MISP_API_KEY", "test-key-pr-n21")
 
+from test_build_relationships_skip_counts import _Client  # noqa: E402
+from test_safe_run_batched_failure_signals import _clean_row  # noqa: E402
 
 # ===========================================================================
 # Fix #1-#4 — the enrichment-job swallowers must re-raise
@@ -297,45 +304,44 @@ class TestBravoOpsCountersExist:
 
 
 class TestBravoOpsBuildRelationshipsWiring:
-    """build_relationships.py must actually CALL the new recorders at the
-    right points, otherwise the counters stay flat and the alerts never
-    fire for real events."""
+    """The two signals of a link build that Prometheus alerts read. Left flat, a build that died or lost a batch looks
+    like one that is still running."""
 
-    def _src(self) -> str:
-        return (SRC / "build_relationships.py").read_text()
+    @staticmethod
+    def _value(name, **labels):
+        return REGISTRY.get_sample_value(name, labels) or 0
 
-    def test_completion_counter_fired_after_summary(self):
-        """The completion counter MUST be incremented only after the
-        ``[BUILD_RELATIONSHIPS SUMMARY]`` log line is emitted — absence
-        of this call = subprocess died before reaching the end."""
-        src = self._src()
-        assert "record_build_relationships_completion" in src, (
-            "build_relationships must call record_build_relationships_completion "
-            "after the summary log line so Prometheus can detect silent death"
-        )
-        # Must come AFTER the summary log, not at import time.
-        summary_pos = src.find("[BUILD_RELATIONSHIPS SUMMARY]")
-        completion_pos = src.find("record_build_relationships_completion(")
-        assert summary_pos != -1 and completion_pos > summary_pos, (
-            "completion counter must be AFTER the summary log (call_counter < summary_log "
-            "would give false positives on every import)"
-        )
+    @pytest.mark.parametrize("dies", [False, True])
+    def test_only_a_build_that_reached_its_end_counts_as_complete(self, dies, monkeypatch):
+        import build_relationships as br
 
-    def test_partial_counter_fired_per_partial_batch(self):
-        """The partial counter MUST be incremented inside the
-        ``if errors:`` branch of _safe_run_batched so any
-        apoc.periodic.iterate errorMessages increment the counter."""
-        src = self._src()
-        assert "record_apoc_batch_partial" in src, (
-            "build_relationships must call record_apoc_batch_partial(step=) "
-            "when apoc.periodic.iterate reports errorMessages"
-        )
-        # Must be inside the _safe_run_batched function, near the [PARTIAL] log
-        partial_log_pos = src.find("[PARTIAL]")
-        record_pos = src.find("record_apoc_batch_partial")
-        assert partial_log_pos != -1 and record_pos > partial_log_pos, (
-            "partial counter must be fired in the same [PARTIAL] log branch"
-        )
+        def compile_kinds(*_args):
+            if dies:
+                raise SystemExit(137)
+            return 0
+
+        monkeypatch.setattr(br, "Neo4jClient", _Client)
+        monkeypatch.setattr(br, "_compile_kinds_step", compile_kinds)
+        monkeypatch.setattr(br, "query_pause", lambda: None)
+        monkeypatch.setattr(br, "_METRICS_AVAILABLE", True)
+        before = self._value("edgeguard_build_relationships_completions_total")
+
+        with pytest.raises(SystemExit) if dies else contextlib.nullcontext():
+            assert br.build_relationships() is True
+
+        assert self._value("edgeguard_build_relationships_completions_total") - before == (0 if dies else 1)
+
+    @pytest.mark.parametrize("errors", [{}, {"MemoryLimitExceededException": 3}])
+    def test_a_step_that_lost_a_batch_is_counted(self, errors, monkeypatch):
+        import build_relationships as br
+
+        monkeypatch.setattr(br, "_METRICS_AVAILABLE", True)
+        step = "test_step_with_errors" if errors else "test_step_without_errors"
+        client = MagicMock()
+        client.run.return_value = [_clean_row(errorMessages=errors)]
+
+        assert br._safe_run_batched(client, step, "MATCH (n) RETURN n", "SET n.x = 1", {}, step) is not bool(errors)
+        assert self._value("edgeguard_apoc_batch_partial_total", step=step) == (1 if errors else 0)
 
 
 class TestBravoOpsPrometheusAlerts:
