@@ -132,14 +132,16 @@ EMPTY_LISTS: Dict[str, Any] = {
 
 @pytest.fixture
 def web(monkeypatch):
-    """``requests`` answers ``web["answer"]`` to every request; fresh breakers, no waiting, no state files."""
-    box: Dict[str, Any] = {"answer": None, "calls": 0}
+    """``requests`` answers ``web["first"]`` one by one, then ``web["answer"]`` to every request; fresh breakers, no
+    waiting, no state files."""
+    box: Dict[str, Any] = {"first": [], "answer": None, "calls": 0}
 
     def request(self, method, url, **_kwargs):
         box["calls"] += 1
-        if isinstance(box["answer"], Exception):
-            raise box["answer"]
-        return box["answer"]
+        answer = box["first"].pop(0) if box["first"] else box["answer"]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     monkeypatch.setattr(requests.sessions.Session, "request", request)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
@@ -196,6 +198,36 @@ def test_a_caller_that_asks_for_the_items_gets_the_error(web, feed, answer):
     with pytest.raises((requests.exceptions.RequestException, RuntimeError, ValueError)):
         collector.collect(push_to_misp=False)
     assert web["calls"] >= 1, "the source was asked"
+
+
+@pytest.mark.parametrize("answer", ["read timeout", "connection refused", "HTTP 500", "HTTP 404", "HTTP 302"])
+def test_otx_that_answers_the_health_check_and_not_the_list_is_a_failure(web, answer):
+    """OTX is asked twice: a run whose health check passes and whose list request fails has collected nothing."""
+    web["first"] = [_answer(200, EMPTY_LISTS["otx"])]
+    web["answer"] = OUTAGES[answer]
+    assert _outcome(FEEDS["otx"]()) in ("failed", "outage")
+    assert web["first"] == [] and web["calls"] >= 2, "the list was asked for"
+
+
+# The breaker of CISA: ``TestCisaBreaker``.
+BREAKERS = {
+    "mitre": (mitre_collector, "MITRE_CIRCUIT_BREAKER"),
+    "otx": (otx_collector, "OTX_CIRCUIT_BREAKER"),
+    "threatfox": (global_feed_collector, "THREATFOX_CIRCUIT_BREAKER"),
+    "urlhaus": (global_feed_collector, "URLHAUS_CIRCUIT_BREAKER"),
+}
+
+
+@pytest.mark.parametrize("feed", BREAKERS)
+def test_an_open_breaker_is_a_failed_run(web, feed):
+    """A source that is not asked was not collected: a success would stamp it as collected while it is down."""
+    collector = FEEDS[feed]()
+    for _failure in range(3):
+        getattr(*BREAKERS[feed]).record_failure()
+    status = collector.collect(push_to_misp=True)
+    assert web["calls"] == 0, "no request while the breaker is open"
+    assert status["success"] is False and not status.get("skipped")
+    assert "circuit breaker" in status["error"].lower()
 
 
 @pytest.mark.parametrize("feed", ["feodo", "malwarebazaar", "sslbl", "urlhaus"])
