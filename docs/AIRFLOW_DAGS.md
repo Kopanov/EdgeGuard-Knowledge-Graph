@@ -586,7 +586,7 @@ If preflight still fails, fix **reachability** from the Airflow container to **`
 - **`MISP_URL`** must be a hostname the **Airflow worker** resolves to the MISP container (e.g. Compose service name), not `https://localhost/...` unless MISP really listens there **inside the worker’s network namespace**.
 - If Apache issues **absolute redirects** to `https://localhost/...`, the **requests** client may follow them and connect to **localhost on the Airflow container** (wrong service). Fix **Apache** (relative redirects, correct internal URL, or `ServerName` aligned with how clients connect) — that is **infrastructure**, not EdgeGuard.
 - **`EDGEGUARD_MISP_HTTP_HOST`** sets the HTTP `Host` header when the TLS/SNI name must differ from the URL host (vhost). If you need `Host: localhost` for SSL but redirects break cross-container access, you must fix **redirect targets** in Apache; there is no safe “header only” workaround for bad `Location:` URLs.
-- On **MISP 2.4.124**, `/servers/healthCheck` may be **missing (404)** or **redirect to login (302)**. EdgeGuard’s API probe uses **`allow_redirects=False`** on that URL and then tries **`/servers/getWorkers`** and **`/events/index`** so preflight matches what works with the API key.
+- On **MISP 2.4.124**, `/servers/healthCheck` may be **missing (404)** or **redirect to login (302)**. EdgeGuard’s API probe uses **`allow_redirects=False`** on that URL and then tries **`/servers/getWorkers`** and **`/events/index`** so preflight matches what works with the API key. Only a JSON answer counts: the login page, which MISP gives with HTTP 200 to a refused key, fails the preflight. A worker queue counts as running with a live process, not with a listed one.
 
 **Self-signed MISP HTTPS (`certificate verify failed`):** EdgeGuard defaults to **verifying** TLS (**`EDGEGUARD_SSL_VERIFY`** defaults to **`true`**). For a **dev/lab** MISP with a self-signed cert, set **`EDGEGUARD_SSL_VERIFY=false`** on the **Airflow worker and scheduler** (same as other MISP env vars), then restart/recreate containers. In production, serve MISP with a certificate from a public CA: `requests` and PyMISP trust the `certifi` bundle, not the system store, so a CA installed in the image's system store is not used, and `docker-compose.yml` does not forward `REQUESTS_CA_BUNDLE`. The env name **`SSL_CERT_VERIFY`** is **not** read; optional alias: **`SSL_VERIFY=false`** only if **`EDGEGUARD_SSL_VERIFY`** is unset or blank. Only `false`, `0`, `no` or `off` (any case) turns verification off; any other value keeps it on and the task log shows a warning naming the variable and the value ([CONFIGURATION.md § TLS and trust](CONFIGURATION.md#tls-and-trust)).
 
@@ -757,10 +757,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The enrichment and postcheck tasks fail when Neo4j refuses the connection; the MISP preflight takes only a JSON answer.
 - 2026-12-24 — Airflow 3.3.2 → 3.4.1: two advisories of the connections API are fixed only there. The base image is Debian 13; no package of the base is upgraded in the image any more. New: how to upgrade the metadata database and the database driver. `scripts/preflight_ci.sh` loads the DAGs again (it stopped at that step on Airflow 3.3).
 - 2026-12-24 — The sync writes no links itself any more, so it has no relationship batches and no `relationships_failed` count.
 - 2026-12-24 — `run_neo4j_sync` reads an event in full when its own tags changed (`event_tags` in the state file), and removes from the graph what MISP no longer holds (RUNBOOK, "What MISP no longer holds").

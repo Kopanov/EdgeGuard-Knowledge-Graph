@@ -259,6 +259,7 @@ import neo4j_http_endpoint  # noqa: E402
 # import; it reads ``node_identity`` when called). Neither imports ``config``. ``--misp`` loads the MISP reader
 # (``misp_report_reader``, standard library) and 17p the sync's link rules (``report_link_audit``) when they run.
 import report_graph_checks as rgc  # noqa: E402
+from actor_name_hygiene import split_composite_actor_name  # noqa: E402  — check 6
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
     CYPHER_BASE_NODES_READ,
@@ -670,6 +671,28 @@ class Report:
 def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     rows = _post(statement, params)
     return rows[0] if rows else {}
+
+
+# What ``actor_name_hygiene.split_composite_actor_name`` splits a list of names on (check 6).
+_ACTOR_NAME_SEPARATORS = (",", ";", "\uff0c", "\uff1b", "\u3001", " / ", " and ", " & ")
+
+
+def _actor_names_verdict(row: Mapping[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+    """Check 6: of the actor names that hold a separator, those the sync would not have written as they are
+    (``split_composite_actor_name`` makes other names of them). Without the names in the answer the check fails."""
+    names = row.get("with_separator")
+    detail: Dict[str, Any] = {"judged_nodes": row.get("judged_nodes")}
+    if not isinstance(names, list):
+        return False, {**detail, "error": "the answer holds no names"}
+    composite = [
+        n for n in names if [p.casefold() for p in split_composite_actor_name(n)] != [" ".join(n.split()).casefold()]
+    ]
+    return not composite, {
+        **detail,
+        "c": len(composite),
+        "examples": composite[:10],
+        "one_name_with_a_separator": len(names) - len(composite),
+    }
 
 
 def _marked_records() -> Dict[str, Any]:
@@ -3049,14 +3072,15 @@ def run_checks(
         {"entries": rows + tools, **({} if present else {"hint": _MANGLED_TOOLS_HINT})},
     )
 
-    # 6. Actor names are clean.
+    # 6. Actor names are clean. 2026-12-25: judged by the rule the sync names actors with: a company name with its
+    #    legal form ("..., Inc.") and one name with "and" in it hold a separator and are one actor.
     r = _one(
         "MATCH (a:ThreatActor) "
-        "WITH a, a.name CONTAINS ',' OR a.name CONTAINS ' and ' OR a.name CONTAINS ' & ' AS composite "
-        "RETURN count(a) AS judged_nodes, sum(CASE WHEN composite THEN 1 ELSE 0 END) AS c, "
-        "collect(CASE WHEN composite THEN a.name END)[..10] AS examples"
+        "RETURN count(a) AS judged_nodes, "
+        "collect(CASE WHEN any(s IN $separators WHERE a.name CONTAINS s) THEN a.name END) AS with_separator",
+        {"separators": list(_ACTOR_NAME_SEPARATORS)},
     )
-    rep.add("no_composite_actor_names", r.get("c") == 0, r)
+    rep.add("no_composite_actor_names", *_actor_names_verdict(r))
 
     # 7. TLP on every node parsed from a MISP attribute. Since 2026-10 the sync gives a MISP
     #    attribute without a ``tlp:`` tag the level ``EDGEGUARD_DEFAULT_TLP`` and logs

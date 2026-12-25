@@ -6822,6 +6822,7 @@ class Neo4jClient:
         # Process in batches
         for i in range(0, len(items), BATCH_SIZE):
             batch = items[i : i + BATCH_SIZE]
+            refused = 0  # the rows of this batch without a usable key, counted in ``error_count`` as they are met
 
             try:
                 # Prepare batch data with zone information
@@ -6873,6 +6874,7 @@ class Neo4jClient:
                             item.get("value"),
                         )
                         error_count += 1
+                        refused += 1
                         continue
                     canonical_key = canonicalize_merge_key(
                         "Indicator",
@@ -7013,6 +7015,8 @@ class Neo4jClient:
                 # in date order the last write is the newest group (``_time_variant_row_order``).
                 if feed_facts.time_variant_props(source_id):
                     batch_data.sort(key=_time_variant_row_order)
+                if not batch_data:
+                    continue  # every row was refused, and counted above
 
                 # 2026-12-24 (S5, ``node_view``): the class D fields of a node with records come from the node compile
                 # (``_node_view_items``); a row without records accumulates them. A record's values (class G) reach the
@@ -7144,7 +7148,8 @@ class Neo4jClient:
                     query,
                     label="Indicator",
                     source_id=source_id,
-                    batch_len=len(batch),
+                    # 2026-12-25: the rows sent. The refused ones are errors already, and counted as merged too.
+                    batch_len=len(batch_data),
                     query_kwargs={
                         "batch": batch_data,
                         "source_node_uuid": source_node_uuid,
@@ -7168,7 +7173,7 @@ class Neo4jClient:
                 # counter so the operator sees it.
                 logger.error(f"Batch merge error (outer): {type(e).__name__}: {e}")
                 _emit_batch_permanent_failure(label="Indicator", source_id=source_id, reason="non_retryable")
-                error_count += len(batch)
+                error_count += len(batch) - refused
 
         return success_count, error_count
 

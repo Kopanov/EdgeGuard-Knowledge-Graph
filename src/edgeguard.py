@@ -1092,12 +1092,12 @@ def retry_pending_collections():
         health = ac.airflow_health()
         if "error" not in health:
             # Airflow is reachable — use the API (not implemented yet, suggest UI)
-            return True, "Airflow is reachable but CLI trigger failed — use Airflow UI at http://localhost:8082"
+            return False, "Airflow is reachable but CLI trigger failed — use Airflow UI at http://localhost:8082"
     except Exception:
         pass
 
     return (
-        True,
+        False,
         "Could not trigger DAG — use Airflow UI at http://localhost:8082 or 'docker compose exec airflow airflow dags trigger edgeguard_pipeline'",
     )
 
@@ -1137,9 +1137,13 @@ def cmd_heal(args):
     # Retry pending collections
     info("Checking for pending collections...")
     ok_flag, msg = retry_pending_collections()
-    ok(msg)
-    if ok_flag and "Retried" in msg:
-        healed_items.append("pending collections retried")
+    # 2026-12-25: a trigger that failed was printed as done, and one that worked was not in the summary.
+    if ok_flag:
+        ok(msg)
+        if msg.startswith("Triggered"):
+            healed_items.append("collection run triggered")
+    else:
+        warn(msg)
 
     # Clear circuit breaker state file if exists
     cb_file = get_circuit_breaker_state_file()

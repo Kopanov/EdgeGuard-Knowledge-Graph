@@ -1199,8 +1199,10 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [{"id": i, "present": True} for i in params["ids"]]
     if "OPTIONAL MATCH (t:Tool {mitre_id: id})" in s:
         return [{"id": i, "present": True} for i in params["ids"]]
-    if "a.name CONTAINS ','" in s:
-        return [_sized(s, {"judged_nodes": 762, "c": 0, "examples": []})]
+    if "AS with_separator" in s:
+        # as the sync names them: a company name with its legal form and one name with "and" in it are one actor
+        kept = ["integrity technology group, inc.", "stealth mango and tangelo"]
+        return [_sized(s, {"judged_nodes": 762, "with_separator": kept})]
     if "n.tlp IS NULL" in s:
         return [{"total": 500, "missing": 0}]
     if "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" in s:
@@ -1583,7 +1585,11 @@ class TestRealBreakageStillFails:
             ("misp_cooccurrence", [{"c": 29901}], "no_cooccurrence_edges"),
             ("match_type: 'mitre_explicit'", [{"c": 7}], "mitre_explicit_only_from_mitre_nodes"),
             ("r.match_type IS NULL", [{"c": 1}], "attributed_to_has_match_type"),
-            ("a.name CONTAINS ','", [{"c": 2, "examples": ["APT28, Fancy Bear"]}], "no_composite_actor_names"),
+            (
+                "AS with_separator",
+                [{"judged_nodes": 762, "with_separator": ["apt28, fancy bear"]}],
+                "no_composite_actor_names",
+            ),
             ("sum(CASE WHEN n.tlp IS NULL", [{"total": 500, "missing": 9}], "tlp_on_every_node"),
             ("coalesce(t.attack_domain, 'enterprise') <>", [{"c": 3}], "in_tactic_same_domain"),
             # 2026-10 audit: negative rows for the R6 / sector checks (they only had happy-path coverage)
@@ -1620,6 +1626,32 @@ class TestRealBreakageStillFails:
     def test_each_invariant_breaking_row_fails_its_check(self, vfb, monkeypatch, fragment, bad_rows, check):
         rep = _run(vfb, monkeypatch, override=lambda st, rows: bad_rows if fragment in st else rows)
         assert [c["check"] for c in rep.failed] == [check]
+
+    @pytest.mark.parametrize(
+        "name, one_actor",
+        [
+            ("integrity technology group, inc.", True),
+            ("sichuan silence information technology co., ltd.", True),
+            ("smith & co.", True),
+            ("stealth mango and tangelo", True),
+            ("apt28, fancy bear", False),
+            ("apt28 and fancy bear", False),
+            ("sandworm team & turla", False),
+            ("apt28; turla", False),
+            ("lazarus group / apt38", False),
+            ("apt28 and russian hackers", False),  # one name and a description: the sync writes "apt28"
+        ],
+    )
+    def test_an_actor_name_with_a_separator_is_judged_as_the_sync_names_actors(self, vfb, name, one_actor):
+        ok, detail = vfb._actor_names_verdict({"judged_nodes": 9, "with_separator": [name]})
+        assert ok is one_actor
+        assert detail["examples"] == ([] if one_actor else [name]) and detail["judged_nodes"] == 9
+        assert detail["one_name_with_a_separator"] == int(one_actor)
+        assert any(s in name for s in vfb._ACTOR_NAME_SEPARATORS), "the statement returns the name"
+
+    def test_the_actor_names_check_fails_without_the_names(self, vfb):
+        assert vfb._actor_names_verdict({})[0] is False
+        assert vfb._actor_names_verdict({"judged_nodes": 0, "with_separator": []})[0] is True
 
     def test_cve_properties_fail_when_analysed_cves_lack_them(self, vfb, monkeypatch):
         rep = _run(
@@ -4560,7 +4592,7 @@ class TestEmptySetsAreInformational:
             "match_type: 'mitre_explicit'": "RETURN count(r) AS judged_edges, sum(CASE WHEN NOT ('mitre_attck' IN",
             "r.match_type IS NULL": "RETURN count(r) AS judged_edges, sum(CASE WHEN r.match_type IS NULL",
             "coalesce(t.attack_domain, 'enterprise') <>": "RETURN count(*) AS judged_edges, sum(CASE WHEN coalesce(",
-            "a.name CONTAINS ','": "RETURN count(a) AS judged_nodes, sum(CASE WHEN composite THEN 1 ELSE 0 END) AS c",
+            "AS with_separator": "RETURN count(a) AS judged_nodes, collect(CASE WHEN any(s IN $separators WHERE",
             "AS managed_sector_links": "MATCH ()-[r:AFFECTS|TARGETS]->(:Sector) RETURN count(r) AS sector_links, ",
         }
 

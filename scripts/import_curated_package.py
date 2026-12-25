@@ -442,6 +442,13 @@ def _push(event: Dict[str, Any]) -> int:
     misp = PyMISP(url, key, ssl=edgeguard_ssl_verify_from_env())
     info = event["Event"]["info"]
     existing = misp.search_index(eventinfo=info, pythonify=False)
+    # 2026-12-25: a refused lookup read as "no such event", and the package was created a second time.
+    if not isinstance(existing, (dict, list)) or (isinstance(existing, dict) and "errors" in existing):
+        print(
+            f"MISP did not answer whether {info!r} exists, nothing created: {json.dumps(existing, default=str)[:500]}",
+            file=sys.stderr,
+        )
+        return 1
     if info in _index_infos(existing):
         print(f"an event named {info!r} already exists — delete it first or rename the package", file=sys.stderr)
         return 1

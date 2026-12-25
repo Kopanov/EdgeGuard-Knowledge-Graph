@@ -474,6 +474,27 @@ def _postcheck(
 LIMITED = {"collection_limit": 500}
 
 
+@pytest.mark.parametrize("task", ["run_enrichment_jobs", "run_baseline_enrichment", "assert_baseline_postconditions"])
+@pytest.mark.parametrize("answer", [False, ConnectionError("refused")], ids=["returns False", "raises"])
+def test_a_task_without_neo4j_fails(ep, monkeypatch, task, answer):
+    """2026-12-25: ``connect`` returns ``False`` for a rejected password or a missing database, and raises when the
+    server cannot be reached. The ``False`` was ignored: the enrichment had no driver, and the task was green."""
+    monkeypatch.setenv("EDGEGUARD_BASELINE_REQUIRED_SOURCES", "")
+    client = MagicMock()
+    client.connect.side_effect = answer if isinstance(answer, Exception) else [answer]
+    counts, jobs = MagicMock(), MagicMock()
+    monkeypatch.setattr(ep, "record_neo4j_node_counts", counts)
+    monkeypatch.setattr(ep, "_require_baseline_lock", lambda *_a, **_k: None)
+    ti = _ti(ep, XCOMS_730D, None)
+    context = {"ti": ti, "task_instance": ti, "dag_run": MagicMock(conf={})}
+    with patch("neo4j_client.Neo4jClient", return_value=client), patch("enrichment_jobs.run_all_enrichment_jobs", jobs):
+        with pytest.raises((ep.AirflowException, ConnectionError)):
+            getattr(ep, task)(**context)
+    client.connect.assert_called_once_with()
+    client.close.assert_called_once_with()
+    assert not jobs.called and not counts.called and not client.driver.session.called
+
+
 # ---------------------------------------------------------------------------------------------------- the run
 
 
