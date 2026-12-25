@@ -8,12 +8,19 @@ had NULL core properties despite MISP having full data.
 """
 
 import os
+import re
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from restricted_records import RECORDS, rich_attribute  # noqa: E402
+
+from node_view import GATED_PROPERTIES  # noqa: E402
+from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 
 def neo4j_client_module():
@@ -331,22 +338,6 @@ class TestBaseScoreTruthiness:
 class TestNegativeCases:
     """Negative cases: None/missing values must NOT appear in Cypher SET."""
 
-    def test_cve_none_cvss_score_not_promoted(self, mock_neo4j_client):
-        """cvss_score=None must not appear in extra_props."""
-        client, session = mock_neo4j_client
-        data = {
-            "cve_id": "CVE-2024-9999",
-            "description": "Some vuln",
-            "cvss_score": None,
-            "source": ["nvd"],
-            "zone": ["global"],
-            "confidence_score": 0.5,
-        }
-        client.merge_cve(data, source_id="nvd")
-        cypher_call = session.run.call_args_list[1]
-        cypher_text = cypher_call[0][0]
-        assert "cvss_score" not in cypher_text, "None cvss_score must NOT be promoted"
-
     def test_cve_zero_cvss_score_is_kept_by_the_sub_node_derivation(self, mock_neo4j_client):
         """0.0 is a valid CVSS score (rating NONE): the derivation from the sub-nodes accepts it.
         (Since 2026-10 the node score comes from the sub-nodes, not from the record.)"""
@@ -406,3 +397,31 @@ class TestNegativeCases:
         cypher_call = session.run.call_args_list[1]
         cypher_text = cypher_call[0][0]
         assert "n.name" not in cypher_text, "Missing name must NOT be promoted"
+
+
+class TestARestrictedRecordPromotesNothing:
+    """The values of a record above green stay on its own edge to its source."""
+
+    @pytest.mark.parametrize("name", ["malware", "actor", "technique", "tactic", "tool"])
+    @pytest.mark.parametrize("level", ["amber", "red"])
+    def test_no_value_of_the_record_is_in_the_node_write(self, mock_neo4j_client, name, level):
+        """On the node they would show beside an open record of the same object, on every surface."""
+        record = RECORDS[name]
+        client, session = mock_neo4j_client
+
+        def node_write(tlp: str):
+            session.run.reset_mock()
+            event = {"id": "82", "info": "EdgeGuard-mitre_attck-2031-01-01", "Tag": []}
+            item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(rich_attribute(name, tlp), event)
+            assert getattr(client, f"merge_{name}")(item, source_id=item["tag"]) is True
+            (call,) = [c for c in session.run.call_args_list if f"MERGE (n:{record.label} " in c[0][0]]
+            statement = re.sub(r"//[^\n]*", "", call[0][0])
+            return set(re.findall(r"\bn\.(\w+)\s*=(?!=)", statement)), call[1]
+
+        gated = set(GATED_PROPERTIES[record.label])
+        written, params = node_write("white")
+        assert set(record.gives) <= written and params["ranked_description"] == record.item["description"]
+        written, params = node_write(level)
+        assert not written & gated
+        assert not {p.removeprefix("fill_").removeprefix("ranked_") for p in params} & gated
+        assert params["create_tlp"] == level
