@@ -60,6 +60,22 @@ class TestRestSearchZone:
         assert "$zone IS NULL OR" in session.run.call_args_list[0].args[0]
 
 
+def _an_answer() -> MagicMock:
+    """A result with one row, whose every column is 0, and no further rows."""
+
+    class Row(dict):
+        def __missing__(self, _column):
+            return 0
+
+        def get(self, _column, _default=None):
+            return 0
+
+    result = MagicMock()
+    result.single.return_value = Row()
+    result.__iter__.side_effect = lambda: iter(())
+    return result
+
+
 _ADMIN = ("post", "/admin/query", {"json": {"cypher": "MATCH (n) RETURN n"}, "headers": {"X-Admin-Token": "admin"}})
 _DATA_REQUESTS = [request for requests in _ROUTE_REQUESTS.values() for request in requests] + [_ADMIN]
 _DRIVER_TEXT = "Couldn't connect to graph.example.com:7687 (resolved to ('192.0.2.10:7687',))"
@@ -70,20 +86,23 @@ _DRIVER_TEXT = "Couldn't connect to graph.example.com:7687 (resolved to ('192.0.
     [(ServiceUnavailable(_DRIVER_TEXT), 503), (SessionExpired(_DRIVER_TEXT), 503), (RuntimeError(_DRIVER_TEXT), 500)],
     ids=["unavailable", "session expired", "other"],
 )
+@pytest.mark.parametrize("nth", [1, 2])
 @pytest.mark.parametrize("method, url, given", _DATA_REQUESTS, ids=[f"{r[1]} {r[2]}" for r in _DATA_REQUESTS])
-def test_a_failed_query_is_an_error_on_every_data_route(monkeypatch, method, url, given, error, status):
+def test_a_failed_query_is_an_error_on_every_data_route(monkeypatch, method, url, given, nth, error, status):
     """No route answers a failed query with an empty result: a client would read an outage as "no threats", and a Wazuh
     server would load an empty blocklist. An outage is 503 (try again), anything else 500; the driver's text, which
-    names the server, stays in the log."""
+    names the server, stays in the log. *nth*: a route that asks twice does not answer its first half."""
     session = MagicMock()
-    session.run.side_effect = error
+    session.run.side_effect = [_an_answer() for _query in range(nth - 1)] + [error]
     monkeypatch.setattr(query_api, "neo4j_client", _fake_client(session))
     monkeypatch.setattr(query_api, "_API_KEY", None)
     monkeypatch.setattr(query_api, "ADMIN_QUERY_ENABLED", True)
     monkeypatch.setattr(query_api, "ADMIN_QUERY_TOKEN", "admin")
     monkeypatch.setattr(query_api.limiter, "enabled", False)
     answer = getattr(TestClient(query_api.app, raise_server_exceptions=False), method)(url, **given)
-    assert session.run.called, "the premise of the test: a query was sent"
+    if session.run.call_count < nth:
+        assert nth == 2, "the premise of the test: a query was sent"
+        pytest.skip("the route asks once")
     assert answer.status_code == status, answer.text[:300]
     assert ("unavailable" in answer.json()["detail"].lower()) is (status == 503)
     assert "graph.example.com" not in answer.text and "192.0.2.10" not in answer.text

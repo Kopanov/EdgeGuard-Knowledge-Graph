@@ -67,8 +67,10 @@ _STUB_MODULES = [
 
 @pytest.fixture(scope="module", autouse=True)
 def gapi():
-    """``graphql_api`` imported anew against the stubs, with a stub ``neo4j_client`` so no real DB is needed."""
-    with sys_modules_restored():
+    """``graphql_api`` imported anew against the stubs, with a stub ``neo4j_client`` so no real DB is needed;
+    without the API key a developer's shell may hold."""
+    with sys_modules_restored(), pytest.MonkeyPatch.context() as environment:
+        environment.delenv("EDGEGUARD_API_KEY", raising=False)
         for name in _STUB_MODULES:
             if name not in sys.modules:
                 sys.modules[name] = MagicMock()  # type: ignore[assignment]

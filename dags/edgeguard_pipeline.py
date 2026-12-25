@@ -2542,6 +2542,13 @@ check_neo4j_quality_task = PythonOperator(
 # ================================================================================
 
 
+# The limit of both ``build_relationships`` tasks. The script inside has to be stopped before it: Airflow's clock starts
+# first, and a task Airflow kills leaves the script writing to Neo4j, beside the next attempt (2026-12-25; the two
+# limits were equal).
+BUILD_RELATIONSHIPS_LIMIT = timedelta(hours=5)
+BUILD_RELATIONSHIPS_SCRIPT_LIMIT = BUILD_RELATIONSHIPS_LIMIT - timedelta(minutes=5)
+
+
 def run_build_relationships(**context):
     """Run build_relationships.py after sync to create/refresh graph links.
 
@@ -2553,8 +2560,8 @@ def run_build_relationships(**context):
     text — a real OOM risk on 8 GB Airflow workers, especially when
     ``NEO4J_TX_MEMORY_MAX`` is also bumped to 8 g. The streaming
     helper caps memory at ``DEFAULT_TAIL_LINES`` (200 lines
-    retained for error-context) and enforces the 5h timeout with
-    a SIGTERM-then-SIGKILL escalation so APOC transactions get a
+    retained for error-context) and enforces ``BUILD_RELATIONSHIPS_SCRIPT_LIMIT``
+    with a SIGTERM-then-SIGKILL escalation so APOC transactions get a
     chance to roll back cleanly.
     """
     _skip_while_baseline_holds_lock("build_relationships", context)
@@ -2566,9 +2573,7 @@ def run_build_relationships(**context):
     try:
         returncode, tail = run_with_streaming_output(
             ["python3", os.path.join(BASE_DIR, "src", "build_relationships.py")],
-            timeout=18000,  # 5 hours — aligned with execution_timeout (bumped
-            # from 3h after baseline re-runs hit the ceiling on the merged
-            # #20/#22/#24 scope). Same deadline as before PR-K3.
+            timeout=BUILD_RELATIONSHIPS_SCRIPT_LIMIT.total_seconds(),
             child_logger=logger,
             line_prefix="[build_relationships] ",
         )
@@ -2638,7 +2643,7 @@ def run_enrichment_jobs(**context):
 build_relationships_task = PythonOperator(
     task_id="build_relationships",
     python_callable=run_build_relationships,
-    execution_timeout=timedelta(hours=5),
+    execution_timeout=BUILD_RELATIONSHIPS_LIMIT,
     dag=neo4j_sync_dag,
 )
 
@@ -5087,15 +5092,11 @@ baseline_build_rels_task = PythonOperator(
     # 45min while Neo4j was simultaneously hitting
     # MemoryLimitExceededException — the subprocess never made
     # progress past the first batches.
-    # Bump to 5h to MATCH the incremental-DAG build_relationships
-    # timeout (line 1655). Baseline has MORE work than incremental,
-    # so it must have at least the same headroom; the 5h ceiling
-    # also aligns with the subprocess's internal ``timeout=18000``
-    # at line 1626 so neither layer kills the other prematurely.
+    # The same 5h as the daily DAG's build_relationships: the baseline has at least as much to link.
     # Pair this bump with the NEO4J_TX_MEMORY_MAX 4g→8g default
     # bump in this same PR — without both, build_relationships
     # would still stall on transaction-memory exhaustion.
-    execution_timeout=timedelta(hours=5),
+    execution_timeout=BUILD_RELATIONSHIPS_LIMIT,
     # PR-N29 (Holistic H1): retries=0 on the critical chain. See
     # full_neo4j_sync's retries=0 comment above for rationale.
     retries=0,

@@ -51,17 +51,19 @@ import logging
 import sys
 import time as _time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from stub_cleanup import dag_module_import
 
-sys.path.insert(0, "src")
-sys.path.insert(0, "dags")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "dags"))
 
-DAG_PATH = "dags/edgeguard_pipeline.py"
-PREFLIGHT_PATH = "scripts/preflight_baseline.sh"
-CLI_PATH = "src/edgeguard.py"
+DAG_PATH = str(ROOT / "dags" / "edgeguard_pipeline.py")
+PREFLIGHT_PATH = str(ROOT / "scripts" / "preflight_baseline.sh")
+CLI_PATH = str(ROOT / "src" / "edgeguard.py")
 
 
 def _read(path: str) -> str:

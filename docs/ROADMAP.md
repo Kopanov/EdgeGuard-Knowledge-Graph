@@ -219,7 +219,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
-- 2026-12-25 — CI safety net: CI checks the alert rules and the Alertmanager configuration, and the coverage floor is 85%; unit tests of the rules stay planned. The older VirusTotal module is removed.
+- 2026-12-25 — CI safety net: CI checks the alert rules and the Alertmanager configuration, and the coverage floor is 88% over all of `src/`; unit tests of the rules stay planned. The older VirusTotal module is removed.
 - 2026-12-24 — The DAG parse step of `scripts/preflight_ci.sh` works on Airflow 3.4, and the unit tests run it: removed from the known defects, and the planned DagBag check narrowed to the built image.
 - 2026-12-24 — The items on a campaign's TLP level and on its stamps are done.
 - 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.

@@ -176,10 +176,10 @@ def test_the_relationship_build_pauses_after_each_group_of_writes(events, monkey
 
 
 def test_enrichment_jobs_uses_query_pause_in_hot_paths():
-    """Read in the source: the jobs have a loop each."""
+    """Read in the source: each loop that sends batch after batch pauses. A new loop adds a pause, and one here."""
     tree = ast.parse(Path(enrichment_jobs.__file__).read_text(encoding="utf-8"))
     calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    assert "query_pause" in calls and "time.sleep" not in calls
+    assert calls.count("query_pause") == 11 and "time.sleep" not in calls
 
 
 def test_query_pause_module_has_docstring_documenting_env_var():

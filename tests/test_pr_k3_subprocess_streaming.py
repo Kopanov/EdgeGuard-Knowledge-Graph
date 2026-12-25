@@ -50,6 +50,8 @@ capture_output=True):
 from __future__ import annotations
 
 import logging
+import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -61,6 +63,7 @@ SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+import subprocess_streaming  # noqa: E402
 
 # ===========================================================================
 # Behavioural tests — the streaming helper
@@ -475,3 +478,31 @@ class TestStripDocstringsHandlesSingleLine:
         # Module docstring + comment must be gone
         assert "Module docstring" not in stripped
         assert "A line comment" not in stripped
+
+
+def test_a_child_does_not_outlive_an_interrupted_wait(tmp_path):
+    """As with Airflow's task limit, which raises in the task while the build script writes to Neo4j."""
+
+    class TaskLimit(BaseException):
+        pass
+
+    def limit(_signum, _frame):
+        raise TaskLimit
+
+    pid_file = tmp_path / "pid"
+    child = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); print('up', flush=True); time.sleep(60)"
+
+    class Logger(logging.Logger):
+        def log(self, _level, _text, *args, **_kwargs):
+            if "up" in args:
+                signal.setitimer(signal.ITIMER_REAL, 0.05)
+
+    before = signal.signal(signal.SIGALRM, limit)
+    try:
+        with pytest.raises(TaskLimit):
+            subprocess_streaming.run_with_streaming_output([sys.executable, "-c", child], 30, Logger("child"))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)

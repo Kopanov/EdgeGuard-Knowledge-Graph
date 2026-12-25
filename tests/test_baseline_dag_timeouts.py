@@ -50,8 +50,9 @@ def test_baseline_build_relationships_timeout_matches_or_exceeds_incremental(dag
 
 
 def test_the_build_script_may_run_for_four_hours_and_ends_before_its_task_is_killed(dag_module, monkeypatch):
-    """The deadline inside the task stops the script itself: too short, it kills a healthy build; longer than the
-    task's own limit, Airflow kills the task before the script could stop its open transaction."""
+    """The deadline inside the task stops the script itself: too short, it kills a healthy build; as long as the
+    task's own limit, whose clock starts first, Airflow kills the task and the script goes on writing beside the next
+    attempt. Stopping the script takes up to two graces (asked, then killed)."""
     deadlines: list = []
 
     def child(command, timeout, **_kwargs):
@@ -63,7 +64,8 @@ def test_the_build_script_may_run_for_four_hours_and_ends_before_its_task_is_kil
     dag_module.run_build_relationships()
     (deadline,) = deadlines
     limits = [_limit(dag, "build_relationships") for dag in (dag_module.baseline_dag, dag_module.neo4j_sync_dag)]
-    assert FOUR_HOURS <= deadline <= min(limits)
+    assert FOUR_HOURS <= deadline
+    assert deadline + timedelta(seconds=2 * subprocess_streaming.SIGTERM_GRACE_SECONDS) <= min(limits)
 
 
 def test_baseline_full_neo4j_sync_has_at_least_four_hour_timeout(dag_module):
