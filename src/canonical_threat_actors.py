@@ -38,9 +38,17 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from link_records import LINK_FACTS, RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries, cypher_skipped_of
+from link_records import (
+    LINK_FACTS,
+    RECORD_TLPS,
+    cypher_entries_of_form,
+    cypher_folded_names,
+    cypher_left_without_source,
+    cypher_skipped_entries,
+    cypher_skipped_of,
+)
 from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list, entry_key, ref_feed
@@ -119,8 +127,8 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # 2026-10: the OTX pulses whose actors are several actors, as the graph records them (``build_relationships`` step 2d,
 # the acceptance check). This finds the pulses a baseline wrote; on regular updates MISP drops an actor it already
 # holds, so the OTX collector decides it per pulse instead (``several_actor_pulses``). One row always: ``reports`` (the
-# pulses naming two or more nodes, with the names) and ``pulses`` (how many pulses name an actor), so an empty answer
-# is a failed read, not "no such pulse".
+# pulses naming two or more nodes, or one left without a source, with the names), ``pulses`` (how many pulses name an actor) and ``actors`` (below),
+# so an empty answer is a failed read, not "no such pulse".
 # 2026-11-30 (build spec L4-3): a pulse's actors are the union of two sets of ``{pulse id, actor name}`` rows, then
 # grouped per pulse as before: (a) the actors an ``alienvault_otx`` report links with an EdgeGuard ``REPORTS_ACTOR``,
 # at every level (the list only removes attributions, so a restricted report counts too; the build and the acceptance
@@ -128,21 +136,30 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # the pulse id and the run's other pulses of each actor attribute MISP stored), at every level. (b) supplies a pulse
 # the report layer does not link to the actor (its record has no report node, or its report no longer names the
 # actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. The refs
-# are read through ``as_list`` (a scalar from an older writer is one ref).
+# are read through ``as_list`` (a scalar from an older writer is one ref). 2026-12-25: an actor whose last record was
+# removed stays in the graph, and a report still links it (``cypher_left_without_source``): it is among ``names`` and in
+# ``left``, there with the names its report states for it (its own and the link's ``cited_names``; a restricted report's
+# link holds none), and ``actors`` lists every other actor with the names folded into it. ``counted_actors`` reads both.
 REPORT_ACTORS_QUERY = (
     "CALL () { "
     "MATCH (rp:ThreatReport)-[ra:REPORTS_ACTOR]->(a:ThreatActor) WHERE ra.edgeguard_managed = true "
     f'AND toString(rp.record_ref) STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
-    f'RETURN substring(rp.record_ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name '
+    f'RETURN substring(rp.record_ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name, '
+    f"CASE WHEN {cypher_left_without_source('a')} THEN [a.name] + coalesce([] + ra.cited_names, []) END AS stated "
     "UNION "
     f'MATCH (a:ThreatActor)-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id = "{OTX_FEED}" '
     "UNWIND " + as_list("sf.source_refs") + " AS ref WITH a, toString(ref) AS ref "
     f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
-    f'RETURN substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name '
+    f'RETURN substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name, null AS stated '
     "} "
-    "WITH pid, collect(DISTINCT name) AS names "
-    "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names} END) AS reports, count(pid) AS pulses "
-    "RETURN reports, pulses"
+    "WITH pid, collect(DISTINCT name) AS names, "
+    "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
+    "WITH collect(CASE WHEN size(names) > 1 OR size(left) > 0 THEN {pid: pid, names: names, left: left} END) "
+    "AS reports, "
+    "count(pid) AS pulses "
+    f"CALL () {{ MATCH (a:ThreatActor) WHERE NOT {cypher_left_without_source('a')} "
+    f"RETURN collect({{name: a.name, merged_from: {cypher_folded_names('a')}}}) AS actors }} "
+    "RETURN reports, pulses, actors"
 )
 # 2026-10: the pulses the OTX collector judged, with this reference, to name several actors, as the
 # indicators record them (``Indicator.several_actor_pulses``, accumulated by the sync from
@@ -223,6 +240,71 @@ def reports_naming_several_actors(
             if row.get("pid") and len(actor_identities(row.get("names") or [], reference)) > 1
         }
     )
+
+
+def resolve_actor_name(
+    name: Any, reference: Optional[CanonicalReference], actor_nodes: Collection[str], merged_into: Mapping[str, str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """``LinkContext.resolve_actor`` over the actor names *actor_nodes* and the folded names *merged_into*
+    (``merged_actor_names``)."""
+    key = name_key(name)
+    if not key:
+        return None, None
+    if key in actor_nodes:
+        return key, "name"
+    canonical = reference.canonical_for(name) if reference is not None else None
+    if canonical and canonical in actor_nodes:
+        return canonical, "canonical"
+    merged = merged_into.get(key)
+    if merged:
+        return merged, "merged_from"
+    return None, None
+
+
+def counted_actors(row: Mapping[str, Any], reference: Optional[CanonicalReference]) -> List[Dict[str, Any]]:
+    """The ``reports`` of the ``REPORT_ACTORS_QUERY`` row *row* with the actors that count (2026-12-25): what the pulse
+    names once the actors left without a source are gone, as in a graph built from the records of today. Such an actor
+    (``left``) counts as every node that a name its report states for it leads to without it (``resolve_actor_name`` over
+    ``actors``), and not at all when none does. A folded name counts although its record may be gone too, and one that
+    several nodes hold counts as itself: a pulse then names one actor more, never one fewer. A restricted report states
+    no name on its links, so only the actor's own name is read there; its attributions stay at the report's level."""
+    reports = [dict(r) for r in row.get("reports") or []]
+    if not any(r.get("left") for r in reports):
+        return reports
+    actors = row.get("actors") or []
+    nodes, merged_into, _several = merged_actor_names(actors)
+    folded = {name_key(name) for actor in actors for name in actor.get("merged_from") or []}
+    for report in reports:
+        left = {str(actor["name"]): actor["stated"] for actor in report.get("left") or []}
+        names = {name for name in report["names"] if name not in left}
+        for name in {name for stated in left.values() for name in stated}:
+            node = resolve_actor_name(name, reference, nodes, merged_into)[0]
+            if node or name_key(name) in folded:
+                names.add(node or name)
+        report["names"] = sorted(names)
+    return reports
+
+
+def merged_actor_names(actor_rows: Iterable[Mapping[str, Any]]) -> Tuple[Set[str], Dict[str, str], int]:
+    """From the ``ThreatActor`` rows (``CYPHER_LINK_ACTORS_READ``: ``name``, ``merged_from``): the node names, each name
+    the actor alias merge folded (by its key) to the one node that holds it, and how many folded names two nodes hold
+    (left out)."""
+    actor_nodes: Set[str] = set()
+    holders: Dict[str, Set[str]] = {}
+    for row in actor_rows:
+        if not isinstance(row, Mapping):
+            continue
+        node = row.get("name")
+        if not isinstance(node, str) or not node:
+            continue
+        actor_nodes.add(node)
+        held = row.get("merged_from")
+        for entry in held if isinstance(held, (list, tuple)) else [held]:
+            key = name_key(entry)
+            if key and key != node:
+                holders.setdefault(key, set()).add(node)
+    merged_into = {key: next(iter(nodes)) for key, nodes in holders.items() if len(nodes) == 1}
+    return actor_nodes, merged_into, sum(1 for nodes in holders.values() if len(nodes) > 1)
 
 
 def several_actor_reports(

@@ -41,6 +41,25 @@ def statements(spec: lc.LinkKind) -> Dict[str, str]:
     }
 
 
+# Neo4j keeps the plan of a statement only while its text is short enough: 65,000 characters were kept, 65,535 were
+# parsed and planned again at every call (measured 2026-12-25 on 2026.10.1), about a second per batch.
+MAX_STATEMENT_CHARS = 62_000
+
+
+def test_every_statement_of_a_kind_is_short_enough_for_neo4j_to_keep_its_plan():
+    sizes = {
+        (link_tlp.kind_label(kind), name): len(text)
+        for kind in link_tlp.COMPILED_KINDS
+        for name, text in {
+            **statements(lc.get_kind(kind)),
+            "check": lc.check_statement(lc.get_kind(kind)),
+            "close": lc.close_statement(lc.get_kind(kind)),
+        }.items()
+    }
+    assert len(sizes) == 7 * len(link_tlp.COMPILED_KINDS)
+    assert {key: size for key, size in sizes.items() if size > MAX_STATEMENT_CHARS} == {}
+
+
 def feed_link_reads(spec: lc.LinkKind) -> List[str]:
     """What the generators of *spec* read of a link that is not an input: every relationship pattern of a body or
     a start query must name a type of ``INPUT_TYPES``; a field of ``FEED_LINK_FIELDS`` may be read only off an item
@@ -126,7 +145,7 @@ def test_the_report_joins_expand_from_the_start_node_through_the_report_layer():
     k6 = lc.get_kind(lk.K6).generators[0]
     k7 = lc.get_kind(lk.K7).generators[0]
     assert k5.report_join and k6.report_join and k7.report_join
-    for g, kind, k in ((k5, lk.K5, "_k5j_"), (k6, lk.K6, "_k6j_"), (k7, lk.K7, "_k7j_")):
+    for g, kind, k in ((k5, lk.K5, "_k5j_"), (k6, lk.K6, "j6"), (k7, lk.K7, "_k7j_")):
         a, b = link_tlp.STATING_JOIN[kind]
         assert g.body.startswith(f"MATCH (n)<-[{k}a:{a}]-({k}rp:ThreatReport)-[{k}b:{b}]->(e:{kind[2]}) ")
         assert 'STARTS WITH "alienvault_otx:"' in g.body
@@ -213,8 +232,8 @@ def test_the_facts_generator_matches_the_tag_row_s_end():
     assert "MATCH (e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])" in body
     assert lc.get_kind(lk.K5).generators[2].report_feeds == link_tlp.REPORT_FEEDS
     k6 = lc.get_kind(lk.K6).generators[-1]
-    assert 'WHERE _k6f_f.t = $link_type AND _k6f_f.to = "Malware" ' in k6.body, "t = INDICATES, to = Malware"
-    assert "MATCH (e:Malware) WHERE e.name = _k6f_f.k OR _k6f_f.k IN coalesce(e.aliases, [])" in k6.body, "q_ind_mal"
+    assert 'WHERE f6f.t = $link_type AND f6f.to = "Malware" ' in k6.body, "t = INDICATES, to = Malware"
+    assert "MATCH (e:Malware) WHERE e.name = f6f.k OR f6f.k IN coalesce(e.aliases, [])" in k6.body, "q_ind_mal"
     assert k6.report_feeds == link_tlp.REPORT_FEEDS
 
 
@@ -222,20 +241,20 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
     """S2-4.2, S2-4.3, O-D10: g9 reads each record's ``mf`` through ``$family_targets``; g9b each OTX record's ``pf``
     with that record's refs; neither reads the node's family fields, and step 9's "every feed" fallback is gone."""
     _rj, _cited, g9, g9b, _f = lc.get_kind(lk.K6).generators
-    assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name" in g9.body
-    assert "MATCH (e:Malware {name: _k6g_name})" in g9.body
-    assert 'WHERE _k6b_ns.source_id = "alienvault_otx"' in g9b.body and "_k6b_rec.pf" in g9b.body
+    assert "UNWIND coalesce($family_targets[g6rec.mf], []) AS g6name" in g9.body
+    assert "MATCH (e:Malware {name: g6name})" in g9.body
+    assert 'WHERE b6ns.source_id = "alienvault_otx"' in g9b.body and "b6rec.pf" in g9b.body
     assert "$software_id_suffix" in g9b.body and "$folded_families" in g9b.body and "$placeholders" in g9b.body
     for g in (g9, g9b):
         assert "malware_family" not in g.body.replace('"malware_family"', ""), "no node family field"
         assert "family_feeds" not in g.body and "n.source" not in g.body
-    assert "events: CASE WHEN _k6g_isr AND $k6_report_events[_k6g_ref] IS NOT NULL THEN" in g9.body, "0.5.4"
+    assert "events: CASE WHEN g6isr AND $k6_report_events[g6ref] IS NOT NULL THEN" in g9.body, "0.5.4"
     assert "THEN false" not in g9.body and "ELSE false END" in g9.body, "stated by the lazy join (0.5.6)"
-    assert "WHERE NOT (_k6b_isr AND $k6_report_events[_k6b_ref] IS NOT NULL) UNWIND" in g9b.body, (
+    assert "WHERE NOT (b6isr AND $k6_report_events[b6ref] IS NOT NULL) UNWIND" in g9b.body, (
         "2026-12-23: a report that has a node says itself which malware it names"
     )
-    assert "events: _k6b_rec.es," in g9b.body and "stated: false" in g9b.body, "the ref has no report node"
-    assert "WHERE NOT (_k6g_isr" not in g9.body, "a feed's own family label is no report's"
+    assert "events: b6rec.es," in g9b.body and "stated: false" in g9b.body, "the ref has no report node"
+    assert "WHERE NOT (g6isr" not in g9.body, "a feed's own family label is no report's"
     assert '"malware_family", conf: 0.8' in g9.body and '"otx_pulse", conf: 0.6' in g9b.body
 
 
@@ -758,9 +777,10 @@ class _VisitClient:
     "touched, otx, whole",
     [
         ({"nodes": {"Indicator": frozenset({"i1"})}}, 1, True),
-        ({"nodes": {"ThreatActor": frozenset({"a1"})}}, 1, True),
+        ({"nodes": {"ThreatActor": frozenset({"a1"})}}, 0, True),
         ({"nodes": {"Malware": frozenset({"m1"})}}, 1, True),
-        ({"created": {"ThreatActor": frozenset({"a1"})}}, 1, True),
+        ({"created": {"ThreatActor": frozenset({"a1"})}}, 0, True),
+        ({"created": {"Malware": frozenset({"m1"})}}, 0, False),
         ({"report_refs": frozenset({"alienvault_otx:p1"})}, 0, True),
         ({"nodes": {"Indicator": frozenset({"i1"})}, "removed": {"Indicator": frozenset({"i1"})}}, 0, True),
         ({"nodes": {"ThreatActor": frozenset({"a1"})}, "removed": {"ThreatActor": frozenset({"a1"})}}, 0, True),
@@ -774,9 +794,10 @@ class _VisitClient:
     ],
     ids=[
         "otx-indicator",
-        "otx-actor",
+        "actor-of-any-feed",
         "otx-malware",
-        "created-actor",
+        "created-actor-of-any-feed",
+        "created-malware-of-another-feed",
         "otx-ref",
         "removed-edge-indicator",
         "removed-edge-actor",

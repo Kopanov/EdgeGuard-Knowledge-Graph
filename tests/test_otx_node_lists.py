@@ -35,6 +35,7 @@ os.environ.setdefault("MISP_API_KEY", "test-key-otx-node-lists")
 
 import build_relationships as br  # noqa: E402
 import canonical_threat_actors as cta  # noqa: E402
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 
 LABELS = ("ThreatActor", "Malware")
@@ -318,19 +319,22 @@ class TestReportActorsQuery:
         assert 'toString(rp.record_ref) STARTS WITH "alienvault_otx:"' in a
         assert 'RETURN substring(rp.record_ref, size("alienvault_otx:")) AS pid, a.name AS name' in a
         # every level: no level filter on either set, and no parameter at all (the callers pass none)
-        assert "tlp" not in q and "$" not in q
+        assert "tlp" not in q.replace(link_records.RECORD_TLPS, "") and "$" not in q
         assert b.startswith('MATCH (a:ThreatActor)-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id = "alienvault_otx" ')
         assert "UNWIND CASE WHEN sf.source_refs IS NULL THEN [] " in b
         assert 'WHERE ref STARTS WITH "alienvault_otx:" RETURN substring(ref, size("alienvault_otx:")) AS pid, ' in b
         assert "pulse_ids" not in q, "no node list: step 1c writes it from the open report links only"
 
-    def test_the_row_shape_is_unchanged(self):
+    def test_the_row_keeps_every_name_and_says_which_actors_have_no_source_left(self):
         q = _squash(cta.REPORT_ACTORS_QUERY)
-        assert q.endswith(
-            "WITH pid, collect(DISTINCT name) AS names "
-            "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names} END) AS reports, "
-            "count(pid) AS pulses RETURN reports, pulses"
-        )
+        assert (
+            "WITH pid, collect(DISTINCT name) AS names, "
+            "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
+            "WITH collect(CASE WHEN size(names) > 1 OR size(left) > 0 "
+            "THEN {pid: pid, names: names, left: left} END) AS reports, "
+            "count(pid) AS pulses CALL () { MATCH (a:ThreatActor) WHERE NOT "
+        ) in q
+        assert q.endswith("AS actors } RETURN reports, pulses, actors")
 
     def test_the_build_logs_counts_only(self, caplog):
         """2026-12-19 (S2c): the link compiler's K5 reads the several-actor pulses once per pass

@@ -673,12 +673,18 @@ def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
 
 @pytest.mark.parametrize(
     "touched",
-    ["an OTX actor", "a MISP-only malware", "an OTX actor, no levels map", "a merge onto an OTX actor"],
+    [
+        "an OTX actor",
+        "an actor of another feed",
+        "a MISP-only malware",
+        "an OTX actor, no levels map",
+        "a merge onto an OTX actor",
+    ],
 )
 def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(client, raw_driver, monkeypatch, touched):
     """K5's plan-pass scope (2026-12-19, S2c, owner decision; the deviation from 0.6.1.4 / 0.7.4): 100 own
     ``ATTRIBUTED_TO`` links no record states, share 0.05 and floor 0. A sync run that touched an OTX input of the kind
-    (an actor's OTX record) visits the whole kind: the plan counts its 100 lost links, the guard refuses (closed, not
+    (an actor's OTX record; 2026-12-25: an actor's record of any feed) visits the whole kind: the plan counts its 100 lost links, the guard refuses (closed, not
     deleted) and the settle fails. The same run without a levels map closes its visit set, so every own link of the
     kind (the failure's reach follows the whole-kind visit; an owner question). A run that touched only a malware
     without an OTX edge keeps the narrow visit set: its one lost link is deleted (1 <= 0.05 x 100) and the settle
@@ -691,6 +697,7 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
         world.add("Malware", f"m{i}", f"fam{i}")
         world.add("ThreatActor", f"a{i}", f"actor{i}")
     world.nodes["m0"].edges.append(Edge("misp", records=[record("1", "white")]))
+    world.nodes["a0"].edges.append(Edge("misp", records=[record("1", "white")]))
     world.add("ThreatActor", "ax", "turla", edges=[Edge(OTX, records=[record("507", "white", [A2])])])
     world.report(A2, "white", ["507"])
     build(raw_driver, world)
@@ -708,7 +715,7 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
         assert len(own(raw_driver, K5)) == 100 and not [p for p in own(raw_driver, K5).values() if p.get("tlp")]
         return
     start = lc.read_run_start(client)
-    touch(raw_driver, ["m0"] if touched == "a MISP-only malware" else ["ax"])
+    touch(raw_driver, [{"a MISP-only malware": "m0", "an actor of another feed": "a0"}.get(touched, "ax")])
     if touched == "an OTX actor, no levels map":
         result = lc.settle_kinds(client, None, run_start=start, report_phase_failed={})
     else:
@@ -721,7 +728,7 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
         )
         return
     assert k5.stats["own"] == 100, "the denominator is every own link of the kind"
-    if touched == "an OTX actor":
+    if touched != "a MISP-only malware":
         assert k5.stats["nodes"] == 100 and k5.stats["lost"] == 100, "the whole kind, its lost links counted"
         assert not k5.ok and k5.failed == ["refused"] and not result.ok, "a refusal fails the settle"
         assert k5.stats["deleted"] == 0 and k5.stats["closed"] == 100

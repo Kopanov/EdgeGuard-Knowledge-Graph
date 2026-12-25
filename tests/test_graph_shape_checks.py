@@ -309,7 +309,7 @@ def test_family_statement_judges_the_links_step_9_writes():
     import link_kinds
 
     (g9,) = [g.body for g in lc.get_kind(link_kinds.K6).generators if g.gid == "g9"]
-    assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name MATCH (e:Malware {name: _k6g_name})" in g9
+    assert "UNWIND coalesce($family_targets[g6rec.mf], []) AS g6name MATCH (e:Malware {name: g6name})" in g9
     assert 'label: "malware_family"' in g9
 
     statement = gsc.FAMILY_INDICATES_COMPLETE_QUERY

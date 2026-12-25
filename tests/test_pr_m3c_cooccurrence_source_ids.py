@@ -106,6 +106,6 @@ class TestBuildRelationshipsAccumulatesProvenance:
 
         assert "_q9_inner" not in source
         body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
-        assert 'label: "malware_family"' in body and "feed: _k6g_rec.f" in body
+        assert 'label: "malware_family"' in body and "feed: g6rec.f" in body
         statement = lc.compile_statement(lc.get_kind(lk.K6))
         assert " source_id:" not in statement and "source_ids" not in statement, "the dropped keys are not written"

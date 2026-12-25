@@ -174,6 +174,7 @@ K17, K18, K19, K22, K21 = SECTOR_KINDS = hist.named("K17", "K18", "K19", "K22", 
 K23, K24 = PAIR_KINDS = hist.named("K23", "K24")  # a scanner's finding and its CVE, both ways
 FINDING_KINDS = (K8, K21, K23, K24)  # the kinds that link a scanner's findings
 ATTACK_KINDS = (K1, K2, K16, K13, K15, K3, K4)  # the kinds that read a record of ATT&CK
+ATTACK_ONLY_KINDS = (K1, K2, K16)  # those whose world holds ATT&CK's objects and no other attribute
 PULSE_KINDS = (K5, K6, K7, K13, K15, K12, K17, K18, K19)  # the kinds whose world holds OTX reports
 CITING_KINDS = (K7, K12)  # the kinds that link an indicator a report let go of (``cited_report``)
 # The mixed scenarios (2026-12-22): the inputs of every kind in one graph, every kind built, settled as the sync calls
@@ -1251,7 +1252,8 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     settle_kinds = None if mixed else kinds
     rng = _rng(name, n)
     # Each scenario aims at one failure class; a refusal needs lost links in the pass, so it is aimed at twice as often.
-    classes = (hist.FAULTS if mixed else hist.faults_for(drawn[0])) + ("refused",)
+    classes = hist.FAULTS if mixed else hist.faults_for(drawn[0])
+    classes += ("refused",) if "refused" in classes else ()
     target = classes[n % len(classes)]
     inputs, sync = _first_world(client, raw_driver, rng, drawn, mixed)
     assert _settle(sync, client, monkeypatch, None, settle_kinds)[0], "the first settle"
@@ -1560,13 +1562,21 @@ def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
     """After the scenarios (this test runs after them in file order): the count of scenarios each failure class
     occurred in (a fault that fired: its pass failed with its stage, ``link_compiler_history.fired``), per kind, and
     those each GAP-13 input class was drawn in, written to ``EDGEGUARD_LINK_FUZZ_REPORT`` when set; at the gate's size
-    (200 per kind) each class of G1 occurred in at least 20 scenarios of every kind that ran (G1)."""
+    (200 per kind) each class of G1 that can hit the kind (``hist.faults_for``) occurred in at least 20 scenarios of
+    every kind that ran (G1). A kind whose world holds ATT&CK's own objects only draws no edited value
+    (``_edit_value``: ATT&CK's objects keep theirs), so it is not asked for one."""
     label = {name: lc.get_kind(hist.NAMES[name]).label for name in FUZZED}
     counts = {
         label[name]: {f: len(OCCURRED.get(name, {}).get(f, ())) for f in hist.faults_for(hist.NAMES[name])}
         for name in FUZZED
     }
-    classes = {name: (*GAP13_CLASSES, *((WITHDRAWN,) if name in hist.NODE_LIST_KINDS else ())) for name in FUZZED}
+    classes = {
+        name: (
+            *(c for c in GAP13_CLASSES if c != EDITED or hist.NAMES[name] not in ATTACK_ONLY_KINDS),
+            *((WITHDRAWN,) if name in hist.NODE_LIST_KINDS else ()),
+        )
+        for name in FUZZED
+    }
     gap13 = {label[name]: {c: len(GAP13.get(name, {}).get(c, ())) for c in classes[name]} for name in FUZZED}
     path = os.getenv("EDGEGUARD_LINK_FUZZ_REPORT")
     if path:
@@ -1581,7 +1591,9 @@ def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
     if SCENARIOS < G1_SCENARIOS:
         pytest.skip(f"{SCENARIOS} scenarios per kind; the gate's count needs {G1_SCENARIOS}")
     for kind, per_class in counts.items():
-        assert all(per_class[f] >= G1_PER_CLASS for f in hist.G1_FAULTS), (kind, per_class)
+        asked = [f for f in hist.G1_FAULTS if f in per_class]
+        assert {"batch", "generator", "settle"} <= set(asked), (kind, asked)
+        assert all(per_class[f] >= G1_PER_CLASS for f in asked), (kind, per_class)
     assert all(n > 0 for per_class in gap13.values() for n in per_class.values()), gap13
 
 

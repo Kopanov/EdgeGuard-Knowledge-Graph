@@ -124,7 +124,7 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
         import link_kinds as lk
 
         body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
-        assert "events: CASE WHEN " in body and "ELSE _k6g_rec.es END" in body, "the record's events"
+        assert "events: CASE WHEN " in body and "ELSE g6rec.es END" in body, "the record's events"
         assert "misp_event_ids" in lc.compile_statement(lc.get_kind(lk.K6))
 
 

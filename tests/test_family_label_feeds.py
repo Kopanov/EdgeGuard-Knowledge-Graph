@@ -89,7 +89,7 @@ def test_q9_reads_the_family_label_feeds_and_9b_credits_otx():
 
     bodies = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}
     g9, g9b = bodies["g9"], bodies["g9b"]
-    assert "_k6g_c.mf IS NOT NULL" in g9 and "feed: _k6g_rec.f" in g9
+    assert "g6c.mf IS NOT NULL" in g9 and "feed: g6rec.f" in g9
     assert "source_id =" not in g9, "every feed's records"
-    assert "_k6g_rec.pf" not in g9 and "pulse_malware_families" not in g9
-    assert '_k6b_ns.source_id = "alienvault_otx"' in g9b and "size(_k6b_c.pf) > 0" in g9b
+    assert "g6rec.pf" not in g9 and "pulse_malware_families" not in g9
+    assert 'b6ns.source_id = "alienvault_otx"' in g9b and "size(b6c.pf) > 0" in g9b

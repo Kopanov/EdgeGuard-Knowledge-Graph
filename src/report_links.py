@@ -95,7 +95,13 @@ import report_records
 import text_caps
 from attack_revoked import RevokedAttackIds, load_revoked_ids
 from attack_software_names import CYPHER_FOLDED_FAMILIES_READ, CYPHER_SOFTWARE_ID_SUFFIX, folded_family_names
-from canonical_threat_actors import MITRE_SOURCE, CanonicalReference, name_key
+from canonical_threat_actors import (
+    MITRE_SOURCE,
+    CanonicalReference,
+    merged_actor_names,
+    name_key,
+    resolve_actor_name,
+)
 from graph_member_keys import record_cve_key, record_pair_key
 from link_records import REPORT_LINK_REMOVED_AT, cypher_folded_names
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
@@ -470,39 +476,7 @@ class LinkContext:
         """``(node name, step)`` of the ``ThreatActor`` a kept adversary name links to, step ``name`` (the node of its
         key), ``canonical`` (the node of its canonical actor) or ``merged_from`` (the node it was folded into); or
         ``(None, None)``."""
-        key = name_key(name)
-        if not key:
-            return None, None
-        if key in self.actor_nodes:
-            return key, "name"
-        canonical = self.reference.canonical_for(name) if self.reference is not None else None
-        if canonical and canonical in self.actor_nodes:
-            return canonical, "canonical"
-        merged = self.actor_merged_into.get(key)
-        if merged:
-            return merged, "merged_from"
-        return None, None
-
-
-def merged_actor_names(actor_rows: Iterable[Mapping[str, Any]]) -> Tuple[Set[str], Dict[str, str], int]:
-    """From the ``ThreatActor`` rows (``CYPHER_LINK_ACTORS_READ``: ``name``, ``merged_from``): the node names, each name
-    the actor alias merge folded (by its key) to the one node that holds it, and how many folded names two nodes hold
-    (left out)."""
-    actor_nodes: Set[str] = set()
-    holders: Dict[str, Set[str]] = {}
-    for row in actor_rows:
-        if not isinstance(row, Mapping):
-            continue
-        node = row.get("name")
-        if not isinstance(node, str) or not node:
-            continue
-        actor_nodes.add(node)
-        for entry in _as_list(row.get("merged_from")):
-            key = name_key(entry)
-            if key and key != node:
-                holders.setdefault(key, set()).add(node)
-    merged_into = {key: next(iter(nodes)) for key, nodes in holders.items() if len(nodes) == 1}
-    return actor_nodes, merged_into, sum(1 for nodes in holders.values() if len(nodes) > 1)
+        return resolve_actor_name(name, self.reference, self.actor_nodes, self.actor_merged_into)
 
 
 def build_link_context(

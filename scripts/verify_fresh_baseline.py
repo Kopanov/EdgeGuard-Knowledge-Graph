@@ -294,6 +294,7 @@ from canonical_threat_actors import (  # noqa: E402
     REPORT_ACTORS_QUERY,
     REPORT_ATTRIBUTION_FEEDS,
     ReferenceUnavailable,
+    counted_actors,
     load_canonical_reference,
     several_actor_reports,
 )
@@ -3685,7 +3686,9 @@ def run_checks(
         reference_error = str(exc)
     report_actors = _one(REPORT_ACTORS_QUERY)
     marked = _marked_records()
-    several = several_actor_reports(report_actors.get("reports") or [], marked.get("pulses") or [], actor_reference)
+    several = several_actor_reports(
+        counted_actors(report_actors, actor_reference), marked.get("pulses") or [], actor_reference
+    )
     r = _one(
         ATTRIBUTION_CHECK_QUERY,
         {"several": several, "otx_ref_prefix": OTX_REPORT_REF_PREFIX, "feeds": list(REPORT_ATTRIBUTION_FEEDS)},

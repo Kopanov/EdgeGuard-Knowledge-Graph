@@ -226,6 +226,58 @@ def _step_2d(client) -> dict:
     return {"several": several, "stats": result.stats}
 
 
+def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(client, raw_driver):
+    """2026-12-25: MISP no longer holds the second actor's record. Its node stays in the graph and the report still links
+    it; a graph built today would not have it, so the pulse names one actor. A partner's node counts, enriched by
+    EdgeGuard or not, one whose records are not all gone, and one with a name (its own or one the report states for
+    it) that leads to another actor."""
+    removed = "a.edgeguard_managed = true, a.sourced_removed_at = datetime()"
+    entry = link_records.record_entry({"a": "9/1", "e": "9", "l": "white", "r": ["alienvault_otx:q0"]})
+    cases = {
+        "q1": (removed, None),
+        "q2": (removed, "link_facts: ['{}']"),  # a curated claim alone is no record
+        "q3": ("a.sourced_removed_at = datetime()", None),  # a partner's node
+        "q4": (removed, "record_tlps: [$entry]"),
+        "q5": (removed, "source_refs: ['misp:1']"),  # an edge from before the record lists
+        "q6": ("a.edgeguard_managed = true", None),
+        "q7": ("a.edgeguard_enriched = true, a.sourced_removed_at = datetime()", None),  # a partner's node too
+        "q8": (removed + ", a.name = 'storm-2697'", None),  # an alias of an actor the graph has
+        "q9": (removed, None),  # a name folded into an actor the graph has
+        "q10": (removed, None),  # the report states another name for it, which leads to an actor the graph has
+        "q11": (removed, None),  # ... and one that leads to none
+        "q12": (removed, None),  # a name folded into two actors
+    }
+    cited = {"q10": ["Storm-2697"], "q11": ["Nobody Knows"]}
+    with raw_driver.session() as session:
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'the gentlemen', edgeguard_managed: true}})").consume()
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept', merged_from: ['gone q9', 'gone q12']}})").consume()
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept too', merged_from: 'gone q12'}})").consume()
+        for pulse, (state, edge) in cases.items():
+            session.run(
+                f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:{pulse}', tlp: 'white'}}) "
+                f"CREATE (a:ThreatActor:{LABEL} {{name: 'gone {pulse}'}}) SET {state} "
+                f"CREATE (b:ThreatActor:{LABEL} {{name: 'named {pulse}', edgeguard_managed: true}}) "
+                "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true, cited_names: $cited}]->(a) "
+                "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true}]->(b) "
+                + (
+                    f"CREATE (a)-[:SOURCED_FROM {{{edge}}}]->(:Source:{LABEL} {{source_id: 's-{pulse}'}})"
+                    if edge
+                    else ""
+                ),
+                entry=entry,
+                cited=cited.get(pulse),
+            ).consume()
+        # q13 links one actor only, left without a source, for two names that have a node each by now.
+        session.run(
+            f"CREATE (:ThreatActor:{LABEL} {{name: 'one'}}) CREATE (:ThreatActor:{LABEL} {{name: 'two'}}) "
+            f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:q13', tlp: 'white'}}) "
+            f"CREATE (a:ThreatActor:{LABEL} {{name: 'gone q13'}}) SET {removed} "
+            "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true, cited_names: ['One', 'Two']}]->(a)"
+        ).consume()
+    several = _pids(link_kinds.read_k5_params(client)["k5_several_refs"])
+    assert {p for p in several if p.startswith("q")} == set(cases) - {"q1", "q2", "q11"} | {"q13"}
+
+
 def _attributions(driver) -> dict:
     """``source_refs`` of each attribution, sorted (``None`` when the link has none)."""
     with driver.session() as session:

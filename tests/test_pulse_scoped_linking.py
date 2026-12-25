@@ -262,7 +262,7 @@ class TestPulseScopedSteps:
         import link_kinds as lk
 
         body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9b"]
-        assert "MATCH (e:Malware {name: _k6b_name})" in body and ".pf" in body
+        assert "MATCH (e:Malware {name: b6name})" in body and ".pf" in body
         assert lk.OTX_PULSE_LABEL == "otx_pulse" and lk.OTX_PULSE_CONF == 0.6
         assert "aliases" not in body, "aliases are untrusted (PR-N14) — canonical name only"
         assert "'" not in body, "double quotes only"

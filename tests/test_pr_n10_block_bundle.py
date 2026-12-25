@@ -159,7 +159,7 @@ class TestFix1PlaceholderNameReject:
 
         body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
         assert body.count("MATCH (e:Malware") == 1
-        assert "MATCH (e:Malware {name: _k6g_name})" in body and "$family_targets[" in body
+        assert "MATCH (e:Malware {name: g6name})" in body and "$family_targets[" in body
 
     def test_q9_never_targets_a_placeholder_malware_name(self):
         """Since 2026-11-02 Q9 links only the nodes ``$family_targets`` names, and the resolver that builds the

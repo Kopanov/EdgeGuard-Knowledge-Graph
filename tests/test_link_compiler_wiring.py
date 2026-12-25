@@ -277,6 +277,34 @@ class TestS2T13SettleFailures:
         assert result.ok is False
         assert "down" not in caplog.text.replace("stage=plan", "")
 
+    @pytest.mark.parametrize("levels", [LEVELS, None])
+    def test_the_visit_sets_that_follow_another_kinds_links_are_read_before_any_compile(self, monkeypatch, levels):
+        """2026-12-25: K23's compile moves the link K24's lookup finds the pair by (and the reverse)."""
+        first = [s.label for s in COMPILED if s.visit_first]
+        assert first == [lc.get_kind(k).label for k in (link_kinds.K23, link_kinds.K24)]
+        calls: List[str] = []
+
+        def visit_set(_client, spec, _touched, _values):
+            calls.append(f"visit {spec.label}")
+            return ["n"]
+
+        def fail_kind(_client, spec, visit, error, **_kw):
+            assert visit == ["n"] and str(error) == "no levels map"
+            calls.append(f"compile {spec.label}")
+            return lc.CompileResult(kind=spec.label, pass_name="settle", ok=False)
+
+        monkeypatch.setattr(lc, "visit_set", visit_set)
+        monkeypatch.setattr(lc, "compile_kind", _ok_compile(calls))
+        monkeypatch.setattr(lc, "fail_kind", fail_kind)
+        result = lc.settle_kinds(_Client([]), levels, run_start="t")
+        assert [r.kind for r in result.results] == [s.label for s in COMPILED]
+        assert result.visited == len(COMPILED)
+        # K21's lookup follows the same links: it is compiled before both.
+        labels = [s.label for s in COMPILED]
+        assert labels.index(lc.get_kind(link_kinds.K21).label) < min(labels.index(x) for x in first)
+        others = [x for s in COMPILED if not s.visit_first for x in (f"visit {s.label}", f"compile {s.label}")]
+        assert calls == [f"visit {x}" for x in first] + others + [f"compile {x}" for x in first]
+
     def test_the_settle_reads_once_which_refs_are_no_longer_read_red(self, monkeypatch):
         """2026-12-22: one read per settle, and its refs join the report refs whose links the kinds visit; none
         without a levels map (every kind closes what it visits then)."""
