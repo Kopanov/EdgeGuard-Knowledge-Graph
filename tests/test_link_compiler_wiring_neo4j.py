@@ -742,8 +742,8 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
 def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
     """A malware and an actor the sync creates in this run (``first_imported_at``; their item edges carry no stamp of
     the run, so only the creation reaches them) give at that settle the malware's K6 links from existing indicators'
-    ``mf``, ``pf`` and MISP tag fact, and the K5 link of an existing pair-table row naming both: each end node's
-    creation visits the start nodes through its kind's lookup."""
+    ``mf``, ``pf`` and MISP tag facts (one names an alias of the malware), and the K5 link of an existing pair-table row
+    naming both: each end node's creation visits the start nodes through its kind's lookup."""
     world = World()
     world.add(
         "Indicator",
@@ -756,6 +756,8 @@ def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
     )
     tag = fact("INDICATES", "Malware", "emotet", "misp", "white", "52", m="misp_attribute_tag", c=0.5)
     world.add("Indicator", "i3", "198.51.100.3", edges=[Edge("misp", facts=[tag])])
+    alias = fact("INDICATES", "Malware", "geodo", "misp", "white", "53", m="misp_attribute_tag", c=0.5)
+    world.add("Indicator", "i5", "198.51.100.5", edges=[Edge("misp", facts=[alias])])
     world.add(
         "Indicator", "i4", edges=[Edge(OTX, records=[record("72", "white", [W], pp=[f"emotet::turla::{pid(W)}"])])]
     )
@@ -768,7 +770,7 @@ def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
     _run(
         raw_driver,
         f"MATCH (s:Source:{LABEL} {{source_id: $otx}}) "
-        f"CREATE (m:Malware:{LABEL} {{uuid: 'm1', name: 'emotet', first_imported_at: datetime()}}) "
+        f"CREATE (m:Malware:{LABEL} {{uuid: 'm1', name: 'emotet', aliases: ['geodo'], first_imported_at: datetime()}}) "
         "CREATE (m)-[:SOURCED_FROM {record_tlps: $t}]->(s) "
         f"CREATE (a:ThreatActor:{LABEL} {{uuid: 'a1', name: 'turla', first_imported_at: datetime()}}) "
         "CREATE (a)-[:SOURCED_FROM {record_tlps: $t}]->(s)",
@@ -782,7 +784,7 @@ def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
     # the report phase notes the report whose links it rebuilt; i4 only cites it
     result = settle(client, start, report_refs=(W,))
     assert result.ok, result
-    assert set(own(raw_driver, K6)) == {("i1", "m1"), ("i2", "m1"), ("i3", "m1"), ("i4", "m1")}
+    assert set(own(raw_driver, K6)) == {("i1", "m1"), ("i2", "m1"), ("i3", "m1"), ("i4", "m1"), ("i5", "m1")}
     assert set(own(raw_driver, K5)) == {("m1", "a1")}
     for kind in (K5, K6):
         assert compile_(client, kind).stats["written"] == 0, "the settle's values equal the next build's"

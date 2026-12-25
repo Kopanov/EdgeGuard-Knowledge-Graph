@@ -555,6 +555,20 @@ class TestS2T13SettleFailures:
         assert ("[LINK-TLP-FAILED] stage=node_view failed rel_type=nodes" in caplog.text) is fails
         assert ("[NODE-VIEW-FAILED] Malware stage=batch RuntimeError 1 nodes" in caplog.text) is fails
 
+    def test_every_kind_is_given_this_runs_report_phase_result(self, monkeypatch):
+        """Also when the result could not be stored: the graph then holds the one of an earlier run, and a kind that reads
+        a failed feed as healthy deletes the links it should only close."""
+        given: List[Any] = []
+
+        def compile_kind(_client, kind, _params, visit=None, **kw):
+            given.append(kw.get("report_phase_failed"))
+            return lc.CompileResult(kind=lc.get_kind(kind).label, pass_name="settle")
+
+        sync = _settled_sync(_Client([]), monkeypatch, compile_kind)
+        sync._report_phase_failed = {"alienvault_otx": True, "cisa_ics": False}
+        sync._settle_compiled_kinds(self.LEVELS, [], [])
+        assert given == [{"alienvault_otx": True, "cisa_ics": False}] * len(COMPILED)
+
     def test_a_failed_node_batch_is_in_the_result_of_a_settle_and_of_a_merge(self, monkeypatch):
         """Both tell their caller, whatever the kinds answer: without it a merge or a settle whose nodes were closed
         reads as complete."""
