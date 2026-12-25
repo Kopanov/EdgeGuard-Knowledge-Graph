@@ -10,26 +10,17 @@ A data-driven catalog of read-only Cypher queries spanning BOTH graph layers:
     NetworkService / SoftwareVersion / Application / Role / User / Component /
     Mission / OrganizationUnit / MissionDependency / Node
 
-Each query is verified two independent ways against a live Neo4j:
+Each query is verified on a live Neo4j, an empty one included
+(``test_query_runs_and_returns_its_columns``): it is planned with ``EXPLAIN``, then
+run, and the columns of the result are the ones the entry names. A raw driver
+session sends it, because ``Neo4jClient.run()`` answers a wrong statement with an
+empty list, which would hide it. How many rows a filled graph gives is what the
+live report prints.
 
-  1. VALIDITY (``test_query_is_valid``) — always runs, even on an EMPTY db. The
-     query is sent with an ``EXPLAIN`` prefix straight to a raw driver session so
-     Neo4j parses + plans it. Any CypherSyntaxError / ClientError (bad syntax,
-     unknown procedure, …) raises and FAILS the test. This proves the query is a
-     *valid combination* against the real schema.
-
-     NB: we deliberately bypass ``Neo4jClient.run()`` here — it swallows
-     ``CypherSyntaxError`` and returns ``[]`` (src/neo4j_client.py:1160), which
-     would hide an invalid query behind an empty result set.
-
-  2. ROW PRESENCE (``test_query_returns_rows``) — data-aware. The query is
-     executed; if it returns >=1 row the projected column aliases are asserted;
-     if it returns 0 rows the test SKIPS (that slice of the graph isn't populated
-     in this db — e.g. the asset layer before any topology ingest, or a fresh
-     baseline that writes :CVE rather than the legacy :Vulnerability label).
-
-If Neo4j is unreachable the whole module skips (mirrors
-tests/test_resilmesh_integration.py), so this is CI-safe.
+The database is the throwaway one of the integration tests
+(``EDGEGUARD_IT_NEO4J_URI``, as CI sets it) or, when asked for by name, a deployed
+one behind the WebSocket bridge (``NEO4J_WSS_HOST``, below). Without either the
+live tests skip and connect nowhere, whatever ``NEO4J_URI`` names. They only read.
 
 Schema is the source of truth, verified 2026-05-25 against
 ``src/neo4j_client.py`` (``create_constraints`` + every ``merge_*``) and the 12
@@ -57,13 +48,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 
 # --------------------------------------------------------------------------- #
-# Connectivity (mirrors tests/test_resilmesh_integration.py's skip-if-absent
-# contract, but connects only ONCE — the module-scoped fixture below caches it)
-# --------------------------------------------------------------------------- #
-_SKIP_MSG = "Neo4j not available (integration test)"
-
-
-# --------------------------------------------------------------------------- #
 # Catalog model
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
@@ -75,8 +59,7 @@ class CatalogQuery:
     title       human-readable one-liner
     cypher      the query (every projection aliased with AS so result keys are stable)
     params      query parameters (always passed to EXPLAIN + run)
-    expect_rows when True, test_query_returns_rows runs (and skips on 0 rows)
-    expect_keys result column aliases asserted present when rows are returned
+    expect_keys result column aliases the query must return
     """
 
     id: str
@@ -84,7 +67,6 @@ class CatalogQuery:
     title: str
     cypher: str
     params: Dict = field(default_factory=dict)
-    expect_rows: bool = True
     expect_keys: Tuple[str, ...] = ()
 
 
@@ -529,9 +511,8 @@ _TI_PATHS = [
 
 # --- GraphRAG point-lookup & analyst-question shapes (2026-06, Stage-2 dataset) ---
 # Each query is the canonical retrieval shape for one analyst question class.
-# Point lookups whose parameter value can't be known ahead of time (a specific
-# IOC value / CVE id / actor name) set expect_rows=False — EXPLAIN-only — while
-# ranked/filtered shapes keep expect_rows=True and rely on skip-on-0 semantics.
+# Point lookups use an example value (an indicator, a CVE id, an actor name) and
+# may find nothing on a given graph.
 # Property facts verified 2026-06-11 against src/neo4j_client.py:
 #   * Source.reliability is written by ensure_sources (s.reliability = $reliability)
 #   * SOURCED_FROM carries r.confidence + r.source_reported_first_at/_last_at
@@ -549,7 +530,6 @@ _TI_GRAPHRAG = [
         "RETURN i.value AS value, i.indicator_type AS type, i.confidence_score AS confidence, "
         "i.zone AS zone, i.last_updated AS last_updated",
         params={"value": "8.8.8.8"},
-        expect_rows=False,
         expect_keys=("value", "type", "confidence", "zone", "last_updated"),
     ),
     CatalogQuery(
@@ -559,7 +539,6 @@ _TI_GRAPHRAG = [
         "MATCH (i:Indicator {value: $value})-[r]-(x) "
         "RETURN type(r) AS rel, labels(x)[0] AS label, count(*) AS count ORDER BY count DESC",
         params={"value": "8.8.8.8"},
-        expect_rows=False,
         expect_keys=("rel", "label", "count"),
     ),
     CatalogQuery(
@@ -581,7 +560,6 @@ _TI_GRAPHRAG = [
         "r.source_reported_first_at AS first_reported, r.source_reported_last_at AS last_reported, "
         "r.confidence AS confidence",
         params={"value": "8.8.8.8"},
-        expect_rows=False,
         expect_keys=("source", "reliability", "first_reported", "last_reported", "confidence"),
     ),
     # -- Cat 2: sector / zone ----------------------------------------------- #
@@ -634,7 +612,6 @@ _TI_GRAPHRAG = [
         "v31.base_score AS v31_score, v31.base_severity AS v31_severity, "
         "v40.base_score AS v40_score, v40.base_severity AS v40_severity",
         params={"cve_id": "CVE-2021-44228"},
-        expect_rows=False,
         expect_keys=("cve", "cvss", "severity", "kev_added", "v31_score", "v40_score"),
     ),
     CatalogQuery(
@@ -673,7 +650,6 @@ _TI_GRAPHRAG = [
         "MATCH (c:CVE {cve_id: $cve_id})<-[:EXPLOITS]-(i:Indicator)-[:SOURCED_FROM]->(s:Source) "
         "RETURN s.name AS source, count(DISTINCT i) AS indicators ORDER BY indicators DESC",
         params={"cve_id": "CVE-2021-44228"},
-        expect_rows=False,
         expect_keys=("source", "indicators"),
     ),
     # 2026-10-18: indicators named in the same OTX report as a CVE (not an exploitation claim).
@@ -685,7 +661,6 @@ _TI_GRAPHRAG = [
         "RETURN i.value AS indicator, i.indicator_type AS type, r.source_refs AS reports "
         "ORDER BY indicator LIMIT 25",
         params={"cve_id": "CVE-2024-21887"},
-        expect_rows=False,
         expect_keys=("indicator", "type", "reports"),
     ),
     # -- Cat 5: MITRE ATT&CK ------------------------------------------------- #
@@ -709,7 +684,6 @@ _TI_GRAPHRAG = [
         "COUNT { (:Tool)-[:IMPLEMENTS_TECHNIQUE]->(t) } AS tools, "
         "COUNT { (:Indicator)-[:USES_TECHNIQUE]->(t) } AS indicators",
         params={"mitre_id": "T1059"},
-        expect_rows=False,
         expect_keys=("mitre_id", "name", "actors", "malware", "tools", "indicators"),
     ),
     CatalogQuery(
@@ -740,7 +714,6 @@ _TI_GRAPHRAG = [
         "OR any(x IN coalesce(a.aliases, []) WHERE toLower(trim(x)) = toLower(trim($name))) "
         "RETURN a.name AS name, a.aliases AS aliases, a.zone AS zone LIMIT 5",
         params={"name": "APT28"},
-        expect_rows=False,
         expect_keys=("name", "aliases", "zone"),
     ),
     CatalogQuery(
@@ -761,7 +734,6 @@ _TI_GRAPHRAG = [
         "OR any(x IN coalesce(a.aliases, []) WHERE toLower(trim(x)) = toLower(trim($name))) "
         "RETURN i.value AS value, i.indicator_type AS type, i.confidence_score AS confidence LIMIT 20",
         params={"name": "APT28"},
-        expect_rows=False,
         expect_keys=("value", "type", "confidence"),
     ),
 ]
@@ -996,61 +968,37 @@ QUERY_CATALOG = _SCHEMA + _TI_NODES + _TI_HOPS + _TI_PATHS + _TI_GRAPHRAG + _ASS
 # Fixtures + helpers
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
-def neo4j_client():
-    try:
-        import config
-
-        # Guard against MagicMock pollution from other test modules' stubs.
-        if not hasattr(config, "NEO4J_URI") or not isinstance(config.NEO4J_URI, str):
-            pytest.skip(_SKIP_MSG)
-        from neo4j_client import Neo4jClient
-    except ImportError:
-        pytest.skip(_SKIP_MSG)
-
-    # Bridge mode: when NEO4J_WSS_HOST is set, tunnel the Bolt driver through
-    # Cloudflare's WebSocket (see scripts/neo4j_wss_bridge.py). Needed for the
-    # edgeguard.org deployment, where raw Bolt-over-TCP is blocked but
-    # Bolt-over-WebSocket (the Neo4j Browser transport) works. Auth comes from
-    # NEO4J_USER / NEO4J_PASSWORD. Zero effect when the env var is unset.
+def driver():
+    """A driver for the database a run names: the bridged one (``NEO4J_WSS_HOST``), else the throwaway one of the
+    integration tests. The bridge tunnels Bolt through a WebSocket for a deployment that blocks Bolt over TCP
+    (``scripts/neo4j_wss_bridge.py``); it signs in with ``NEO4J_USER`` / ``NEO4J_PASSWORD``."""
     wss_host = os.getenv("NEO4J_WSS_HOST")
     if wss_host:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
         try:
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
             from neo4j_wss_bridge import Neo4jWssBridge
         except ImportError:
-            pytest.skip("NEO4J_WSS_HOST set but websocket-client/bridge unavailable")
-        auth = (os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", ""))
-        bridge = Neo4jWssBridge(wss_host, auth)
+            pytest.skip("NEO4J_WSS_HOST is set, but the bridge needs the package websocket-client")
+        bridge = Neo4jWssBridge(wss_host, (os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "")))
         try:
-            driver = bridge.connect()
-            driver.verify_connectivity()
-        except Exception:
+            bridged = bridge.connect()
+            bridged.verify_connectivity()
+            yield bridged
+        finally:
             bridge.close()
-            pytest.skip(_SKIP_MSG)
-        c = Neo4jClient()
-        c.driver = driver  # inject the bridged driver; skip c.connect()'s direct dial
-        yield c
-        bridge.close()
         return
+    if not os.getenv("EDGEGUARD_IT_NEO4J_URI"):
+        pytest.skip("EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
+    from test_actor_alias_merge_neo4j import open_test_database
 
-    c = Neo4jClient()
-    try:
-        connected = c.connect()
-    except Exception:
-        # connect() may raise (e.g. ServiceUnavailable after exhausting
-        # retries) rather than return False when no server is reachable.
-        connected = False
-    if not connected:
-        pytest.skip(_SKIP_MSG)
-    yield c
-    c.close()
+    yield from open_test_database()
 
 
-def _explain(client, q: "CatalogQuery"):
+def _explain(driver, q: "CatalogQuery"):
     """Plan ``EXPLAIN <query>`` on a raw driver session so any
     CypherSyntaxError / ClientError propagates (unlike Neo4jClient.run, which
     swallows syntax errors). Returns the result summary."""
-    with client.driver.session() as session:
+    with driver.session() as session:
         result = session.run("EXPLAIN " + q.cypher, q.params)
         return result.consume()
 
@@ -1076,38 +1024,27 @@ def test_catalog_expect_keys_nonempty():
 
 
 # --------------------------------------------------------------------------- #
-# Tier 1 — VALIDITY (runs even on an empty db)
+# On a live database, an empty one included
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("q", QUERY_CATALOG, ids=[q.id for q in QUERY_CATALOG])
-def test_query_is_valid(neo4j_client, q):
-    """EXPLAIN must not raise — proves the query is a valid combination."""
-    _explain(neo4j_client, q)
+def test_query_runs_and_returns_its_columns(driver, q):
+    """Neo4j plans and runs the query, and the result has every column the entry names."""
+    _explain(driver, q)
+    with driver.session() as session:
+        result = session.run(q.cypher, q.params)
+        columns = set(result.keys())
+        result.consume()
+    assert set(q.expect_keys) <= columns, (
+        f"{q.id}: missing {sorted(set(q.expect_keys) - columns)}, got {sorted(columns)}"
+    )
 
 
-# --------------------------------------------------------------------------- #
-# Tier 2 — ROW PRESENCE (skips when a graph slice isn't populated)
-# --------------------------------------------------------------------------- #
-_ROW_QUERIES = [q for q in QUERY_CATALOG if q.expect_rows]
-
-
-@pytest.mark.parametrize("q", _ROW_QUERIES, ids=[q.id for q in _ROW_QUERIES])
-def test_query_returns_rows(neo4j_client, q):
-    rows = neo4j_client.run(q.cypher, q.params)
-    if not rows:
-        pytest.skip(f"{q.id}: 0 rows — graph slice not populated in this db")
-    if q.expect_keys:
-        missing = set(q.expect_keys) - set(rows[0].keys())
-        assert not missing, f"{q.id}: missing result keys {missing}; got {list(rows[0].keys())}"
-
-
-# --------------------------------------------------------------------------- #
-# Schema-token sanity (skips on empty db)
-# --------------------------------------------------------------------------- #
-def test_core_threat_intel_tokens_present(neo4j_client):
-    counts = neo4j_client.run("MATCH (n) RETURN count(n) AS c")
-    if not counts or counts[0]["c"] == 0:
-        pytest.skip("empty db — no tokens to assert")
-    labels = {r["label"] for r in neo4j_client.run("CALL db.labels() YIELD label RETURN label")}
+def test_core_threat_intel_tokens_present(driver):
+    """A filled graph holds indicators and CVEs."""
+    with driver.session() as session:
+        if not session.run("MATCH (n) RETURN count(n) AS c").single()["c"]:
+            pytest.skip("empty db — no tokens to assert")
+        labels = {r["label"] for r in session.run("CALL db.labels() YIELD label RETURN label")}
     assert "Indicator" in labels, "no :Indicator label — threat-intel ingest may have never run"
     # CVE is production-primary; Vulnerability is the legacy label. Either is acceptable.
     assert "CVE" in labels or "Vulnerability" in labels, (
@@ -1131,7 +1068,7 @@ def _print_report():
         n_valid = n_fail = 0
         for q in QUERY_CATALOG:
             try:
-                _explain(c, q)
+                _explain(c.driver, q)
                 valid, n_valid = "OK", n_valid + 1
             except Exception as e:  # noqa: BLE001 — report mode, show everything
                 valid, n_fail = "FAIL", n_fail + 1
