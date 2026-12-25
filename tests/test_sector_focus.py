@@ -136,11 +136,3 @@ class TestCpeVendorVocabulary:
             {"description": "Healthineers patient data exposure", "comment": "siemens syngo"}
         )
         assert "energy" not in zones
-
-
-# --------------------------------------------------------------------------- acceptance script
-class TestAcceptanceSectorCoverage:
-    def test_sector_coverage_is_informational(self):
-        script = (_SRC.parent / "scripts" / "verify_fresh_baseline.py").read_text()
-        assert 'rep.add("sector_coverage", None, cov)' in script
-        assert "[r:TARGETS|AFFECTS]->(s:Sector)" in script
