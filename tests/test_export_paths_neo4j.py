@@ -1656,6 +1656,7 @@ def alerts(client, raw_driver):
     """``process_alert`` on the graph; the nodes it writes get the suite's label afterwards, so that they are cleaned."""
     from alert_processor import AlertProcessor
 
+    client.close()  # the processor opens the client's connection itself
     processor = AlertProcessor(neo4j_client=client)
 
     def process(alert_id, value):
