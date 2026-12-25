@@ -7,7 +7,7 @@ authors = [
     {name = "EdgeGuard Team"}
 ]
 readme = "README.md"
-# EdgeGuard CI and Docker images use 3.12. Apache Airflow 3.3 supports 3.10–3.14 upstream; this repo
+# EdgeGuard CI and Docker images use 3.12. Apache Airflow 3.4 supports 3.11–3.14 upstream; this repo
 # standardizes on 3.12+ for one supported interpreter line.
 requires-python = ">=3.12"
 license = {text = "MIT"}
@@ -44,7 +44,7 @@ dev = [
     "ruff~=0.9",         # linter / formatter
     "mypy~=1.14",        # static type checker
 ]
-# Apache Airflow 3.3.x (October 2026 security bump; 3.2.x since April 2026 —
+# Apache Airflow 3.4.x (December 2026 security bump; 3.3.x since October, 3.2.x since April 2026 —
 # see Dockerfile.airflow for the CVE list). Upgraded from 2.11 to clear a
 # stack of unpatched CVEs in the 2.x line (flask CVE-2026-27205,
 # flask-appbuilder CVE-2025-58065/32962, airflow CVE-2025-66236) that have
@@ -64,11 +64,11 @@ dev = [
 #   - Scheduler + API server are now separate processes; see docker-compose
 #     for the updated service topology.
 #
-# [postgres] still pulls psycopg + the postgres provider. Keep ~=3.3.2 (three
-# parts: ~=3.3 admits 3.4) for patch upgrades within the stable 3.3 line; a
-# bump to 3.4 or 4.x is a separate review.
+# [postgres] still pulls psycopg + the postgres provider. Keep ~=3.4.1 (three
+# parts: ~=3.4 admits 3.5) for patch upgrades within the stable 3.4 line; a
+# bump to 3.5 or 4.x is a separate review.
 airflow = [
-    "apache-airflow[postgres]~=3.3.2",
+    "apache-airflow[postgres]~=3.4.1",
     # Ships BashOperator, PythonOperator, ShortCircuitOperator etc. that
     # this repo imports from dags/. Required on Airflow 3.x.
     "apache-airflow-providers-standard~=1.5",

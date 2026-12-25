@@ -478,11 +478,11 @@ No base-plus-bonus confidence formula is implemented. How `confidence_score` is 
 
 ## Airflow Setup Requirements
 
-**Docker Compose (`docker-compose.yml`):** the **`airflow`** service is **built** from **`Dockerfile.airflow`**, which installs **`requirements-airflow-docker.txt`** (e.g. **`neo4j`**, **`pymisp`**, **`apache-airflow-providers-standard`**) on top of **`apache/airflow:3.3.2-python3.12`**. After dependency changes, run **`docker compose build airflow`**. The service uses **`LocalExecutor`** with **PostgreSQL** (`airflow_postgres`) for metadata. Optional credentials: `AIRFLOW_POSTGRES_*` in `.env`. If runs stall, see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) troubleshooting.
+**Docker Compose (`docker-compose.yml`):** the **`airflow`** service is **built** from **`Dockerfile.airflow`**, which installs **`requirements-airflow-docker.txt`** (e.g. **`neo4j`**, **`pymisp`**, **`apache-airflow-providers-standard`**) on top of **`apache/airflow:3.4.1-python3.12`**. After dependency changes, run **`docker compose build airflow`**. The service uses **`LocalExecutor`** with **PostgreSQL** (`airflow_postgres`) for metadata. Optional credentials: `AIRFLOW_POSTGRES_*` in `.env`. If runs stall, see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) troubleshooting.
 
 ```bash
 # Install Airflow + PostgreSQL driver (matches docker-compose metadata backend)
-pip install "apache-airflow[postgres]~=3.3.2" "apache-airflow-providers-standard~=1.5"
+pip install "apache-airflow[postgres]~=3.4.1" "apache-airflow-providers-standard~=1.5"
 # or from repo root:
 # pip install ".[airflow]"
 
@@ -523,6 +523,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.4.1.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — Technique edge types: `EMPLOYS_TECHNIQUE` starts at an actor only (no writer gives a campaign one).
 - 2026-12-23 — Five enrichment jobs: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.

@@ -2,7 +2,7 @@
 
 **Purpose:** Automated ETL pipeline for threat intelligence collection and synchronization.  
 **DAG Python files:** repository `dags/` directory.
-**Airflow version:** Apache Airflow 3.3.x — base image `apache/airflow:3.3.2-python3.12` (see [Airflow version and image](#airflow-version-and-image)).
+**Airflow version:** Apache Airflow 3.4.x — base image `apache/airflow:3.4.1-python3.12` (see [Airflow version and image](#airflow-version-and-image)).
 
 **Where you are in the docs:** Step **2** of the operator path — read after **[SETUP_GUIDE.md](SETUP_GUIDE.md)**. **Next →** **[BASELINE_SMOKE_TEST.md](BASELINE_SMOKE_TEST.md)** for a safe first **`edgeguard_baseline`**. Full order: [SETUP_GUIDE.md § Start here](SETUP_GUIDE.md#start-here--then-read-these-next-operator-path).
 
@@ -12,22 +12,34 @@
 
 | Item | Value |
 |---|---|
-| Base image | `apache/airflow:3.3.2-python3.12` (`Dockerfile.airflow`) |
-| Custom image tag | `edgeguard-airflow:3.3.2-python3.12` (`docker-compose.yml`) |
-| Python packages | `apache-airflow[postgres]~=3.3.2` (3.3.x only; `~=3.3` would admit 3.4) + `apache-airflow-providers-standard~=1.5` (`requirements.txt`, `pyproject.toml`). The image installs `requirements-airflow-docker.txt`, which carries the same `fastapi!=0.136.3` exclusion as the root manifest, because the 3.3.2 base bundles that flagged release |
-| Version check | `RECOMMENDED_VERSIONS["airflow"] = "3.3"`, so `edgeguard doctor` reports Airflow `3.3.x` without a drift warning |
+| Base image | `apache/airflow:3.4.1-python3.12` (`Dockerfile.airflow`) |
+| Custom image tag | `edgeguard-airflow:3.4.1-python3.12` (`docker-compose.yml`) |
+| Python packages | `apache-airflow[postgres]~=3.4.1` (3.4.x only; `~=3.4` would admit 3.5) + `apache-airflow-providers-standard~=1.5` (`requirements.txt`, `pyproject.toml`). The image installs `requirements-airflow-docker.txt`, which carries the same `fastapi!=0.136.3` exclusion as the root manifest (a flagged supply-chain release) |
+| Version check | `RECOMMENDED_VERSIONS["airflow"] = "3.4"`, so `edgeguard doctor` reports Airflow `3.4.x` without a drift warning |
 | Operators | `airflow.providers.standard.operators.bash.BashOperator`, `airflow.providers.standard.operators.python.PythonOperator` / `ShortCircuitOperator` |
 | `Variable`, `TaskGroup` | `airflow.sdk.Variable` and `airflow.sdk.TaskGroup`, each with a `try/except ImportError` fallback; `Variable.get(...)` takes its default positionally (2.x and 3.x both accept it) |
-| `TriggerRule` | `airflow.task.trigger_rule.TriggerRule`, with an `ImportError` fallback to `airflow.utils.trigger_rule` (which emits `DeprecatedImportWarning` on 3.3.x); the DAGs load with zero warnings on 3.3.2 |
+| `TriggerRule` | `airflow.task.trigger_rule.TriggerRule`, with an `ImportError` fallback to `airflow.utils.trigger_rule` (which emits `DeprecatedImportWarning` on 3.x); the DAGs load with zero warnings on 3.4.1 |
 | Schedule keyword | `DAG(schedule=…)`; Airflow 3.x has no `schedule_interval` |
 | API server port | `AIRFLOW__API__PORT` (the port is in the `[api]` section in 3.x); `docker-compose.yml` binds the API server to `127.0.0.1:8082` |
 | API server JWT secret | `AIRFLOW__API_AUTH__JWT_SECRET`, read from the `.env` variable `AIRFLOW_API_AUTH_JWT_SECRET` |
 
 `airflow.exceptions.AirflowException`, `from airflow import DAG` and `pendulum` work identically on 2.x and 3.x. EdgeGuard's REST API, NATS and GraphQL do not depend on the Airflow version.
 
-**Why the 3.3 line:** CI scans the image with `trivy image --severity CRITICAL`, and `CVE-2026-33264` in `apache-airflow` (code execution via unsafe serialized-DAG deserialization) is fixed only from 3.3.0. The 3.3.2 constraints ship PyJWT 2.14.0, anyio 4.15.1, the SFTP provider 6.0.1, snowflake-connector 4.7.3 and `apache-airflow-providers-fab` 3.9.0, which allows Flask 3: the image runs **Flask 3.1.3**, which clears CVE-2026-27205. `requirements.txt` lists only `apache-airflow[postgres]` and `apache-airflow-providers-standard`, neither of which pulls the FAB provider. `pip install -r requirements.txt` therefore installs no Flask, and `pip-audit -r requirements.txt` does not see it. The Docker image bundles FAB (and with it Flask), because the upstream `apache/airflow` image ships the FAB auth manager. The API server is bound to loopback only (`127.0.0.1:8082`), so the web attack surface is not reachable from the network on a production host.
+**Why the 3.4 line:** CI audits `requirements.txt` with `pip-audit` and scans the image with `trivy image --severity CRITICAL`. Two advisories of the connections API of `apache-airflow-core` are fixed only from 3.4.1 (CVE-2026-107474 from 3.4.0, CVE-2026-101030 from 3.4.1). The image runs **Flask 3.1.3**, which clears CVE-2026-27205. `requirements.txt` lists only `apache-airflow[postgres]` and `apache-airflow-providers-standard`, neither of which pulls the FAB provider. `pip install -r requirements.txt` therefore installs no Flask, and `pip-audit -r requirements.txt` does not see it. The Docker image bundles FAB (and with it Flask), because the upstream `apache/airflow` image ships the FAB auth manager. The API server is bound to loopback only (`127.0.0.1:8082`), so the web attack surface is not reachable from the network on a production host.
 
-**Packages upgraded on top of the base image.** `Dockerfile.airflow` upgrades in place what the `apache/airflow:3.3.2-python3.12` base ships with a CRITICAL advisory that has a fixed release: the Debian packages `openssl`, `libssl3`, `libgnutls30`, `perl` and `libbrotli1`, and, after the requirements install, `pip` (26.2.2 or later), `certifi` (2026.10.19 or later) and `uv` (0.13.4 or later), whose bundled CA stores trusted the emSign roots of GHSA-6q48-6c7w-9gw2 and GHSA-hq85-5cpj-mr62, `Authlib` (1.9.0 or later, below 2.0, which `flask-appbuilder` requires), and the `ssh` and `sftp` providers (7.0.0 or later; earlier ones skip SSH host-key verification by default, CVE-2026-94134). It removes the `prek` hook runner, which serves Airflow development only. The tasks' `requests` and PyMISP calls verify TLS against this `certifi` bundle. `requirements.txt`, `requirements-airflow-docker.txt` and `pyproject.toml` also set `certifi>=2026.10.19`, so the `edgeguard-kg` image (REST, GraphQL) and a pip install resolve the fixed bundle as well, and a plain `docker compose build` rebuilds a cached requirements layer that holds an earlier one.
+**The base image** is Debian 13 (trixie) on Docker Hardened Images. `Dockerfile.airflow` adds `tini` and the Python packages of `requirements-airflow-docker.txt`, and upgrades no package of the base. When the image scan of CI reports a CRITICAL finding that has a fixed release, the package is upgraded in `Dockerfile.airflow`, on top of the base, until a newer base ships it. The tasks' `requests` and PyMISP calls verify TLS against the `certifi` bundle. `requirements.txt`, `requirements-airflow-docker.txt` and `pyproject.toml` set `certifi>=2026.10.19` (earlier releases bundle emSign roots, GHSA-6q48-6c7w-9gw2), so the images and a pip install hold a fixed bundle, and a plain `docker compose build` rebuilds a cached requirements layer that holds an earlier one. The Airflow task runner's own calls to the API server verify TLS against the certificate store of the operating system instead; on this stack they are plain HTTP inside the container.
+
+**Upgrading Airflow** changes the metadata database: `airflow standalone` migrates it when the new image starts for the first time. Going back to a release before 3.4.0 migrates the stored task results (XCom) back as well, which is slow and can be refused, so take a dump first. With no DAG run active:
+
+```bash
+mkdir -p backups && docker compose stop airflow metrics
+docker compose exec -T airflow_postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backups/airflow-$(date +%F).sql
+docker compose build airflow && docker compose up -d
+```
+
+The first start takes longer than usual. `docker compose exec airflow airflow db check-migrations` then reports the database as migrated, and `airflow version` prints the new release. The database holds the run history, the pools and the Airflow Variables; no threat data and no credential of EdgeGuard is in it.
+
+**Database driver.** The Compose file names the driver in its address (`postgresql+psycopg2://`). Airflow 3.4 reads an address without one (`postgresql://`) as `postgresql+psycopg://`, the psycopg 3 driver; the `[postgres]` extra installs both. The API server holds a second connection pool, so it opens up to twice as many connections as `[database] sql_alchemy_pool_size` plus `sql_alchemy_max_overflow` say.
 
 **pandas:** pandas 3 changes how DataFrame XComs are stored (Airflow 3.3.1 release note). The image pins `pandas~=2.2` and no EdgeGuard task stores a DataFrame XCom, so this matters only for a new task that returns a DataFrame.
 
@@ -649,7 +661,7 @@ After Tier1 succeeds, remove env overrides or restore Variables for production.
 ### DAG Not Running
 1. Check that the scheduler is healthy: `edgeguard dag status` names a scheduler that is not healthy and exits 1 ([Scheduler or triggerer stopped](#scheduler-or-triggerer-stopped))
 2. Verify DAG file is in `$AIRFLOW_HOME/dags/`
-3. **Parse check:** `docker compose exec airflow airflow dags list-import-errors` on the stack, or `airflow dags list-import-errors` after `airflow db migrate` in a local Airflow; Airflow 3.x has no `airflow dags validate` subcommand. [`scripts/preflight_ci.sh`](../scripts/preflight_ci.sh) (`compileall`, `pytest`, an Airflow `DagBag` load with `NEO4J_PASSWORD` set) currently stops at its `DagBag` step on Airflow 3.3, whose `DagBag` has no `include_examples` argument.
+3. **Parse check:** `docker compose exec airflow airflow dags list-import-errors` on the stack, or `airflow dags list-import-errors` after `airflow db migrate` in a local Airflow; Airflow 3.x has no `airflow dags validate` subcommand. [`scripts/preflight_ci.sh`](../scripts/preflight_ci.sh) (`compileall`, `pytest`, an Airflow `DagBag` load with `NEO4J_PASSWORD` set) checks the same without a metadata database.
 
 ### Collector Failures
 1. Check API key configuration
@@ -749,6 +761,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.3.2 → 3.4.1: two advisories of the connections API are fixed only there. The base image is Debian 13; no package of the base is upgraded in the image any more. New: how to upgrade the metadata database and the database driver. `scripts/preflight_ci.sh` loads the DAGs again (it stopped at that step on Airflow 3.3).
 - 2026-12-24 — The sync writes no links itself any more, so it has no relationship batches and no `relationships_failed` count.
 - 2026-12-24 — `run_neo4j_sync` reads an event in full when its own tags changed (`event_tags` in the state file), and removes from the graph what MISP no longer holds (RUNBOOK, "What MISP no longer holds").
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.

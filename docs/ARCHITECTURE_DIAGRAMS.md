@@ -343,7 +343,7 @@ and 5/5 FIRST EPSS. Jobs 1/5, 2/5 and 5/5 are not drawn above.
 |-------|-----------|---------|
 | Graph Database | Neo4j Community | 2026.03 |
 | Threat Intel Platform | MISP | 2.4 / 2.5 (hosted instance 2.5.45; the writer's exact `eventinfo` lookup needs 2.4.177 or later, older versions page through) |
-| Orchestration | Apache Airflow | 3.3 (image 3.3.2) |
+| Orchestration | Apache Airflow | 3.4 (image 3.4.1) |
 | REST API | FastAPI + Uvicorn | latest |
 | GraphQL API | Strawberry | latest |
 | Messaging | NATS | latest |
@@ -358,6 +358,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.4.1.
 - 2026-12-24 — The relationship batches of the sync are gone from the diagram: the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-23 — § 8: five enrichment jobs; `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.

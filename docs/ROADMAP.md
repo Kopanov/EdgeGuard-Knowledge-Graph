@@ -62,7 +62,7 @@ The dependency of an item is one of:
 | Trivy gate on the Airflow image | upstream | [#52](https://github.com/Kopanov/EdgeGuard-Knowledge-Graph/issues/52) |
 
 - **MISP trust boundary, Tier 3.** The fail-closed boot refusal planned after Tiers 1 and 2 is described in [SECURITY_ROADMAP.md](SECURITY_ROADMAP.md); each deployment must set its MISP creator-organisation allowlist before it lands.
-- **Trivy gate on the Airflow image.** CI fails the `edgeguard-kg` image on fixed HIGH and CRITICAL findings, and the `edgeguard-airflow` image on fixed CRITICAL findings only; the HIGH findings of the Airflow image, most of them in packages of the `apache/airflow` 3.3.2 base image, are reported by an informational step. Missing: the HIGH and CRITICAL gate on the Airflow image, which waits on a newer base image. The Debian packages that already have fixed versions can be upgraded in the image's own layer before then.
+- **Trivy gate on the Airflow image.** CI fails the `edgeguard-kg` image on fixed HIGH and CRITICAL findings, and the `edgeguard-airflow` image on fixed CRITICAL findings only; the HIGH findings of the Airflow image, most of them in packages of the `apache/airflow` base image, are reported by an informational step. Missing: the HIGH and CRITICAL gate on the Airflow image, which waits on a newer base image. The Debian packages that already have fixed versions can be upgraded in the image's own layer before then.
 
 ---
 
@@ -152,7 +152,7 @@ A run fails on collector errors, on a MISP push success rate below its threshold
 **CI safety net**
 
 - Nothing fails a run when a test module leaves a mock module, or a second copy of a project module, in `sys.modules`; the tests after it can then pass, fail or skip depending on the file order. Planned: a session hook that fails on either.
-- CI builds no Airflow DagBag, and `scripts/preflight_ci.sh` fails at its DagBag step ([Known defects](#known-defects)). Planned: a DagBag check of every DAG in CI and in the built Airflow image.
+- CI loads every DAG in the unit tests, with the Airflow of `requirements.txt`. Planned: the same check in the built Airflow image.
 - CI runs neither `promtool` nor `amtool`, and the preflight skips `promtool` when it is not installed. Planned: CI checks and unit-tests the alert rules and checks the Alertmanager configuration.
 - `tests/test_compose_env_forwarding.py` checks a fixed list of variables. Planned: a scan of the code's environment reads against `docker-compose.yml`, which catches a new setting Compose does not forward.
 - The coverage floor is 30 %. Planned: a higher floor as the collectors' unit tests grow.
@@ -199,7 +199,6 @@ Defects found in the code; each is fixed in its own change.
 - `src/edgeguard.py` (`cmd_preflight`): the circuit-breaker check reads the breakers of the CLI process only, so it always passes.
 - `src/edgeguard.py` and `pyproject.toml`: describe `edgeguard monitor` as a real-time or live display; it prints one snapshot.
 - `Makefile` (`lint`, `type-check`, `test`, `ci`): run `python3` from `PATH`, so `make ci` after `./install.sh --python --dev` uses the system interpreter unless `.venv` is activated.
-- `scripts/preflight_ci.sh`: `DagBag(include_examples=...)` raises `TypeError` on Airflow 3.3, so the script, `scripts/deployment_wiring_check.sh` and `make deploy-check` stop at the DAG parse step.
 - `scripts/preflight_baseline.sh` (check `[11]`, part c): runs `.venv/bin/python`; without the repository's `.venv` it reports the three critical-chain tasks as missing `retries=0`.
 - `dags/edgeguard_pipeline.py`: `run_virustotal_enrichment_collection` is wired to no task, while the module docstring lists `virustotal_collector.py` as a daily collector and the energy and healthcare placeholders as collectors.
 - `src/collectors/energy_feed_collector.py` and `src/collectors/healthcare_feed_collector.py`: the module docstrings call public sources "already working" and "actively collected", and the skip reasons say the sector advisories are collected by `cisa_collector`; CISA's ICS advisories come from the `cisa_ics` collector, which is on by default.
@@ -221,6 +220,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — The DAG parse step of `scripts/preflight_ci.sh` works on Airflow 3.4, and the unit tests run it: removed from the known defects, and the planned DagBag check narrowed to the built image.
 - 2026-12-24 — The items on a campaign's TLP level and on its stamps are done.
 - 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.
 - 2026-12-24 — The finding links run on a real Neo4j in CI; the CVE bridge is gone from the open test item.

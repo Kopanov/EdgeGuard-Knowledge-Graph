@@ -640,7 +640,6 @@ class TestDagRunInProgress:
                     run_after=start,
                     logical_date=start,
                     clear_number=0,
-                    span_status="not_started",
                 )
             )
         listener = run_state_listener.listener

@@ -6,10 +6,11 @@
 
 - Airflow 3 runs every task under a **supervisor** process. While the task runs, the supervisor sends a heartbeat to the API server about every **`[workers] min_heartbeat_interval`** seconds (default **5**), whatever the task's Python code is doing; the supervisor is a separate process, so long imports or a long computation in the task do not delay it.
 - The scheduler fails a task whose last heartbeat is older than **`[scheduler] task_instance_heartbeat_timeout`** (default **300** s; the Airflow 2 name is `scheduler_zombie_task_threshold`). It looks for such tasks every **`[scheduler] task_instance_heartbeat_timeout_detection_interval`** (default **10** s; Airflow 2 name `zombie_detection_interval`); that is a scan interval, not "kill after 10 s".
-- A heartbeat timeout therefore means that the supervisor or the API server was unreachable, or the worker was overloaded. A long-running task alone does not cause one. `[scheduler] task_instance_heartbeat_sec` (Airflow 2 name `local_task_job_heartbeat_sec`) is defined, but no code of Airflow 3.3.2 reads it.
+- A heartbeat timeout therefore means that the supervisor or the API server was unreachable, or the worker was overloaded. A long-running task alone does not cause one. `[scheduler] task_instance_heartbeat_sec` (Airflow 2 name `local_task_job_heartbeat_sec`) is defined, but no code of Airflow 3.4.1 reads it.
+- The supervisor ends a task itself when **`[workers] max_failed_heartbeats`** heartbeats in a row fail (default **30**, about 150 s without an answer of the API server); the task log then says `Too many failed heartbeats; terminating process`.
 - Only a running scheduler detects a heartbeat timeout. While the scheduler is stopped, no timeout is detected and a DAG run stays `running` ([AIRFLOW_DAGS.md § Scheduler or triggerer stopped](AIRFLOW_DAGS.md#scheduler-or-triggerer-stopped); alert `EdgeGuardAirflowSchedulerDown`).
 
-**Docker Compose (this repo):** `docker-compose.yml` sets **`AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT=3600`** and **`AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT_DETECTION_INTERVAL=60`** on the **airflow** service; both can be overridden in **`.env`**. The compose file sets no heartbeat interval, since no Airflow 3.3.2 code reads `task_instance_heartbeat_sec`. The value in effect:
+**Docker Compose (this repo):** `docker-compose.yml` sets **`AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT=3600`** and **`AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT_DETECTION_INTERVAL=60`** on the **airflow** service; both can be overridden in **`.env`**. The compose file sets no heartbeat interval, since no Airflow 3.4.1 code reads `task_instance_heartbeat_sec`. The value in effect:
 
 ```bash
 docker exec edgeguard_airflow airflow config get-value scheduler task_instance_heartbeat_timeout
@@ -42,6 +43,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.4.1; the supervisor's own limit, `[workers] max_failed_heartbeats` (its default was 3 before Airflow 3.4).
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-11-08 — Airflow container memory: an event fetched whole is read as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event` with a REST fallback).
 - 2026-11-02 — A stopped scheduler detects no heartbeat timeout and a DAG run stays `running`; pointer to the scheduler guide and its alert.

@@ -500,7 +500,7 @@ PYTHON_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
 REQUIRED="3.12"
 
 if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)"; then
-    error "Python $REQUIRED+ required (found $PYTHON_VERSION). Apache Airflow 3.3 supports 3.10-3.14 upstream (see Dockerfile.airflow); EdgeGuard standardizes on 3.12+ (see pyproject.toml)."
+    error "Python $REQUIRED+ required (found $PYTHON_VERSION). Apache Airflow 3.4 supports 3.11-3.14 upstream (see Dockerfile.airflow); EdgeGuard standardizes on 3.12+ (see pyproject.toml)."
     exit 1
 fi
 info "Python $PYTHON_VERSION"
@@ -535,7 +535,7 @@ info "EdgeGuard installed"
 echo ""
 warn "Airflow not installed by default (large dependency). To add it:"
 echo "    pip install -e '.[airflow]'"
-echo "    # (installs apache-airflow[postgres]~=3.3.2 + apache-airflow-providers-standard~=1.5 —"
+echo "    # (installs apache-airflow[postgres]~=3.4.1 + apache-airflow-providers-standard~=1.5 —"
 echo "    #  the standard provider is REQUIRED: the DAGs import BashOperator/PythonOperator/"
 echo "    #  ShortCircuitOperator from it on Airflow 3.x)"
 echo "    # Every baseline runs through the edgeguard_baseline DAG, also without Docker: give Airflow a"

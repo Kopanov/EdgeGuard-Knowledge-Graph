@@ -352,7 +352,7 @@ services:
   # Airflow Compose file): Docker creates missing host directories as root, and the Airflow
   # container runs as uid 50000, which could then not write its checkpoints and sync state.
   airflow-init:
-    image: edgeguard-airflow:3.3.2-python3.12
+    image: edgeguard-airflow:3.4.1-python3.12
     container_name: edgeguard_airflow_init
     user: "0:0"
     entrypoint: ["/bin/bash", "-c"]
@@ -372,7 +372,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.airflow
-    image: edgeguard-airflow:3.3.2-python3.12
+    image: edgeguard-airflow:3.4.1-python3.12
     container_name: edgeguard_airflow
     restart: unless-stopped
     # Dockerfile.airflow CMD is `airflow standalone` (tini as PID 1). Do not set `command: standalone`
@@ -471,7 +471,7 @@ services:
       # an alias and ignores the former names (SCHEDULER_ZOMBIE_TASK_THRESHOLD,
       # ZOMBIE_DETECTION_INTERVAL), which this file set until 2026-10, so the Airflow defaults applied.
       # The former LOCAL_TASK_JOB_HEARTBEAT_SEC is not set: the Airflow 3 task supervisor sends a
-      # heartbeat every [workers] min_heartbeat_interval (default 5 s), and no Airflow 3.3.2 code reads
+      # heartbeat every [workers] min_heartbeat_interval (default 5 s), and no Airflow 3.4.1 code reads
       # its successor [scheduler] task_instance_heartbeat_sec. Value in effect:
       #   docker compose exec airflow airflow config get-value scheduler task_instance_heartbeat_timeout
       AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT: ${AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT:-3600}
@@ -605,7 +605,7 @@ services:
   # reads Airflow's health endpoint at every scrape.
   # ------------------------------------------------------------------------------
   metrics:
-    image: edgeguard-airflow:3.3.2-python3.12
+    image: edgeguard-airflow:3.4.1-python3.12
     container_name: edgeguard_metrics
     restart: unless-stopped
     depends_on:
