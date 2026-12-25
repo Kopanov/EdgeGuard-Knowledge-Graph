@@ -1,11 +1,34 @@
-"""Tests for HTTP 429/502/503/504 Retry-After handling in collector_utils."""
+"""Tests for HTTP 429/502/503/504 Retry-After handling and the per-minute limiter in collector_utils."""
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 import requests
 
-from collectors.collector_utils import request_with_rate_limit_retries, retry_after_sleep_seconds
+from collectors import collector_utils
+from collectors.collector_utils import RateLimiter, request_with_rate_limit_retries, retry_after_sleep_seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock that moves only when it is read (a millisecond) or slept on; ``slept`` lists the waits."""
+    box = SimpleNamespace(now=datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc), slept=[])
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            box.now += timedelta(milliseconds=1)
+            return box.now
+
+    def sleep(seconds):
+        box.slept.append(seconds)
+        box.now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(collector_utils, "datetime", _Clock)
+    monkeypatch.setattr(collector_utils.time, "sleep", sleep)
+    return box
 
 
 def test_retry_after_numeric_header():
@@ -16,6 +39,38 @@ def test_retry_after_numeric_header():
 def test_retry_after_missing_uses_fallback():
     r = SimpleNamespace(headers={})
     assert retry_after_sleep_seconds(r, 30.0) == 30.0
+
+
+@pytest.mark.parametrize(
+    "header, seconds",
+    [
+        ("Fri, 25 Dec 2026 12:01:30 GMT", 90),
+        ("Fri, 25 Dec 2026 11:59:00 GMT", 0),
+        ("Fri, 25 Dec 2026 18:00:00 GMT", 600),
+        ("soon", 30),
+    ],
+    ids=["ahead", "past", "too far ahead", "no date"],
+)
+def test_retry_after_may_name_a_time(clock, header, seconds):
+    """The header is a number of seconds or an HTTP date; a wait never exceeds ten minutes."""
+    response = SimpleNamespace(headers={"Retry-After": header})
+    assert retry_after_sleep_seconds(response, 30.0) == pytest.approx(seconds, abs=0.01)
+
+
+def test_the_per_minute_limiter_waits_until_the_oldest_request_is_a_minute_old(clock):
+    """VirusTotal allows four lookups a minute and refuses the fifth."""
+    limiter = RateLimiter(requests_per_minute=4)
+    for _request in range(4):
+        limiter.wait_if_needed()
+        clock.now += timedelta(seconds=10)
+    assert clock.slept == [], "four requests a minute need no wait"
+    limiter.wait_if_needed()
+    assert clock.slept == [pytest.approx(20, abs=0.1)], "the first request was 40 seconds ago"
+    clock.now += timedelta(seconds=61)
+    clock.slept.clear()
+    for _request in range(4):
+        limiter.wait_if_needed()
+    assert clock.slept == [], "a minute later the four are free again"
 
 
 def test_request_429_then_success():
