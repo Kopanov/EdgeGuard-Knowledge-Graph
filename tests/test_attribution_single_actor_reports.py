@@ -130,6 +130,34 @@ class TestActorIdentities:
         assert cta.several_actor_reports([], [" p-edited ", "", None, 7], reference) == ["p-edited"]
         assert cta.several_actor_reports(rows, ["p-edited"], None) == ["p-alias", "p-edited", "p-groups"]
 
+    def test_an_actor_left_without_a_source_counts_as_the_actor_its_name_leads_to(self, reference):
+        """2026-12-25: as in a graph that no longer has its node: the node of its canonical actor, else the one its name
+        was folded into, else none."""
+
+        def counted(names, left, actors, ref=reference):
+            row = {
+                "reports": [{"pid": "p", "names": names, "left": left}, {"pid": "q", "names": ["a", "b"], "left": []}],
+                "actors": actors,
+            }
+            reports = cta.counted_actors(row, ref)
+            assert reports[1]["names"] == ["a", "b"]
+            assert cta.several_actor_reports(reports, [], ref) == (
+                ["p", "q"] if len(reports[0]["names"]) > 1 else ["q"]
+            )
+            return reports[0]["names"]
+
+        apt28 = {"name": "apt28", "merged_from": []}
+        gentlemen = {"name": "the gentlemen", "merged_from": []}
+        pulse = (["storm-2697", "apt28"], ["storm-2697"])
+        assert counted(*pulse, [apt28]) == ["apt28"], "no node its name leads to"
+        assert counted(*pulse, [apt28, gentlemen]) == ["apt28", "the gentlemen"]
+        assert counted(*pulse, [apt28, gentlemen], None) == ["apt28"], "no reference: the name alone"
+        folded = {"name": "other", "merged_from": ["storm-2697"]}
+        assert counted(*pulse, [apt28, folded], None) == ["apt28", "other"]
+        assert counted(["storm-2697", "apt28"], [], [apt28]) == ["storm-2697", "apt28"], "it has a source"
+        own = {"name": "the gentlemen", "merged_from": []}
+        assert counted(["storm-2697", "the gentlemen"], ["storm-2697"], [own]) == ["the gentlemen"]
+
     def test_the_marks_query_answers_one_row(self):
         query = cta.INDICATOR_MARKED_REPORTS_QUERY
         assert query.startswith("MATCH (i:Indicator) WHERE i.several_actor_pulses IS NOT NULL ")

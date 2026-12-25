@@ -302,7 +302,7 @@ def judged(node: str) -> str:
     record was removed."""
     return (
         f"(EXISTS {{ MATCH ({node})-[_nv_e:SOURCED_FROM]->(:Source) WHERE _nv_e.record_tlps IS NOT NULL }} "
-        f"OR {cypher_left_without_source(node)})"
+        f"OR {cypher_left_without_source(node, enriched=True)})"
     )
 
 

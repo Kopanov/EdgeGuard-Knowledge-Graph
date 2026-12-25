@@ -228,8 +228,8 @@ def _step_2d(client) -> dict:
 
 def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(client, raw_driver):
     """2026-12-25: MISP no longer holds the second actor's record. Its node stays in the graph and the report still links
-    it; a graph built today would not have it, so the pulse names one actor. A partner's node counts, and one whose
-    records are not all gone."""
+    it; a graph built today would not have it, so the pulse names one actor. A partner's node counts, enriched by
+    EdgeGuard or not, one whose records are not all gone, and one whose name leads to another actor."""
     removed = "a.edgeguard_managed = true, a.sourced_removed_at = datetime()"
     entry = link_records.record_entry({"a": "9/1", "e": "9", "l": "white", "r": ["alienvault_otx:q0"]})
     cases = {
@@ -239,8 +239,13 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
         "q4": (removed, "record_tlps: [$entry]"),
         "q5": (removed, "source_refs: ['misp:1']"),  # an edge from before the record lists
         "q6": ("a.edgeguard_managed = true", None),
+        "q7": ("a.edgeguard_enriched = true, a.sourced_removed_at = datetime()", None),  # a partner's node too
+        "q8": (removed + ", a.name = 'storm-2697'", None),  # an alias of an actor the graph has
+        "q9": (removed, None),  # a name folded into an actor the graph has
     }
     with raw_driver.session() as session:
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'the gentlemen', edgeguard_managed: true}})").consume()
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept', merged_from: ['gone q9']}})").consume()
         for pulse, (state, edge) in cases.items():
             session.run(
                 f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:{pulse}', tlp: 'white'}}) "
@@ -256,7 +261,7 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
                 entry=entry,
             ).consume()
     several = _pids(link_kinds.read_k5_params(client)["k5_several_refs"])
-    assert [p for p in several if p in cases] == ["q3", "q4", "q5", "q6"]
+    assert [p for p in several if p in cases] == ["q3", "q4", "q5", "q6", "q7", "q8", "q9"]
 
 
 def _attributions(driver) -> dict:

@@ -144,6 +144,7 @@ from canonical_threat_actors import (
     REPORT_ACTORS_QUERY,
     CanonicalReference,
     canonical_actor_names,
+    counted_actors,
     load_canonical_reference,
     several_actor_reports,
 )
@@ -749,7 +750,7 @@ def _named_end(label: str, name: str) -> str:
     """The pattern of the node ``e`` of *label* that *name* names: its name, an alias, or (2026-12-24) a name a merge
     folded into it. A name only restricted records give is no alias, but an open record may state it too. Such a name
     leads to the node it was folded into while no node has it and no second node holds it as a folded name
-    (``report_links.merged_actor_names``). The name of an open record is an alias as well, so until the next merge it
+    (``merged_actor_names``). The name of an open record is an alias as well, so until the next merge it
     leads to every node that has it, as in a fresh build before its merge."""
     return (
         f"(e:{label}) WHERE e.name = {name} OR {name} IN coalesce(e.aliases, []) "
@@ -1024,7 +1025,7 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
     marked = dict(entry_rows(client, K5, INDICATOR_MARKED_RECORDS_QUERY, {})[0])
-    several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
+    several = several_actor_reports(counted_actors(reports, reference), marked.get("pulses") or [], reference)
     doubtful = sorted(set(marked.get("doubtful") or []) - set(several))
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})

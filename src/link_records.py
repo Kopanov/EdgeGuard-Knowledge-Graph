@@ -330,13 +330,16 @@ def cypher_fed_by(node: str, feed: str) -> str:
     )
 
 
-def cypher_left_without_source(node: str) -> str:
-    """Cypher boolean (2026-12-25): whether EdgeGuard wrote *node* and its last record was removed (``SOURCED_REMOVED_AT``;
-    a curated claim alone is no record). The node stays in the graph, closed; a graph built from the records of today
-    does not have it, so a step that counts what the sources name leaves it out. A partner's node is never one."""
+def cypher_left_without_source(node: str, enriched: bool = False) -> str:
+    """Cypher boolean (2026-12-25): whether EdgeGuard created *node* and its last record was removed
+    (``SOURCED_REMOVED_AT``; a curated claim alone is no record). The node stays in the graph, closed; a graph built from
+    the records of today does not have it. *enriched*: also a node a partner created and EdgeGuard enriched, which is
+    the partner's from then on and in such a graph too."""
+    owned = f"coalesce({node}.edgeguard_managed, false) = true"
+    if enriched:
+        owned = f"({owned} OR coalesce({node}.edgeguard_enriched, false) = true)"
     return (
-        f"({node}.{SOURCED_REMOVED_AT} IS NOT NULL "
-        f"AND (coalesce({node}.edgeguard_managed, false) = true OR coalesce({node}.edgeguard_enriched, false) = true) "
+        f"({node}.{SOURCED_REMOVED_AT} IS NOT NULL AND {owned} "
         f"AND NOT EXISTS {{ MATCH ({node})-[_ls_e:SOURCED_FROM]->(:Source) "
         f"WHERE _ls_e.{LINK_FACTS} IS NULL OR _ls_e.{RECORD_TLPS} IS NOT NULL }})"
     )

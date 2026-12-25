@@ -299,6 +299,9 @@ class TestS2T13SettleFailures:
         result = lc.settle_kinds(_Client([]), levels, run_start="t")
         assert [r.kind for r in result.results] == [s.label for s in COMPILED]
         assert result.visited == len(COMPILED)
+        # K21's lookup follows the same links: it is compiled before both.
+        labels = [s.label for s in COMPILED]
+        assert labels.index(lc.get_kind(link_kinds.K21).label) < min(labels.index(x) for x in first)
         others = [x for s in COMPILED if not s.visit_first for x in (f"visit {s.label}", f"compile {s.label}")]
         assert calls == [f"visit {x}" for x in first] + others + [f"compile {x}" for x in first]
 
