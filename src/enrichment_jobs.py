@@ -2971,11 +2971,11 @@ def enrichment_summary_line(summary: Dict) -> str:
 
 
 if __name__ == "__main__":
-    from neo4j_client import Neo4jClient
+    from neo4j_client import Neo4jClient, connected
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     client = Neo4jClient()
-    if not client.connect():
+    if not connected(client):
         raise SystemExit("cannot connect to Neo4j: no enrichment job ran")
     try:
         run_all_enrichment_jobs(client)

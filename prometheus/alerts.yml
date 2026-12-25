@@ -1245,7 +1245,9 @@ groups:
             after 3 transient-error retries, or ``non_retryable``
             for schema/syntax/constraint errors).
 
-            Each increment = one batch (up to 1000 rows) lost. See
+            Each increment = one batch (up to 1000 rows) not written.
+            After an outage of Neo4j the sync tries the event once
+            more in the same run: a successful run lost nothing. See
             ``[BATCH-PERMANENT-FAILURE]`` log lines for exact batch
             context.
 

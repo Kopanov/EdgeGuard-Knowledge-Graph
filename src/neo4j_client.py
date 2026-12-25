@@ -472,10 +472,22 @@ class BatchRowsOutcome(NamedTuple):
     unavailable: bool = False
 
 
+# The error classes that are always worth another attempt (2026-12-26: one list for the classifier
+# ``_is_retryable_neo4j_error`` and for every method that re-raises them to ``@retry_with_backoff`` and answers any other
+# error itself: the copies they had did not name ``SessionExpired``).
+_RETRIED_ERRORS: Tuple[type, ...] = (
+    neo4j_exceptions.ServiceUnavailable,
+    neo4j_exceptions.SessionExpired,
+    neo4j_exceptions.TransientError,
+    ConnectionError,
+    TimeoutError,
+)
+
+
 def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
     """Whether *exc* says the database cannot be reached at all (2026-11-28): the driver's ``ServiceUnavailable``
-    (``IncompleteCommit`` and the routing and write-service variants included), its ``SessionExpired`` (what a lost
-    connection raises at a ``neo4j://`` address, where ``bolt://`` gives ``ServiceUnavailable``; 2026-12-26), a
+    (``IncompleteCommit`` and the routing and write-service variants included), its ``SessionExpired`` (a lost
+    connection at a ``neo4j://`` address, and at ``bolt://`` while a new connection logs in; 2026-12-26), a
     connection or socket error, or a Neo4j code naming an unavailable database or a member that is not the leader. A
     ``TransientError`` such as a lock timeout or a deadlock is retryable but not this: it belongs to one statement and
     its rows."""
@@ -744,16 +756,6 @@ class _ClearProgress:
     def __init__(self) -> None:
         self.nodes = 0
         self.relationships = 0
-
-
-# The errors on which the two clears re-raise to ``@retry_with_backoff``; any other error makes them
-# return False.
-_CLEAR_RETRYABLE_ERRORS: Tuple[type, ...] = (
-    neo4j_exceptions.ServiceUnavailable,
-    neo4j_exceptions.TransientError,
-    ConnectionError,
-    TimeoutError,
-)
 
 
 # The threat-intelligence labels, counted by ``get_stats`` (one count each) and, with ``Source``, by
@@ -2176,13 +2178,7 @@ def _is_retryable_neo4j_error(exc: BaseException) -> bool:
     handlers — same classification both places so the retry decision
     is consistent across layers.
     """
-    # Transient classes are always retryable. SessionExpired is a lost connection at a ``neo4j://`` address
-    # (``_neo4j_unreachable``): the next attempt opens a new session.
-    if isinstance(
-        exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.SessionExpired, neo4j_exceptions.TransientError)
-    ):
-        return True
-    if isinstance(exc, (ConnectionError, TimeoutError)):
+    if isinstance(exc, _RETRIED_ERRORS):
         return True
     # DatabaseError / ClientError subclasses: inspect the .code attribute.
     code = getattr(exc, "code", None) or ""
@@ -3698,7 +3694,9 @@ class Neo4jClient:
         Connect to Neo4j with retry logic.
 
         Returns:
-            True if connection successful, False otherwise
+            True if connection successful, False when the server refused it (a wrong password, a missing database)
+
+        Raises the last error when the server could not be reached at any attempt (``connected`` answers False then).
         """
         try:
             logger.info(f"Connecting to Neo4j at {self.uri}")
@@ -3741,12 +3739,7 @@ class Neo4jClient:
             # exhausting fds within the 5h baseline timeout.
             self._safe_close_driver()
             return False
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             self._connection_healthy = False
             # Same leak shape as AuthError above — even though the retry
             # decorator will re-call ``connect()`` and overwrite ``self.driver``,
@@ -4063,12 +4056,7 @@ class Neo4jClient:
                 NEO4J_QUERIES.labels(query_type="cypher", status="error").inc()
             logger.error(f"Cypher syntax error: {e}")
             return []
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             if _METRICS_AVAILABLE:
                 NEO4J_QUERIES.labels(query_type="cypher", status="error").inc()
             raise  # let @retry_with_backoff handle transient errors
@@ -4210,7 +4198,7 @@ class Neo4jClient:
             # False return.
             self.clear_nodes_deleted += progress.nodes
             self._record_failed_clear("clear_all", "every node", progress, e)
-            if isinstance(e, _CLEAR_RETRYABLE_ERRORS):
+            if isinstance(e, _RETRIED_ERRORS):
                 raise  # let @retry_with_backoff handle transient errors
             logger.error(f"Error clearing Neo4j: {e}")
             return False
@@ -4324,7 +4312,7 @@ class Neo4jClient:
             # Recorded with what this attempt deleted, before a retry or the False return.
             self.clear_nodes_deleted += progress.nodes
             self._record_failed_clear("clear_edgeguard_managed", scope, progress, e, details)
-            if isinstance(e, _CLEAR_RETRYABLE_ERRORS):
+            if isinstance(e, _RETRIED_ERRORS):
                 raise  # let @retry_with_backoff handle transient errors
             logger.error(f"Error clearing EdgeGuard-managed data from Neo4j: {e}")
             return False
@@ -4473,6 +4461,8 @@ class Neo4jClient:
                     logger.warning("[SCHEMA] constraint not created: %s (%s: %s)", constraint[:90], type(e).__name__, e)
                     error_count += 1
                 except Exception as e:
+                    if _neo4j_unreachable(e):
+                        raise  # let @retry_with_backoff try again: every statement is IF NOT EXISTS
                     logger.warning(f"Constraint error: {e}")
                     error_count += 1
 
@@ -4670,12 +4660,7 @@ class Neo4jClient:
                 except neo4j_exceptions.DatabaseError as e:
                     logger.debug(f"Index (may exist): {e}")
                     success_count += 1
-                except (
-                    neo4j_exceptions.ServiceUnavailable,
-                    neo4j_exceptions.TransientError,
-                    ConnectionError,
-                    TimeoutError,
-                ):
+                except _RETRIED_ERRORS:
                     raise  # let @retry_with_backoff handle transient errors
                 except Exception as e:
                     logger.warning(f"Index error: {e}")
@@ -4759,12 +4744,7 @@ class Neo4jClient:
             logger.info(f"Ensured {len(SOURCES)} Source nodes exist")
             return True
 
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error ensuring sources: {e}")
@@ -4784,12 +4764,7 @@ class Neo4jClient:
             with self.driver.session() as session:
                 session.run(link_compiler.ENSURE_SECTORS, timeout=NEO4J_READ_TIMEOUT).consume()
             return True
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error ensuring sectors: {type(e).__name__}")
@@ -4841,12 +4816,7 @@ class Neo4jClient:
                 total_labeled,
             )
             return total_labeled
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error applying sector labels: {e}")
@@ -5396,12 +5366,7 @@ class Neo4jClient:
                 facts=data.get("facts"),
             )
 
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             # Let @retry_with_backoff at the calling layer handle these.
             raise
         except Exception as e:
@@ -5621,12 +5586,7 @@ class Neo4jClient:
             self._note_link_input_sizes(sizes)
             self._record_written(src_uuid, source_id, inputs["rec_prefixes"])
             return True
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let outer @retry_with_backoff (on merge_node_with_source) handle transient errors
         except Exception as e:
             # PR-N16 follow-up #3 (cursor-bugbot 2026-04-22):
@@ -9676,11 +9636,21 @@ class Neo4jClient:
         return {"indicator": {"value": indicator_value}, "malware": [], "resolved_ips": [], "targeted_hosts": []}
 
 
+def connected(client: Any) -> bool:
+    """``client.connect()`` for a caller that only asks whether there is a connection (2026-12-26): False also when the
+    server cannot be reached, which ``connect`` raises after its retries."""
+    try:
+        return bool(client.connect())
+    except _RETRIED_ERRORS as exc:
+        logger.error("Neo4j connection failed after the retries: %s", type(exc).__name__)
+        return False
+
+
 def test_connection():
     """Test Neo4j connection with health check."""
     client = Neo4jClient()
 
-    if client.connect():
+    if connected(client):
         # Run health check
         health = client.health_check()
         print(f"\nHealth Check: {health}")
@@ -9833,7 +9803,7 @@ def _cli_bootstrap_sources() -> bool:
     Returns True on success so the process exits 0 for the operator.
     """
     client = Neo4jClient()
-    if not client.connect():
+    if not connected(client):
         logger.error("[BOOTSTRAP-SOURCES] failed: could not connect to Neo4j")
         return False
     try:

@@ -744,7 +744,8 @@ NEO4J_BATCH_PERMANENT_FAILURES = Counter(
     "edgeguard_neo4j_batch_permanent_failure_total",
     "Neo4j MERGE batches that failed permanently after retry exhaustion "
     "(retries_exhausted) or non-retryable exception (non_retryable). "
-    "Each increment = one batch (up to BATCH_SIZE items) lost. "
+    "Each increment = one batch (up to BATCH_SIZE items) not written; after an outage the sync "
+    "tries its event once more in the same run. "
     'See docs/RUNBOOK.md § "5. Neo4j batch PERMANENT failure (retry exhaustion)".',
     ["label", "source", "reason"],
 )

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import logging
 
-from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures
+from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures, connected
 from query_pause import query_pause
 
 # Canonical cap on the per-edge ``r.misp_event_ids[]`` fan-out, applied symmetrically to every
@@ -661,7 +661,7 @@ def build_relationships():
     """Build relationships between nodes using exact matching with confidence scoring."""
     client = Neo4jClient()
 
-    if not client.connect():
+    if not connected(client):
         logger.error("Failed to connect to Neo4j")
         return False
 

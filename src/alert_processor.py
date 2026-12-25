@@ -33,7 +33,7 @@ import link_tlp
 from campaign_evidence import open_tlp
 from ioc_normalize import canonicalize_lookup
 from link_records import ENTRY_PARAMS
-from neo4j_client import ALERT_CONFIDENCE, Neo4jClient, _neo4j_unreachable, _normalise_zone_list
+from neo4j_client import ALERT_CONFIDENCE, Neo4jClient, _neo4j_unreachable, _normalise_zone_list, connected
 from package_meta import package_version
 
 logging.basicConfig(level=logging.INFO)
@@ -308,7 +308,7 @@ class AlertProcessor:
     def connect(self) -> bool:
         """Connect to Neo4j"""
         if not self._connected:
-            self._connected = self.neo4j.connect()
+            self._connected = connected(self.neo4j)
         return self._connected
 
     def process_alert(self, alert_data: Dict) -> EnrichedAlert:

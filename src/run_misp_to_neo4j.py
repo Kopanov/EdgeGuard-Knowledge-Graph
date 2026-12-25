@@ -5241,7 +5241,6 @@ class MISPToNeo4jSync:
                     logger.info(f"  ✓ {source_id}: {batch_success} indicators")
                 except Exception as e:
                     logger.error(f"Batch indicator sync error for {source_id}: {e}")
-                    self.neo4j_circuit.record_failure()
                     errors += len(source_indicators)
                     error = e
 

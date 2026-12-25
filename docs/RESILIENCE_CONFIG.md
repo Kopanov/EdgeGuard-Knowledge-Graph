@@ -36,8 +36,9 @@ Examples:
 - In `run_misp_to_neo4j.py`:
   - `MISP_CIRCUIT_BREAKER = get_circuit_breaker('misp', failure_threshold=3, recovery_timeout=3600)`
   - `NEO4J_CIRCUIT_BREAKER = get_circuit_breaker('neo4j', failure_threshold=3, recovery_timeout=3600)`
-  - After a write that failed for good, the sync asks whether Neo4j answers (`Neo4jClient.is_reachable`). If it does not, the event stops there and is not counted as processed: the sync reconnects and tries the event once more after the others. After three such events, with none between them that found Neo4j there, the sync stops and counts the events it did not reach as failed, so a run whose Neo4j is gone fails within minutes rather than after every item has used up its retries.
+  - After a write that failed for good, the sync asks whether Neo4j answers (`Neo4jClient.is_reachable`). If it does not, or if the write itself could not reach Neo4j, the event stops there and is not counted as processed: the sync reconnects and tries the event once more after the others. After three such events, with none between them that found Neo4j there, the sync stops and counts the events it did not reach as failed, so a run whose Neo4j is gone fails within minutes rather than after every item has used up its retries.
   - A host name without an address counts as Neo4j not answering, for the retries and for the API answers too: the name of a container has none while the container is stopped.
+  - So does a lost connection at a `neo4j://` or `neo4j+s://` address, for which the driver raises `SessionExpired` instead of `ServiceUnavailable`.
 - `check_service_health(...)` and `record_collection_failure(...)` / `record_collection_success(...)` integrate the breakers with Prometheus metrics.
 
 You can see current circuit breaker states via Prometheus metrics:
@@ -131,11 +132,11 @@ Use these in Grafana dashboards and alert rules to detect and respond to degrade
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## History
 
-- 2026-12-25 — The sync and a lost Neo4j: an event whose write failed while Neo4j does not answer is tried again in the run, and three such events in a row end it (the errors had counted as the event's own). A host name without an address is an outage (it was an error without a retry, and HTTP 500).
+- 2026-12-26 — The sync and a lost Neo4j: an event whose write failed while Neo4j does not answer is tried again in the run, and three such events in a row end it (the errors had counted as the event's own). A host name without an address is an outage (it was an error without a retry, and HTTP 500), and so is a lost connection at a `neo4j://` address (it was tried again nowhere, and lost sector labels left a successful run).
 - 2026-10-17 — Change notes moved from the footer to this History section; the main text describes the current behaviour only.
 - 2026-10-17 — The breakers that exist are listed (`misp`, `neo4j`, `nvd`, `otx` at 3 / 3600 s; `cisa`, `cisa_ics`, `mitre`, `threatfox`, `urlhaus`, `malwarebazaar`, `feodo`, `sslbl` at 3 / 1800 s; none for VirusTotal and AbuseIPDB, no `misp_to_neo4j` breaker); a breaker's state lives in its task process and the state gauge keeps the last value written; the sources of `edgeguard_collection_failures_total`; Prometheus scrapes the `metrics` service in the Compose deployment; `EDGEGUARD_ENV=edge` selects no edge mode.
 - 2026-03-17 — First version.
