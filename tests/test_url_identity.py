@@ -299,22 +299,6 @@ def client():
 UPPER, LOWER = "http://Setseta.com/set.exe", "http://setseta.com/set.exe"
 
 
-def test_merge_indicator_keys_the_node_by_the_folded_url(client, monkeypatch):
-    """2026-11-28: ``merge_indicator`` hands the batch a copy keyed by the folded URL; the caller's dict keeps its
-    value."""
-    seen = {}
-
-    def merge_indicators_batch(items, source_id="misp"):
-        seen.update(rows=[dict(i) for i in items], source_id=source_id)
-        return len(items), 0
-
-    monkeypatch.setattr(client, "merge_indicators_batch", merge_indicators_batch)
-    data = {"indicator_type": "url", "value": UPPER}
-    assert client.merge_indicator(data, source_id="alienvault_otx")
-    assert seen == {"rows": [{"indicator_type": "url", "value": LOWER}], "source_id": "alienvault_otx"}
-    assert data == {"indicator_type": "url", "value": UPPER}
-
-
 def test_merge_indicators_batch_writes_the_folded_url_and_its_uuid(client, monkeypatch):
     import neo4j_client
 

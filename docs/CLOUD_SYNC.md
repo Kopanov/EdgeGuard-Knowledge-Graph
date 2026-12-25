@@ -792,9 +792,9 @@ edgeguard baseline   # or trigger the edgeguard_baseline DAG
 
 If you want a label-scoped re-stamp without a full wipe (e.g. only
 Indicators have a new canonicalization), null the property and run a
-one-shot refresh through `merge_indicator` / `merge_indicators_batch`
-from a small driver script — both code paths re-compute the uuid via
-`node_identity.compute_node_uuid` on every call.
+one-shot refresh through `merge_indicators_batch` from a small driver
+script, which re-computes the uuid via `node_identity.compute_node_uuid`
+on every call.
 
 ## CVE and Vulnerability nodes — read this before writing recipes
 
@@ -832,10 +832,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The re-stamp hint names `merge_indicators_batch` only; the unused `merge_indicator` is removed.
 - 2026-12-24 — Mechanism B: the sync's own batch templates are gone, the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-24 — Campaigns of a delta replace those of the copy, with all their links.

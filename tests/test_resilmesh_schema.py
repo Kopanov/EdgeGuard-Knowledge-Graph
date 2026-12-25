@@ -70,7 +70,6 @@ def test_neo4j_client_has_edgeguard_core_methods():
     from neo4j_client import Neo4jClient
 
     required_methods = [
-        "merge_indicator",
         "merge_cve",
         "merge_malware",
         "merge_actor",

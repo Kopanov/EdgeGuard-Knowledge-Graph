@@ -49,7 +49,7 @@ The file is a pytest module (run as a plain script it only defines its test func
 
 - `Neo4jClient` has these node merges: `merge_ip`, `merge_host`, `merge_device`, `merge_subnet`, `merge_node`, `merge_softwareversion`, `merge_application`, `merge_networkservice`, `merge_resilmesh_cve`, `merge_resilmesh_user`, `merge_role`, `merge_component`, `merge_mission`, `merge_organizationunit` and `merge_missiondependency`. EdgeGuard has no writer of `Vulnerability`, ResilMesh's finding. CVSS nodes come from `merge_cve`; there are no standalone `merge_cvss*` mergers.
 - `Neo4jClient` has the relationship helpers it names: `create_softwareversion_on_host`, `create_role_to_device`, `create_role_assigned_to_user`, `create_device_has_identity_host`, `create_host_is_a_node`, `create_ip_part_of_subnet`, `create_subnet_part_of_subnet` and `create_networkservice_on_host`. **CVSS edges (`HAS_CVSS_v*`: `HAS_CVSS_v2` / `HAS_CVSS_v30` / `HAS_CVSS_v31` / `HAS_CVSS_v40`)** are NOT exposed as standalone helpers — they are created automatically by `merge_cve()` via `_merge_cvss_node` when CVSS data is present in the input dict; there are no `create_cve_has_cvss_v*` helpers.
-- `Neo4jClient` has the EdgeGuard core methods it names (`merge_indicator`, `merge_cve`, `merge_node_with_source`, `create_constraints`, `create_indexes`, …).
+- `Neo4jClient` has the EdgeGuard core methods it names (`merge_indicators_batch`, `merge_cve`, `merge_node_with_source`, `create_constraints`, `create_indexes`, …).
 - `_ALLOWED_NODE_LABELS` holds the ResilMesh and EdgeGuard labels.
 
 The `Vulnerability` ↔ `CVE` bridge is written by the link compiler at the sync's settle and in build step 2d (one `REFERS_TO` pair per finding); there is no single-pair helper. **Planned / not in `neo4j_client`:** `create_indicator_resolves_to_ip` (planned edge type: `INDICATOR_RESOLVES_TO`, NOT `RESOLVES_TO`, to avoid ISIM collision), `create_malware_targets_host`. There is no `create_vulnerability_maps_to_cve` — the link compiler creates the `REFERS_TO` edges.
@@ -144,10 +144,11 @@ ResilMesh then works on a Neo4j graph that holds **both**:
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The core methods the schema test names: `merge_indicators_batch` in place of the removed `merge_indicator`.
 - 2026-12-23 — The `REFERS_TO` example runs the link compiler.
 - 2026-12-19 — The integration model lists the nodes EdgeGuard writes (it named vulnerabilities, which are ResilMesh's findings).
 - 2026-11-28 — The `Vulnerability` writer and the single-pair `IN` / `REFERS_TO` helpers are gone; the bridge example runs `bridge_vulnerability_cve`.
