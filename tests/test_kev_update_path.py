@@ -113,9 +113,6 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(misp_writer.time, "sleep", lambda _s: None)
     monkeypatch.setattr(misp_writer, "MISP_PREFETCH_EXISTING_ATTRS", True)
     monkeypatch.setattr(misp_writer, "MISP_CROSS_EVENT_DEDUP", True)
-    # Other test modules reload ``config`` with their own EDGEGUARD_MAX_ENTRIES; the global override
-    # would become the run's limit here.
-    monkeypatch.setattr(config, "MAX_ENTRIES_PER_SOURCE", 0)
     return monkeypatch
 
 
