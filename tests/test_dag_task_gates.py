@@ -20,7 +20,6 @@ for _p in (_ROOT / "dags", _ROOT / "src"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import config  # noqa: E402
 import misp_health  # noqa: E402
 import subprocess_streaming  # noqa: E402
 
@@ -200,8 +199,8 @@ class TestBaselineAfterAFailedTask:
         product's own callables, which see the states of the run as Airflow reports them. ``wrote`` lists what they
         started."""
         wrote: list = []
-        monkeypatch.setattr(config, "ENABLE_CISA_ICS", True)
-        monkeypatch.setattr(config, "ENABLE_MALWAREBAZAAR", True)
+        monkeypatch.setattr("config.ENABLE_CISA_ICS", True)
+        monkeypatch.setattr("config.ENABLE_MALWAREBAZAAR", True)
         monkeypatch.setattr("collectors.misp_writer.MISPWriter", lambda **_kwargs: None)
         monkeypatch.setattr(dag_module, "run_collector_with_metrics", lambda name, *_a, **_k: wrote.append(name))
         monkeypatch.setattr(dag_module, "ensure_metrics_server", lambda: None)

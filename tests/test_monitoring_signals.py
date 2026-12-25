@@ -829,11 +829,15 @@ class TestDagAlerts:
     ):
         """``EdgeGuardDAGLastSuccessStale`` reads the time of this stamp."""
         monkeypatch.setattr(dag_module, "ENABLE_SLACK_ALERTS", False)
+        monkeypatch.setattr(dag_module, "PIPELINE_ERRORS", metrics_server.PIPELINE_ERRORS, raising=False)
         context = {"dag": SimpleNamespace(dag_id="probe_dag"), "task_instance": SimpleNamespace(task_id="probe_task")}
         labels = {"dag_id": "probe_dag"}
         metrics_server.DAG_LAST_SUCCESS.labels(**labels).set(1)
 
+        failures = {"task": "probe_task", "error_type": "task_failure", "source": "probe_dag"}
+        before = _sample("edgeguard_pipeline_errors_total", failures) or 0
         dag_module._on_task_failure(context)
+        assert _sample("edgeguard_pipeline_errors_total", failures) == before + 1
         assert _sample("edgeguard_dag_last_success_timestamp", labels) == 1
 
         started = time.time()
