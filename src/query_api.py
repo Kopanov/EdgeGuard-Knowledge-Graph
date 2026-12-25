@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from neo4j import exceptions as _neo4j_exceptions
+from neo4j import graph as _neo4j_graph
 from neo4j import time as _neo4j_time
 
 # OpenTelemetry imports
@@ -200,10 +201,13 @@ _NEO4J_TEMPORAL_TYPES = (_neo4j_time.DateTime, _neo4j_time.Date, _neo4j_time.Tim
 
 
 def _jsonable(value: Any) -> Any:
-    """Make one Neo4j value JSON-friendly: temporal types become ISO-8601 strings, inside lists, maps, nodes
-    and relationships too (a node or a relationship becomes the map of its properties)."""
+    """Make one Neo4j value JSON-friendly: temporal types become ISO-8601 strings, inside lists, maps, nodes,
+    relationships and paths too (a node or a relationship becomes the map of its properties, a path the lists of
+    its nodes and relationships)."""
     if isinstance(value, _NEO4J_TEMPORAL_TYPES):
         return value.iso_format()
+    if isinstance(value, _neo4j_graph.Path):
+        return {"nodes": _jsonable(value.nodes), "relationships": _jsonable(value.relationships)}
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
     if isinstance(value, Mapping):
@@ -2745,25 +2749,27 @@ async def admin_query(
 # ============================================================================
 
 
-# The words ``_parse_natural_language`` knows, whole and with their plurals (2026-12-25). They were looked up as parts
-# of the text, so "vulnerabilities" was none, and "description" and "shipping" asked for IP addresses.
-_ASKS_FOR_CVES = re.compile(r"\b(?:cves?|vulnerabilit(?:y|ies)|cvss)\b")
-_ASKS_FOR_ACTORS = re.compile(r"\b(?:actors?|apts?|apt[- ]?\d+|threat groups?)\b")
-_ASKS_FOR_IPS = re.compile(r"\b(?:ips?|ipv[46])\b")
-_ASKS_FOR_DOMAINS = re.compile(r"\bdomains?\b")
-_ASKS_FOR_HASHES = re.compile(r"\bhash(?:es)?\b")
-_ASKS_FOR_INDICATORS = re.compile(r"\b(?:indicators?|malicious)\b")
-_ASKS_FOR_HIGH = re.compile(r"\b(?:high|critical)\b")
-_ASKS_FOR_MEDIUM = re.compile(r"\bmedium\b")
-_ASKS_FOR_LOW = re.compile(r"\blow\b")
+# The words ``_parse_natural_language`` knows, looked up in the lower-cased text (2026-12-25). Each was found inside
+# any word, so "description" and "shipping" asked for IP addresses, "factor" and "capture" for actors and "follow" for
+# a low severity. A word another word can hold counts only on its own (or with the endings and field names people
+# write: "ipv4s", "ip_addresses", "apt29", "highest"); the others count anywhere ("subdomains", "cvss_score").
+_ASKS_FOR_CVES = re.compile(r"cve|cvss|vulnerabilit(?:y|ies)")
+_ASKS_FOR_ACTORS = re.compile(r"(?<![a-z])(?:threat)?actors?(?![a-z])|(?<![a-z])apts?(?![a-z])|threat[ _-]?group")
+_ASKS_FOR_IPS = re.compile(r"(?<![a-z])ip(?:v?[46])?(?:s|addr(?:ess(?:es)?)?)?(?![a-z])")
+_ASKS_FOR_DOMAINS = re.compile(r"domain")
+_ASKS_FOR_HASHES = re.compile(r"hash")
+_ASKS_FOR_INDICATORS = re.compile(r"indicator|malicious")
+_ASKS_FOR_HIGH = re.compile(r"(?<![a-z])high(?!light)|critical")
+_ASKS_FOR_MEDIUM = re.compile(r"medium")
+_ASKS_FOR_LOW = re.compile(r"(?<![a-z])low")
 
 
 def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
     """
     Parse natural language query to Cypher.
 
-    This is a simple keyword-based parser: a whole word decides the kind of node, and names in the
-    question are not read. In production, this would use an LLM or more sophisticated NLP to generate
+    This is a simple keyword-based parser: a word (``_ASKS_FOR_*``) decides the kind of node, and names in
+    the question are not read. In production, this would use an LLM or more sophisticated NLP to generate
     Cypher queries.
     """
     query_lower = query.lower()

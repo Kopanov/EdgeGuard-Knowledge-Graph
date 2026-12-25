@@ -119,7 +119,7 @@ MISP answers a batch push with HTTP 200 but does not store an attribute that fai
 
 The MISP → Neo4j sync gives an attribute without a `tlp:` tag the level `EDGEGUARD_DEFAULT_TLP` (default `white`) and logs the attribute's UUID (`[TLP]` warning): a push interrupted between the attribute insert and its tags leaves the attribute untagged, and its source may have stated a stricter level.
 
-**Values.** An indicator's value reaches MISP whole or not at all: control characters and outer whitespace are removed, nothing is cut. A value longer than `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` (4,096 bytes by default), which the sync does not read either, is left out with a warning. An OTX pulse's record names an indicator by the same value.
+**Values.** An indicator's value reaches MISP whole or not at all: control characters and outer whitespace are removed, nothing is cut. A value longer than `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` (4,096 bytes by default), which the sync does not read either, is left out with a warning (`[CONVERT] … not sent, not counted as failed`): no later run could store it, so it fails neither the run nor a retry list. An OTX pulse's record names an indicator by the same value and leaves out the same ones.
 
 ### An outage is not an empty run
 
@@ -131,9 +131,9 @@ A run that ends as a success with 0 items says "the source has nothing for this 
 | HTTP 404, a redirect (not followed) | failed task | failed task |
 | HTTP 200 with another page or an empty body | failed task | transient outage |
 | HTTP 200 with JSON that lacks the list | failed task | – |
-| the list, without an entry | success with 0 items (CISA KEV: skipped, `cisa_empty_catalogue`) | success with 0 items (CISA ICS: transient outage, its listing names every advisory) |
+| the list, without an entry | success with 0 items (CISA KEV: skipped, `cisa_empty_catalogue`; MITRE ATT&CK: failed task, the bundle always has objects) | success with 0 items (CISA ICS: transient outage, its listing names every advisory) |
 
-A CSV download is the list when it has a row or the list's own header line. NVD: its window rules are under [Reading a baseline window](#reading-a-baseline-window). VirusTotal: under its limits.
+A CSV download is the list when it has a usable row (an address for Feodo Tracker, a SHA-1 fingerprint for the SSL Blacklist, a URL for URLhaus, a SHA-256 for MalwareBazaar) or the list's own header line; a line that only has commas in it is no row. NVD: its window rules are under [Reading a baseline window](#reading-a-baseline-window). VirusTotal: under its limits.
 
 ### Common Output Fields
 
@@ -374,7 +374,7 @@ A baseline also fetches, after its publication windows, the NVD record of every 
 - **Rate Limits (NIST):** With key **50** requests / 30 seconds; without key **5** requests / 30 seconds. NIST recommends ~**6 seconds** between requests during bulk sync; this collector uses ~**0.7s** between paginated baseline/incremental pages when a key is set (still under the rolling cap) and ~**6.5s** without a key.
 
 ### Reading a baseline window
-A baseline pages each publication window until it has read as many records as NVD counts in it (`totalResults`), whatever the size of the pages. An empty page before that number is asked for three times; then the window has failed, and the baseline with it. An answer without `vulnerabilities` or a readable `totalResults` is an error, not an empty page. The known-exploited CVEs below are read the same way.
+A baseline pages each publication window until it has read as many records as NVD counts in it (`totalResults`), whatever the size of the pages. An empty page is asked for up to three times, whatever it counts, because NVD now and then answers "0 records" for a window that has them; when the page stays empty although NVD counted more, the window has failed, and the baseline with it. When the count goes down between two pages, records left the window and the others moved down, so the stretch below the page boundary is read again. An answer without `vulnerabilities` or a readable `totalResults` is an error, not an empty page. A baseline attempt pushes nothing before every window is read, and the next attempt reads them all again. The known-exploited CVEs above are paged by the same count with the same three tries, but an incomplete sweep is only logged.
 
 ### Published-date API rules (implementation)
 NVD 2.0 requires **`pubStartDate` and `pubEndDate` together**; each window **≤ 120 days**. The collector uses **`NVD_MAX_PUBLISHED_DATE_RANGE_DAYS`**, **`clamp_nvd_published_range()`**, and for baseline **`iter_nvd_published_windows()`** — see `src/collectors/nvd_collector.py`.

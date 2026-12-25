@@ -594,6 +594,12 @@ class ThreatFoxCollector:
             return None
 
 
+def _urlhaus_url(parts: List[str]) -> str:
+    """The URL a line of the URLhaus export names (its third column); empty when it names none."""
+    value = parts[2].strip() if len(parts) >= 5 else ""
+    return value if value.startswith("http") else ""
+
+
 class URLhausCollector:
     """
     Collects malware URLs from URLhaus - Global malware URL feed.
@@ -707,10 +713,11 @@ class URLhausCollector:
                 data_lines = [ln for ln in all_lines if ln and not ln.startswith("#")]
                 rows = list(csv.reader(io.StringIO("\n".join(data_lines))))
                 listed = len(rows)
-                if not any(len(parts) >= 5 for parts in rows) and not feed_has_header(raw_text, "id"):
+                if not any(_urlhaus_url(parts) for parts in rows) and not feed_has_header(raw_text, "id"):
                     # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty
-                    # body) was a run that found 0 URLs. An empty export still holds its header.
-                    raise UnexpectedFeedAnswer("the download is not the export (no rows, no 'id' header)")
+                    # body) was a run that found 0 URLs. An empty export still holds its header, and a
+                    # line with commas in it is no row: a row names a URL.
+                    raise UnexpectedFeedAnswer("the download is not the export (no URL, no 'id' header)")
                 if cap is not None and listed > cap:
                     rows = newest_first(rows, lambda parts: feed_time(parts[1]) if len(parts) > 1 else None)[:cap]
                     logger.warning(
@@ -728,10 +735,10 @@ class URLhausCollector:
                     # URLhaus CSV columns:
                     # id(0), dateadded(1), url(2), url_status(3), last_online(4),
                     # threat(5), tags(6), urlhaus_link(7), reporter(8)
-                    if len(parts) < 5:
+                    url_value = _urlhaus_url(parts)
+                    if not url_value:
                         continue
 
-                    url_value = parts[2].strip()
                     url_status = parts[3].strip() if len(parts) > 3 else ""
                     last_online = parts[4].strip() if len(parts) > 4 else ""
                     threat = parts[5].strip() if len(parts) > 5 else ""
@@ -744,36 +751,35 @@ class URLhausCollector:
                     if not zones or zones == ["global"]:
                         zones = get_zones_from_malware(tags) if tags else ["global"]
 
-                    if url_value and url_value.startswith("http"):
-                        # PR (S5) (Logic Tracker MED): also forward
-                        # the source's ``last_online`` field as ``last_seen``
-                        # so the SOURCED_FROM edge captures URLhaus's own
-                        # last-reported claim. Previously ``last_online`` was
-                        # parsed and stored on the node only; the source-
-                        # truthful extractor never saw it, so the edge's
-                        # ``r.source_reported_last_at`` stayed NULL for
-                        # every URLhaus IOC. ``last_online`` may be empty
-                        # for currently-online URLs; coerce_iso handles
-                        # the empty-string case.
-                        results.append(
-                            {
-                                "indicator_type": "url",
-                                "value": url_value,
-                                "zone": zones if zones else ["global"],
-                                "tag": "urlhaus",
-                                "source": ["urlhaus"],
-                                "first_seen": parts[1].strip().strip('"') if len(parts) > 1 else "",
-                                "last_seen": last_online or None,
-                                "last_updated": datetime.now(timezone.utc).isoformat(),
-                                "confidence_score": 0.6,
-                                "threat_type": threat,
-                                "tags": tags,
-                                "url_status": url_status,
-                                "last_online": last_online,
-                                "reporter": reporter,
-                                "reference": urlhaus_link,
-                            }
-                        )
+                    # PR (S5) (Logic Tracker MED): also forward
+                    # the source's ``last_online`` field as ``last_seen``
+                    # so the SOURCED_FROM edge captures URLhaus's own
+                    # last-reported claim. Previously ``last_online`` was
+                    # parsed and stored on the node only; the source-
+                    # truthful extractor never saw it, so the edge's
+                    # ``r.source_reported_last_at`` stayed NULL for
+                    # every URLhaus IOC. ``last_online`` may be empty
+                    # for currently-online URLs; coerce_iso handles
+                    # the empty-string case.
+                    results.append(
+                        {
+                            "indicator_type": "url",
+                            "value": url_value,
+                            "zone": zones if zones else ["global"],
+                            "tag": "urlhaus",
+                            "source": ["urlhaus"],
+                            "first_seen": parts[1].strip().strip('"') if len(parts) > 1 else "",
+                            "last_seen": last_online or None,
+                            "last_updated": datetime.now(timezone.utc).isoformat(),
+                            "confidence_score": 0.6,
+                            "threat_type": threat,
+                            "tags": tags,
+                            "url_status": url_status,
+                            "last_online": last_online,
+                            "reporter": reporter,
+                            "reference": urlhaus_link,
+                        }
+                    )
 
                 logger.info("[OK] URLhaus: Collected from recent.csv")
                 URLHAUS_CIRCUIT_BREAKER.record_success()
@@ -1161,15 +1167,6 @@ class MalwareBazaarCollector:
             raise
 
         rows = self.parse_export(raw_text)
-        if not rows and not feed_has_header(raw_text, "first_seen_utc"):
-            # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty body) was
-            # a run that found 0 samples. An empty export still holds its header.
-            MALWAREBAZAAR_CIRCUIT_BREAKER.record_failure()
-            raise MalwareBazaarTransientError(
-                "MalwareBazaar: the download is not the export (no rows, no 'first_seen_utc' header)"
-            )
-        MALWAREBAZAAR_CIRCUIT_BREAKER.record_success()
-
         items: List[Dict[str, Any]] = []
         seen: set = set()
         malformed = 0
@@ -1182,6 +1179,16 @@ class MalwareBazaarCollector:
                 continue
             seen.add(item["value"])
             items.append(item)
+
+        if not items and not feed_has_header(raw_text, "first_seen_utc"):
+            # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty body) was
+            # a run that found 0 samples. An empty export still holds its header, and a line with commas in
+            # it is no row: a row names a sample's SHA-256.
+            MALWAREBAZAAR_CIRCUIT_BREAKER.record_failure()
+            raise MalwareBazaarTransientError(
+                "MalwareBazaar: the download is not the export (no sample, no 'first_seen_utc' header)"
+            )
+        MALWAREBAZAAR_CIRCUIT_BREAKER.record_success()
 
         labelled_count = sum(1 for item in items if item["malware_family"])
         selected = self.select_items(items, limit, cap)

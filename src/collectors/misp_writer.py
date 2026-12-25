@@ -2125,10 +2125,16 @@ def whole_indicator_value(value: Any) -> str:
     It was cut at 1,024 characters and given ``...``: an address nobody reported, marked for detection, while
     the reported one was lost. A value over the size the sync reads (``EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES``,
     default 4,096 bytes) gives ``""``: it would never reach the graph."""
-    if not isinstance(value, str):
-        return ""
-    cleaned = sanitize_value(value, max_length=max(len(value), 1))
-    return cleaned if len(cleaned.encode("utf-8", "surrogatepass")) <= MAX_ATTR_VALUE_BYTES else ""
+    cleaned = _cleaned_indicator_value(value)
+    return "" if _is_too_long_for_the_sync(cleaned) else cleaned
+
+
+def _cleaned_indicator_value(value: Any) -> str:
+    return sanitize_value(value, max_length=max(len(value), 1)) if isinstance(value, str) else ""
+
+
+def _is_too_long_for_the_sync(cleaned: str) -> bool:
+    return len(cleaned.encode("utf-8", "surrogatepass")) > MAX_ATTR_VALUE_BYTES
 
 
 def rate_limited(max_per_second: float = 2.0):
@@ -3356,16 +3362,16 @@ class MISPWriter:
             return None
 
         # Clean the value; it is kept whole or not sent at all.
-        cleaned = whole_indicator_value(value)
-        if not cleaned:
-            if isinstance(value, str) and value.strip():
+        cleaned = _cleaned_indicator_value(value)
+        if not cleaned or _is_too_long_for_the_sync(cleaned):
+            if cleaned:
                 logger.warning(
                     "%s value of %d characters not sent to MISP: over EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES (%d bytes), "
                     "the size the sync reads (starts with %r)",
                     ind_type,
-                    len(value),
+                    len(cleaned),
                     MAX_ATTR_VALUE_BYTES,
-                    value.strip()[:80],
+                    cleaned[:80],
                 )
             return None
         value = cleaned
@@ -4284,7 +4290,9 @@ class MISPWriter:
         ``status_after_misp_push``, while a few bad records neither turn a run red nor hold a
         collector's cursor or ETag: CISA ICS, the NVD baseline seed and MITRE ATT&CK move only after
         a push without failures, and OTX retries the pulses with an item in
-        ``last_push_unstored_items``, which lists the items of a systemic drop (below). A
+        ``last_push_unstored_items``, which lists the items of a systemic drop (below). An indicator whose value is
+        over the size the sync reads (2026-12-25) is reported by a ``[CONVERT]`` line of its own and never counts as
+        failed: no later run could store it. A
         (source, date) group left without attributes reaches neither the event lookup nor MISP.
         With cross-event dedup on and a complete listing of the source's attributes (or
         ``known_source_keys``), the cross-event filter runs before ``_get_or_create_event``: a
@@ -4464,6 +4472,9 @@ class MISPWriter:
         # drops count as failed only when they are systemic (``CONVERT_FAILED_MIN_SHARE``).
         not_converted: Dict[str, Dict[str, int]] = {}
         items_per_source: Dict[str, int] = {}
+        # 2026-12-25: per source, the indicators whose value is over the size the sync reads. No later run
+        # can store them either, so they neither count toward a systemic drop nor are listed as unstored.
+        too_long: Dict[str, int] = {}
 
         # 2026-10: (type, value) → positions in *items*, to name the items of a failed batch; per
         # source, the positions of the items no attribute could be built from, listed as unstored
@@ -4533,6 +4544,10 @@ class MISPWriter:
 
             attr = convert(item) if convert is not None else None
             if not attr:
+                if kind == "indicator" and _is_too_long_for_the_sync(_cleaned_indicator_value(item.get("value"))):
+                    too_long[str(source)] = too_long.get(str(source), 0) + 1
+                    items_per_source[str(source)] -= 1
+                    continue
                 if convert is None:
                     reason = f"unknown item type {item_type!r}"
                 else:
@@ -4580,6 +4595,16 @@ class MISPWriter:
             self.stats["items_not_converted"] = self.stats.get("items_not_converted", 0) + not_converted_ct
             self.stats["items_not_converted_failed"] = (
                 self.stats.get("items_not_converted_failed", 0) + not_converted_failed_ct
+            )
+        if too_long:
+            too_long_ct = sum(too_long.values())
+            not_converted_ct += too_long_ct
+            self.stats["items_not_converted"] = self.stats.get("items_not_converted", 0) + too_long_ct
+            logger.warning(
+                "[CONVERT] %d indicator(s) not sent, not counted as failed: the value is over "
+                "EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES (%s)",
+                too_long_ct,
+                ", ".join(f"{src}: {count}" for src, count in sorted(too_long.items())),
             )
 
         # 2026-10: per resolved source tag, the reported indicators whose stored copy the

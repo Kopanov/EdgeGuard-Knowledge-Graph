@@ -674,7 +674,7 @@ def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, A
 
 
 # What ``actor_name_hygiene.split_composite_actor_name`` splits a list of names on (check 6).
-_ACTOR_NAME_SEPARATORS = (",", ";", "\uff0c", "\uff1b", "\u3001", " / ", " and ", " & ")
+_ACTOR_NAME_SEPARATORS = (",", ";", "\uff0c", "\uff1b", "\u3001", " / ", " and ", " & ", " && ")
 
 
 def _actor_names_verdict(row: Mapping[str, Any]) -> Tuple[bool, Dict[str, Any]]:

@@ -91,13 +91,16 @@ def _refusal(response: requests.Response) -> str:
 def _queue_has_a_live_worker(queue: Any) -> bool:
     """Whether a queue of the ``getWorkers`` answer has a worker that runs. A listed worker counted as one, so a queue
     whose processes had died passed (2026-12-25); MISP reports those with ``"alive": false``. ``"N/A"``, which it
-    reports when it cannot look, counts as running."""
+    reports when it cannot look, counts as running, and so does a worker of another user (``"correct_user": false``),
+    whose process MISP does not look at."""
     if isinstance(queue, dict) and not queue.get("workers"):
         return bool(queue.get("alive"))
     if isinstance(queue, (dict, list)):
         workers = queue["workers"] if isinstance(queue, dict) else queue
         workers = list(workers.values()) if isinstance(workers, dict) else workers
-        return any(not isinstance(w, dict) or w.get("alive") is not False for w in workers)
+        return any(
+            not isinstance(w, dict) or w.get("alive") is not False or w.get("correct_user") is False for w in workers
+        )
     return bool(queue)
 
 

@@ -331,7 +331,8 @@ def test_cmd_heal_says_whether_the_collection_run_was_triggered(env, monkeypatch
     out = _heal(monkeypatch, env, capsys, (True, "Triggered edgeguard_pipeline DAG via docker"))
     assert "EdgeGuard healed: collection run triggered" in out and warned == []
     out = _heal(monkeypatch, env, capsys, (False, "Could not trigger DAG"))
-    assert warned == ["Could not trigger DAG"] and "healed" not in out
+    assert "healed" not in out and "healthy" not in out
+    assert warned == ["Could not trigger DAG", "Nothing repaired; collection run not triggered (see above)"]
 
 
 def test_a_trigger_no_command_can_make_is_a_failure(monkeypatch):

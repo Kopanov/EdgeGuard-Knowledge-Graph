@@ -51,6 +51,8 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from graph_member_keys import MAX_ATTR_VALUE_BYTES
+
 logger = logging.getLogger(__name__)
 
 SCHEMA = "edgeguard.report.v1"
@@ -110,7 +112,6 @@ NAME_MAX_CHARS = 200
 _ID_MAX_CHARS = 200
 _ATTACK_ID_MAX_CHARS = 32
 _INDICATOR_TYPE_MAX_CHARS = 64
-_INDICATOR_VALUE_MAX_CHARS = 4096
 _CVE_SUMMARY_MAX_CHARS = 20000
 _REMEDIATION_CATEGORY_MAX_CHARS = 64
 _REMEDIATION_DETAILS_MAX_CHARS = 8000
@@ -354,8 +355,9 @@ def _cves(values: Any, max_items: int) -> List[str]:
 
 def _pairs(values: Any) -> List[List[str]]:
     """Distinct ``[misp_type, value]`` pairs in (type, value) order. A pair whose value is empty, holds a
-    character MISP cannot store (the writer never stores such a value) or is longer than 4,096 characters
-    is left out; type and value are trimmed and otherwise kept as given."""
+    character MISP cannot store (the writer never stores such a value) or is over
+    ``EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES`` (the writer does not send it, the sync does not read it) is left
+    out; type and value are trimmed and otherwise kept as given."""
     if not isinstance(values, (list, tuple, set, frozenset)):
         return []
     kept = set()
@@ -368,7 +370,7 @@ def _pairs(values: Any) -> List[List[str]]:
         attr_type, value = _line_text(attr_type), value.strip()
         if not attr_type or len(attr_type) > _INDICATOR_TYPE_MAX_CHARS:
             continue
-        if not value or len(value) > _INDICATOR_VALUE_MAX_CHARS or strip_unstorable(value) != value:
+        if not value or strip_unstorable(value) != value or len(value.encode("utf-8")) > MAX_ATTR_VALUE_BYTES:
             continue
         kept.add((attr_type, value))
     return [list(pair) for pair in sorted(kept)]

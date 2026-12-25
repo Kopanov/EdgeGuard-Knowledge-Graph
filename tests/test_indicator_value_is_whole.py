@@ -16,7 +16,11 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from misp_fakes import FakeMisp  # noqa: E402
+
+import report_records  # noqa: E402
 from collectors import misp_writer, otx_collector  # noqa: E402
+from collectors.collector_utils import status_after_misp_push  # noqa: E402
 from graph_member_keys import MAX_ATTR_VALUE_BYTES, indicator_graph_key  # noqa: E402
 
 
@@ -56,6 +60,48 @@ def test_a_value_the_sync_does_not_read_is_not_sent_and_named(writer, value, cap
 def test_control_characters_and_outer_spaces_still_go(writer):
     assert _attribute(writer, "  http://malware.example/\x00a \n")["value"] == "http://malware.example/a"
     assert _attribute(writer, "\x00 ") is None
+
+
+def _push(writer, monkeypatch, values):
+    """``push_items`` into an empty MISP, and the status the collector makes of it."""
+    monkeypatch.setattr(misp_writer.time, "sleep", lambda _s: None)
+    writer.url = "https://misp.test"
+    writer.session = misp = FakeMisp([], event_info="", url="https://misp.test")
+    items = [{"indicator_type": "url", "value": v, "zone": ["global"], "tag": "alienvault_otx"} for v in values]
+    success, failed = writer.push_items(items)
+    return misp.added_values(), status_after_misp_push("otx", len(items), success, failed)
+
+
+@pytest.mark.parametrize("good", [0, 1, 2])
+def test_a_value_that_is_never_sent_fails_no_run(writer, monkeypatch, caplog, good):
+    """No later run can store it: it is reported, not failed, and OTX does not ask for its pulse again."""
+    good_values = [_url(30 + n) for n in range(good)]
+    with caplog.at_level(logging.WARNING):
+        sent, status = _push(writer, monkeypatch, [_url(MAX_ATTR_VALUE_BYTES + 1), *good_values])
+    assert sent == good_values
+    assert status["success"] is True and status["failed"] == 0
+    assert writer.last_push_unstored_items == []
+    assert "[CONVERT] 1 indicator(s) not sent, not counted as failed: the value is over" in caplog.text
+    assert "empty value" not in caplog.text and writer.stats["items_not_converted"] == 1
+
+
+def test_a_payload_without_values_still_fails_the_run(writer, monkeypatch, caplog):
+    sent, status = _push(writer, monkeypatch, [_url(MAX_ATTR_VALUE_BYTES + 1), "\x00", "\x00", _url(30)])
+    assert sent == [_url(30)]
+    assert status["success"] is False and status["failed"] == 2, "two of the three others hold no value"
+    assert writer.last_push_unstored_items == [1, 2]
+    assert "2 indicator with an empty value" in caplog.text
+
+
+@pytest.mark.parametrize("cap", [MAX_ATTR_VALUE_BYTES, 2 * MAX_ATTR_VALUE_BYTES])
+def test_the_record_keeps_every_value_the_push_sends(monkeypatch, cap):
+    """The record's own limit is the setting, not a number of its own."""
+    for module in (misp_writer, report_records):
+        monkeypatch.setattr(module, "MAX_ATTR_VALUE_BYTES", cap)
+    values = sorted([_url(30), _url(cap), _url(cap + 1), _url(cap // 2 + 100, "é")])
+    sent = [v for v in values if misp_writer.whole_indicator_value(v)]
+    assert _url(cap) in sent and len(sent) == 2
+    assert report_records._pairs([["url", v] for v in values]) == [["url", v] for v in sent]
 
 
 def test_the_pulse_record_names_what_was_sent():

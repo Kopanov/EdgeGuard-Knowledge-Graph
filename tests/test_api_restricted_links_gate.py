@@ -346,13 +346,36 @@ _KINDS = {
         ("domains", "indicators", "'domain'"),
         ("file hashes", "indicators", "'hash'"),
         ("indicators", "indicators", None),
+        # the forms and field names people write
+        ("CVSSv3 above 9", "cves", None),
+        ("cvss_score above 9", "cves", None),
+        ("CVE2021-44228", "cves", None),
+        ("cve_id with high_severity", "cves", "['HIGH', 'CRITICAL']"),
+        ("Show the highest severity CVEs", "cves", "['HIGH', 'CRITICAL']"),
+        ("CVEs with the lowest score", "cves", "'LOW'"),
+        ("ThreatActors in energy", "actors", None),
+        ("show threat_actors", "actors", None),
+        ("APT_29 and apt29s", "actors", None),
+        ("threat groups", "actors", None),
+        ("ipaddresses", "indicators", "['ipv4', 'ipv6']"),
+        ("ip_addresses", "indicators", "['ipv4', 'ipv6']"),
+        ("all ipv4s", "indicators", "['ipv4', 'ipv6']"),
+        ("malicious_ip", "indicators", "['ipv4', 'ipv6']"),
+        ("subdomains", "indicators", "'domain'"),
+        ("domain_names", "indicators", "'domain'"),
+        ("file_hashes", "indicators", "'hash'"),
+        ("sha256hashes", "indicators", "'hash'"),
+        ("indicator_type url", "indicators", None),
+        ("indicators_of_compromise", "indicators", None),
         # words that hold one of the words, and ask for none of the kinds
         ("a description of shipping and equipment", "any", None),
         ("captured adapters", "any", None),
+        ("risk factors and chapters", "any", None),
+        ("highlight the cves that follow", "cves", None),
         ("campaigns", "any", None),
     ],
 )
-def test_the_natural_language_query_reads_whole_words(text, kind, narrowed):
+def test_the_natural_language_query_reads_words_not_parts_of_others(text, kind, narrowed):
     """2026-12-25: the words were looked up inside other words ("description" asked for IP addresses), and
     "vulnerabilities" was none of them."""
     cypher = query_api._parse_natural_language(text)

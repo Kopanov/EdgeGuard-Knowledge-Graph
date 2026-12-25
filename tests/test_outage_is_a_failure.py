@@ -85,6 +85,16 @@ FEEDS: Dict[str, Callable[[], Any]] = {
 JSON_FEEDS = ("abuseipdb", "cisa", "mitre", "otx", "threatfox")
 
 HTML = "<html><body><p>Down for maintenance, back soon</p></body></html>"
+# An ordinary page and an error text, with lines that have as many commas as a row of the lists has.
+STYLED_HTML = """<!DOCTYPE html>
+<html><head><title>Maintenance</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<style>
+body { font-family: Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif, monospace }
+code { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, x, y }
+</style></head><body>We are down, sorry, back soon, thank you, all the best, the team</body></html>
+"""
+ERROR_TEXT = '{"error":"rate limited","code":1,"retry":60,"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}'
 OUTAGES: Dict[str, Any] = {
     "read timeout": requests.exceptions.ReadTimeout("read timed out"),
     "connection refused": requests.exceptions.ConnectionError("connection refused"),
@@ -93,6 +103,8 @@ OUTAGES: Dict[str, Any] = {
     "HTTP 404": _answer(404, "gone"),
     "HTTP 302": _answer(302, "", {"Location": "https://elsewhere.example/"}),
     "a maintenance page": _answer(200, HTML),
+    "a page with commas in it": _answer(200, STYLED_HTML),
+    "an error with commas in it": _answer(200, ERROR_TEXT),
     "an empty body": _answer(200, ""),
 }
 

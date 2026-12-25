@@ -83,6 +83,8 @@ def test_the_fallbacks(monkeypatch, answers, api, database):
         ({"workers": [DEAD]}, False),
         ({"workers": [DEAD], "alive": True}, False),
         ({"workers": [{"pid": 1, "alive": "N/A"}]}, True),
+        ({"workers": [{"pid": 1, "user": "apache", "alive": False, "correct_user": False, "ok": False}]}, True),
+        ({"workers": [{"pid": 1, "user": "www-data", "alive": False, "correct_user": True, "ok": False}]}, False),
         ({"workers": [{"pid": 1}]}, True),
         ({"workers": {"0": DEAD}}, False),
         ({"workers": []}, False),

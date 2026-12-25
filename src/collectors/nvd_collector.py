@@ -883,6 +883,21 @@ class NVDCollector:
             raise NvdBatchFetchError(f"NVD ``totalResults`` is {data.get('totalResults')!r}, expected an integer")
         return {"vulnerabilities": vulnerabilities, "totalResults": total_results}
 
+    def _records_moved_down(
+        self, pub_start_iso: str, pub_end_iso: str, idx: int, moved: int, listed: int, page_size: int
+    ) -> List[Dict]:
+        """The records of a publication window right below *idx*, read again after *moved* records left the
+        window between two pages (*listed*: NVD's count since). One request; when more records left than it
+        can hold, or more leave during it, the window is not read whole and ``NvdBatchFetchError`` says so."""
+        logger.info("  %d record(s) left the window while it was read — re-reading below startIndex %d", moved, idx)
+        if moved <= min(idx, page_size):
+            page = self._fetch_cves_page(
+                pub_start_iso=pub_start_iso, pub_end_iso=pub_end_iso, start_index=idx - moved, limit=moved
+            )
+            if page["totalResults"] >= listed and page["vulnerabilities"]:
+                return list(page["vulnerabilities"])
+        raise NvdBatchFetchError(f"NVD's count of the window fell by {moved} to {listed} records while it was read")
+
     def _fetch_supplementary_cves(self, batch_sleep: float) -> List[Dict]:
         """Baseline records outside the publication windows (2026-10).
 
@@ -895,6 +910,7 @@ class NVDCollector:
         records: List[Dict] = []
         if nvd_baseline_kev_sweep():
             idx = 0
+            consecutive_empty = 0
             while True:
                 try:
                     page = self._fetch_cves_page(start_index=idx, limit=2000, extra_params={"hasKev": ""})
@@ -902,12 +918,20 @@ class NVDCollector:
                     logger.warning("[NVD-KEV-SWEEP] stopped at startIndex %d: %s — KEV records so far kept", idx, e)
                     break
                 batch, listed = page["vulnerabilities"], page["totalResults"]
-                records.extend(batch)
-                idx += len(batch)
-                if not batch and idx < listed:
-                    logger.warning("[NVD-KEV-SWEEP] NVD counts %d KEV records and returned %d", listed, idx)
-                if not batch or idx >= listed:
-                    break
+                if batch:
+                    consecutive_empty = 0
+                    records.extend(batch)
+                    idx += len(batch)
+                    if idx >= listed:
+                        break
+                else:
+                    # As in the windows: an empty page is asked for up to three times.
+                    consecutive_empty += 1
+                    if consecutive_empty >= 3:
+                        logger.warning(
+                            "[NVD-KEV-SWEEP] NVD returned %d KEV records, then no more (it counts %d)", idx, listed
+                        )
+                        break
                 time.sleep(batch_sleep)
             logger.info("  NVD KEV sweep: %d KEV CVE record(s) (any publication date)", len(records))
         extra_ids = nvd_extra_cve_ids()
@@ -1648,11 +1672,14 @@ class NVDCollector:
                     resume_index = 0
                     consecutive_empty = 0
                     window_aborted = False
+                    window_total = 0  # NVD's count in the last answer taken
 
                     # 2026-12-25: a window is read when as many records came as NVD counts in it
                     # (``totalResults``). It ended at the first page shorter than ``batch_size``, so
                     # an NVD that answers with shorter pages, or with none although it counts some,
-                    # left CVEs out of a baseline that ended as completed.
+                    # left CVEs out of a baseline that ended as completed. An empty page is asked for
+                    # up to three times whatever it counts: NVD also answers "0 records" once in a
+                    # while for a window that has them.
                     while True:
                         try:
                             page = self._fetch_cves_page(
@@ -1661,16 +1688,24 @@ class NVDCollector:
                                 start_index=idx,
                                 limit=batch_size,
                             )
-                            cves, window_total = page["vulnerabilities"], page["totalResults"]
-                            if not cves and idx < window_total:
+                            cves, listed = page["vulnerabilities"], page["totalResults"]
+                            if not cves:
                                 consecutive_empty += 1
                                 if consecutive_empty < 3:
                                     time.sleep(batch_sleep)
                                     continue
-                                raise NvdBatchFetchError(
-                                    f"NVD counts {window_total} records in the window and returned none "
-                                    f"from startIndex {idx} on, {consecutive_empty} times in a row"
-                                )
+                                if idx < max(listed, window_total):
+                                    raise NvdBatchFetchError(
+                                        f"NVD counted {max(listed, window_total)} records in the window and "
+                                        f"returned none from startIndex {idx} on, {consecutive_empty} times in a row"
+                                    )
+                            elif listed < window_total:
+                                # Records left the window while it was paged, and those behind them moved
+                                # down past the page boundary: the stretch below it is read again.
+                                time.sleep(batch_sleep)
+                                cves = self._records_moved_down(
+                                    pub_start_iso, pub_end_iso, idx, window_total - listed, listed, batch_size
+                                ) + list(cves)
                         except NvdBatchFetchError as fetch_err:
                             # PR-N17 Fix #1+#2: fetch errored (not a
                             # legit empty response). DO NOT advance
@@ -1679,9 +1714,9 @@ class NVDCollector:
                             # picks up where the failure happened.
                             logger.error(
                                 "[NVD-WINDOW-ABORT] window %d/%d @ startIndex %d — "
-                                "aborting due to fetch error: %s. Checkpoint NOT "
-                                "advanced; next baseline run will resume at this "
-                                "position. Affected date range: %s to %s.",
+                                "aborting due to fetch error: %s. Nothing of this "
+                                "attempt is pushed; the next one reads every window "
+                                "again. Affected date range: %s to %s.",
                                 wi + 1,
                                 len(windows),
                                 idx,
@@ -1717,7 +1752,8 @@ class NVDCollector:
                             f"  Window {wi + 1}/{len(windows)} @ startIndex {idx}: {len(cves)} CVEs "
                             f"(unique CVE rows: {len(all_cves)})"
                         )
-                        next_idx = idx + len(cves)
+                        next_idx = idx + len(page["vulnerabilities"])
+                        window_total = listed
                         total_batches_done += 1
                         update_source_checkpoint(
                             "nvd",
@@ -1776,10 +1812,9 @@ class NVDCollector:
                     # otherwise hide the partial-baseline state.
                     raise NvdBatchFetchError(
                         f"NVD baseline partial: {len(aborted_windows)} window(s) aborted "
-                        f"(indices {aborted_windows}). Checkpoint preserved at first abort "
-                        f"(per cursor-bugbot 2026-04-22 #1, the outer for-loop now breaks "
-                        f"on first abort to prevent later windows from overwriting the "
-                        f"checkpoint). Re-run baseline to resume."
+                        f"(indices {aborted_windows}), nothing pushed. The next attempt "
+                        f"reads every window again; the reason is on the "
+                        f"[NVD-WINDOW-ABORT] line above."
                     )
 
                 # PR-M1 §7-H3: defensive guard against a run-level ``limit``

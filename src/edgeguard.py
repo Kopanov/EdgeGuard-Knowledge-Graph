@@ -1112,6 +1112,7 @@ def cmd_heal(args):
     section("EdgeGuard Heal - Auto-Repair")
 
     healed_items: list[str] = []
+    not_done: list[str] = []
 
     # Reset circuit breakers
     info("Resetting circuit breakers...")
@@ -1144,6 +1145,7 @@ def cmd_heal(args):
             healed_items.append("collection run triggered")
     else:
         warn(msg)
+        not_done.append("collection run not triggered")
 
     # Clear circuit breaker state file if exists
     cb_file = get_circuit_breaker_state_file()
@@ -1156,14 +1158,15 @@ def cmd_heal(args):
             pass
 
     section("Heal Complete")
-    kept = len(locks["kept"])
+    if locks["kept"]:
+        not_done.insert(0, f"{len(locks['kept'])} lock file(s) kept")
     if healed_items:
         ok(f"EdgeGuard healed: {', '.join(healed_items)}")
-        if kept:
-            warn(f"{kept} lock file(s) kept (see above)")
+        if not_done:
+            warn(f"{', '.join(not_done)} (see above)")
         info("Note: Some changes may require restarting the pipeline")
-    elif kept:
-        warn(f"Nothing repaired; {kept} lock file(s) kept (see above)")
+    elif not_done:
+        warn(f"Nothing repaired; {', '.join(not_done)} (see above)")
     else:
         ok("No issues found — EdgeGuard is healthy")
     return 0

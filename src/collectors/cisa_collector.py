@@ -284,7 +284,7 @@ class CISACollector:
         except requests.exceptions.HTTPError as e:
             if push_to_misp and is_auth_or_access_denied(e):
                 logger.warning(f"CISA KEV: auth/access denied — skipping (optional public feed): {e}")
-                # The failed fetch was recorded as a failure above; a skip is none.
+                # The failed fetch was recorded as a failure above; a refused key is no outage.
                 CISA_CIRCUIT_BREAKER.record_success()
                 st = make_skipped_optional_source(
                     "cisa_kev",

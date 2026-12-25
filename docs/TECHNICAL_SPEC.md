@@ -900,8 +900,8 @@ endpoint; it is NATS-based via `src/alert_processor.py` (see *NATS
 Topics* below).
 
 The REST and the GraphQL API start without Neo4j: they wait up to 10 s for
-the first connect attempt, answer `/health` with 503 and refuse the data
-endpoints until it is there, and try again every 30 s
+the connection, then answer `/health` with 503 and refuse the data endpoints
+until it is there; between two connect attempts they pause 30 s
 (`src/neo4j_connection.py`).
 
 | Method | Path | Description | Parameters |
@@ -1199,7 +1199,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
-- 2026-12-25 — The REST and the GraphQL API start without Neo4j and connect when it is there; `/admin/query` answers with nodes, relationships and times.
+- 2026-12-25 — The REST and the GraphQL API start without Neo4j and connect when it is there; `/admin/query` answers with nodes, relationships, paths and times.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — `EMPLOYS_TECHNIQUE` starts at an actor only.
 - 2026-12-24 — `/admin/query`: what it refuses.

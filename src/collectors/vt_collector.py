@@ -966,7 +966,7 @@ class VTCollector:
                 )
             if not unique and summary["errors"] and not summary["not_found"]:
                 # 2026-12-25: no lookup was answered (every one timed out, failed or came back unusable).
-                # That was a run without items, so an outage kept the source healthy. Skipped, not
+                # That was a run without items, so an outage moved the source's last success. Skipped, not
                 # failed: a retry would spend the same lookups again, and the hashes stay eligible.
                 status = make_skipped_optional_source(
                     "virustotal",

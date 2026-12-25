@@ -231,13 +231,19 @@ def admin(monkeypatch):
 
 
 def test_the_admin_route_answers_with_dates_nodes_and_lists(admin, monkeypatch):
-    """2026-12-25: a node with a date (nearly every node) or a list of dates was an HTTP 500."""
-    from neo4j.graph import Graph, Node
+    """2026-12-25: a node with a date (nearly every node), a list of dates or a path came back with the driver's
+    own objects in it."""
+    from neo4j.graph import Graph, Node, Path
     from neo4j.time import DateTime
 
     when = DateTime(2026, 12, 25, 9, 30, 0)
     node = Node(Graph(), "4:x:1", 1, ["Malware"], {"name": "emotet", "seen": when, "dates": [when]})
-    row = {"m": node, "at": when, "pair": (1, when), "map": {"a": {"b": when}}, "n": 3, "none": None}
+    graph = Graph()
+    ends = [Node(graph, f"4:x:{n}", n, ["Malware"], {"seen": when}) for n in (2, 3)]
+    uses = graph.relationship_type("USES")(graph, "5:x:1", 1, {"k": "source", "d": when})
+    uses._start_node, uses._end_node = ends
+    path = Path(ends[0], uses)
+    row = {"m": node, "at": when, "pair": (1, when), "map": {"a": {"b": when}}, "n": 3, "none": None, "p": path}
 
     class Session:
         def __enter__(self):
@@ -264,6 +270,7 @@ def test_the_admin_route_answers_with_dates_nodes_and_lists(admin, monkeypatch):
                 "map": {"a": {"b": iso}},
                 "n": 3,
                 "none": None,
+                "p": {"nodes": [{"seen": iso}] * 2, "relationships": [{"k": "source", "d": iso}]},
             }
         ],
         "count": 1,

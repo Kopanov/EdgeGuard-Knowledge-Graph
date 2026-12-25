@@ -127,6 +127,9 @@ FEODO_CONFIDENCE_ACTIVE = 0.7
 FEODO_CONFIDENCE_HISTORICAL = 0.4
 # The download header carries "# Last updated: <timestamp> UTC"; older than this many days is logged.
 FEODO_STALE_FEED_DAYS = 7
+# The value of a listing of the SSL blacklist.
+_SHA1_RE = re.compile(r"[0-9a-fA-F]{40}")
+
 _FEODO_LAST_UPDATED_RE = re.compile(r"^#\s*Last updated:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", re.MULTILINE)
 
 
@@ -562,7 +565,9 @@ class SSLBlacklistCollector:
             for line in lines:
                 # Two splits: the reason (the last column) is kept whole, a comma inside it included.
                 parts = [part.strip().strip('"') for part in line.split(",", 2)]
-                if len(parts) < 3 or parts[0].lower() == "listingdate" or not parts[1]:
+                # A row is a listing when its second field is a SHA-1 fingerprint (2026-12-25): a line of
+                # another page with two commas in it was sent to MISP as a certificate.
+                if len(parts) < 3 or not _SHA1_RE.fullmatch(parts[1]):
                     continue
                 rows.append(parts)
             _require_the_list(raw_text, rows, "Listingdate", "SSL Blacklist")

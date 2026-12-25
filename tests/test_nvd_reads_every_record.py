@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -86,10 +86,64 @@ def test_a_window_is_read_to_nvds_own_count(monkeypatch, size):
     assert run.status["success"] is True and run.checkpoint["completed"] is True and run.cursor
 
 
-def test_a_window_without_records_is_one_request(monkeypatch):
+def test_a_window_without_records_ends_after_three_answers_that_say_so(monkeypatch):
     run = _Run(monkeypatch, lambda _start, _limit, _day: ([], 0))
-    assert run.asked == [0] and run.pushed == []
+    assert run.asked == [0] * 3 and run.pushed == []
     assert run.status["success"] is True and run.checkpoint["completed"] is True
+
+
+@pytest.mark.parametrize("at", [0, 2000], ids=["the first page", "a later page"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_an_answer_of_no_records_that_is_wrong_loses_no_window(monkeypatch, at, times):
+    """NVD answers ``totalResults`` 0 once or twice for a window that has records."""
+    wrong = {"left": times}
+
+    def page(start, limit, day):
+        if start == at and wrong["left"]:
+            wrong["left"] -= 1
+            return [], 0
+        return _records(start, limit, day), TOTAL
+
+    run = _Run(monkeypatch, page)
+    assert len(set(run.pushed)) == TOTAL == len(run.pushed)
+    assert run.asked.count(at) == times + 1 and run.checkpoint["completed"] is True
+
+
+def test_no_records_from_a_window_that_gave_some_fails_the_baseline(monkeypatch, caplog):
+    with pytest.raises(nc.NvdBatchFetchError):
+        _Run(monkeypatch, lambda start, limit, day: (_records(start, limit, day), TOTAL) if start == 0 else ([], 0))
+    assert "NVD counted 2500 records in the window and returned none from startIndex 2000 on" in caplog.text
+
+
+class _Leaving:
+    """A window of ``TOTAL`` records that *gone* of the first page leave after it was read (*again*: and as many
+    during the next request)."""
+
+    def __init__(self, gone: int, again: bool = False):
+        self.gone, self.again, self.left = gone, again, 0
+        self.asked: List[Tuple[int, int]] = []
+
+    def __call__(self, start, limit, day):
+        self.asked.append((start, limit))
+        if len(self.asked) == 2 or (self.again and len(self.asked) == 3):
+            self.left += self.gone
+        rows = _records(0, TOTAL, day)[self.left :]
+        return rows[start : start + limit], len(rows)
+
+
+@pytest.mark.parametrize("gone", [1, 40])
+def test_records_that_leave_a_window_take_none_of_the_others_with_them(monkeypatch, gone):
+    window = _Leaving(gone)
+    run = _Run(monkeypatch, window)
+    assert len(set(run.pushed)) == TOTAL == len(run.pushed), "those behind them moved past the page boundary"
+    assert window.asked[2] == (2000 - gone, gone)
+    assert run.status["success"] is True and run.checkpoint["completed"] is True
+
+
+def test_a_window_that_keeps_losing_records_fails_the_baseline(monkeypatch, caplog):
+    with pytest.raises(nc.NvdBatchFetchError):
+        _Run(monkeypatch, _Leaving(5, again=True))
+    assert "NVD's count of the window fell by 5 to 2495 records" in caplog.text
 
 
 @pytest.mark.parametrize("from_index", [0, 2000])
@@ -143,3 +197,20 @@ def test_the_kev_sweep_reads_every_record_too(monkeypatch, size):
     with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
         found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
     assert len({r["cve"]["id"] for r in found}) == TOTAL
+
+
+@pytest.mark.parametrize("wrong, requests, records", [(1, 3, TOTAL), (2, 4, TOTAL), (3, 3, 0)])
+def test_the_kev_sweep_asks_for_an_empty_page_again(monkeypatch, caplog, wrong, requests, records):
+    monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "true")
+    monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+    asked: List[int] = []
+
+    def fetch(_self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
+        asked.append(start_index)
+        rows = _records(start_index, limit, "2020-01-01T00:00:00.000") if len(asked) > wrong else []
+        return {"vulnerabilities": rows, "totalResults": TOTAL}
+
+    with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
+        found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
+    assert (len(found), len(asked)) == (records, requests)
+    assert ("[NVD-KEV-SWEEP]" in caplog.text) is (records == 0)
