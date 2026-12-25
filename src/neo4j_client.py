@@ -3021,6 +3021,18 @@ class _TimeoutResult:
         return _call
 
 
+def _send(call: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """*call* of the driver, with the server's name that has no address raised as ``ServiceUnavailable``, as every other
+    way of not reaching the server (2026-12-25). The driver raises a plain ``ValueError`` for it, which no retry and no
+    outage answer knew; a container's name has no address while the container is stopped."""
+    try:
+        return call(*args, **kwargs)
+    except ValueError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise neo4j_exceptions.ServiceUnavailable(str(exc)) from exc
+        raise
+
+
 class _TimeoutSession:
     """Session proxy: a ``timeout=`` keyword on ``run()`` becomes a real transaction timeout.
 
@@ -3043,12 +3055,12 @@ class _TimeoutSession:
         if timeout is not None and isinstance(query, str):
             query = Query(query, timeout=float(timeout))
         if timeout is None:
-            return self._inner.run(query, parameters, **kwargs)
+            return _send(self._inner.run, query, parameters, **kwargs)
         statement = _statement_head(query)
         # Not a call site: the timeout now travels inside the Query object (see the module's
         # scan test, which requires ``timeout=`` on every real ``session.run`` caller).
         try:
-            result = self._inner.run(query, parameters, **kwargs)
+            result = _send(self._inner.run, query, parameters, **kwargs)
         except Exception as e:
             # The driver reads an unread earlier result before it runs the next statement, so a
             # timeout raised here belongs to the previous statement when there is one.
@@ -3056,6 +3068,9 @@ class _TimeoutSession:
             raise
         self._last = (float(timeout), statement)
         return _TimeoutResult(result, float(timeout), statement)
+
+    def begin_transaction(self, *args: Any, **kwargs: Any) -> Any:
+        return _send(self._inner.begin_transaction, *args, **kwargs)
 
     def __enter__(self) -> "_TimeoutSession":
         # Delegate to whatever the inner context manager yields (a real Session yields itself;
@@ -3756,6 +3771,19 @@ class Neo4jClient:
         server. Use :meth:`health_check` for liveness + APOC validation.
         """
         return self.driver is not None
+
+    def is_reachable(self) -> bool:
+        """Whether the database answers at all: one short read, no retry. An error the server states (a missing plugin, a
+        refused statement) is an answer, unless it says that the database is not available (``_neo4j_unreachable``);
+        ``health_check`` asks for more."""
+        if not self.driver:
+            return False
+        try:
+            with self.driver.session() as session:
+                session.run("RETURN 1", timeout=10).consume()
+        except Exception as exc:
+            return isinstance(exc, neo4j_exceptions.Neo4jError) and not _neo4j_unreachable(exc)
+        return True
 
     def health_check(self) -> Dict[str, Any]:
         """
@@ -5800,7 +5828,7 @@ class Neo4jClient:
             "attributes_failed": 0,
         }
         if not self.driver:
-            return out
+            return dict(out, attributes_failed=len(rows or ()))
         by_subject: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         for idx, row in enumerate(rows or ()):
             subject, a = row.get("subject"), row.get("a")
@@ -6198,7 +6226,9 @@ class Neo4jClient:
 
         ``records`` are ``(data, source_id)`` pairs, written in their order. Returns, per record, what
         ``merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)`` returns (True or False)
-        or the exception it raises, so the caller keeps its accounting per CVE. ``on_fallback`` is called
+        or the exception it raises, so the caller keeps its accounting per CVE. When Neo4j does not answer after a
+        failed write (``is_reachable``, 2026-12-25), the records after it get that failure without a try: each would
+        only use up its retries. ``on_fallback`` is called
         with the number of CVEs of each batch whose transaction failed, before they are written one by one
         (the sync's ``cve_batch_fallbacks`` statistics).
 
@@ -6219,20 +6249,28 @@ class Neo4jClient:
         reported: ``merge_cve`` refuses it and logs it as before.
         """
         results: List[Union[bool, Exception, None]] = [None] * len(records)
+        gone: List[Union[bool, Exception]] = []  # the failure after which Neo4j did not answer
 
         def write_one(index: int) -> None:
+            if gone:
+                results[index] = gone[0]
+                return
             data, source_id = records[index]
+            result: Union[bool, Exception]
             try:
-                results[index] = self.merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)
+                result = self.merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)
             except Exception as exc:  # noqa: BLE001 - returned to the caller, as merge_cve raised it
-                results[index] = exc
+                result = exc
+            results[index] = result
+            if result is not True and not self.is_reachable():
+                gone.append(result)
 
         batch: List[Tuple[int, Dict[str, Any]]] = []
         batch_ids: set = set()
 
         def flush() -> None:
             if batch:
-                self._merge_cve_batch(batch, results, write_one, refresh_raw_data, on_fallback)
+                self._merge_cve_batch(batch, results, write_one, gone, refresh_raw_data, on_fallback)
                 batch.clear()
                 batch_ids.clear()
 
@@ -6265,24 +6303,33 @@ class Neo4jClient:
         batch: List[Tuple[int, Dict[str, Any]]],
         results: List[Union[bool, Exception, None]],
         write_one: Callable[[int], None],
+        gone: List[Union[bool, Exception]],
         refresh_raw_data: bool,
         on_fallback: Optional[Callable[[int], None]] = None,
     ) -> None:
         """Write one batch of ``merge_cves_batch`` and record each record's result; on a failed
-        transaction, count the fallback and write its records one by one."""
+        transaction, count the fallback and write its records one by one. Without a database (*gone*, noted here
+        when Neo4j does not answer after the failure) every record gets the failure (``write_one``)."""
+        if gone:
+            for index, _ in batch:
+                write_one(index)
+            return
         try:
             existing, diverted = self._write_cve_batch([p for _, p in batch], refresh_raw_data)
         except Exception as exc:  # noqa: BLE001 - nothing of the batch was written; merge_cve writes each
-            logger.warning(
-                "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s: %s) — nothing of it was "
-                "written; writing them one at a time",
-                len(batch),
-                type(exc).__name__,
-                exc,
-            )
-            _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
-            if on_fallback is not None:
-                on_fallback(len(batch))
+            if self.is_reachable():
+                logger.warning(
+                    "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s: %s) — nothing of it was "
+                    "written; writing them one at a time",
+                    len(batch),
+                    type(exc).__name__,
+                    exc,
+                )
+                _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
+                if on_fallback is not None:
+                    on_fallback(len(batch))
+            else:
+                gone.append(exc)
             for index, _ in batch:
                 write_one(index)
             return

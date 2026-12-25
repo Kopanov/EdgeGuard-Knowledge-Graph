@@ -16,6 +16,7 @@ Production-ready features:
 """
 
 import argparse
+import copy
 import gc
 import hashlib
 import json
@@ -28,7 +29,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -87,6 +88,7 @@ from neo4j_client import (
     LinkTlpSettleResult,
     Neo4jClient,
     _emit_cve_batch_fallback,
+    _neo4j_unreachable,
     clamp_cvss_score,
     normalize_cve_id_for_graph,
     resolve_vulnerability_cve_id,
@@ -5146,6 +5148,17 @@ class MISPToNeo4jSync:
         """
         success = 0
         errors = 0
+
+        error: Optional[Exception] = None  # what the last failed write raised
+
+        def answered(entries: Iterable) -> Iterator:
+            """*entries* one by one, as long as Neo4j answers: asked after an entry whose write failed (2026-12-25)."""
+            for entry in entries:
+                before = errors
+                yield entry
+                if errors > before:
+                    self._raise_if_neo4j_is_gone(error)
+
         # PR-N28: tracked alongside ``errors`` but kept separate so the
         # final ``return total_errors == 0`` verdict isn't poisoned by
         # safe rejections.
@@ -5217,7 +5230,7 @@ class MISPToNeo4jSync:
                     by_source[src] = []
                 by_source[src].append(ind)
 
-            for source_id, source_indicators in by_source.items():
+            for source_id, source_indicators in answered(by_source.items()):
                 try:
                     batch_success, batch_errors = self.neo4j.merge_indicators_batch(
                         source_indicators, source_id=source_id
@@ -5230,6 +5243,7 @@ class MISPToNeo4jSync:
                     logger.error(f"Batch indicator sync error for {source_id}: {e}")
                     self.neo4j_circuit.record_failure()
                     errors += len(source_indicators)
+                    error = e
 
         if vulnerabilities:
             logger.info(f"Batch processing {len(vulnerabilities)} vulnerabilities...")
@@ -5244,7 +5258,7 @@ class MISPToNeo4jSync:
 
             if rich_vulns:
                 logger.info(f"  Processing {len(rich_vulns)} NVD-rich CVEs (with CVSS sub-nodes)...")
-                for vuln, outcome in zip(rich_vulns, self._merge_cves(rich_vulns), strict=True):
+                for vuln, outcome in answered(zip(rich_vulns, self._merge_cves(rich_vulns), strict=True)):
                     src = vuln.get("tag", "misp")
                     try:
                         if isinstance(outcome, Exception):
@@ -5277,12 +5291,13 @@ class MISPToNeo4jSync:
                             e,
                         )
                         errors += 1
+                        error = e
 
             if plain_vulns:
                 # Plain CVEs (no CVSS sub-nodes) are written as merge_cve() writes them, :CVE like the
                 # others. ``Vulnerability`` is ResilMesh's scanner finding; EdgeGuard writes none.
                 logger.info(f"  Processing {len(plain_vulns)} plain CVEs (no CVSS sub-nodes)...")
-                for vuln, outcome in zip(plain_vulns, self._merge_cves(plain_vulns), strict=True):
+                for vuln, outcome in answered(zip(plain_vulns, self._merge_cves(plain_vulns), strict=True)):
                     src = vuln.get("tag", "misp")
                     try:
                         if isinstance(outcome, Exception):
@@ -5315,10 +5330,11 @@ class MISPToNeo4jSync:
                         cve_id = (vuln.get("cve_id") or "?")[:20]
                         logger.warning(f"[WARN] Error syncing plain CVE ({cve_id}): {type(e).__name__}: {e}")
                         errors += 1
+                        error = e
 
         if tactics:
             logger.info(f"Processing {len(tactics)} tactics...")
-            for tactic in tactics:
+            for tactic in answered(tactics):
                 try:
                     source_id = tactic.get("tag", "misp")
                     if self.neo4j.merge_tactic(tactic, source_id=source_id):
@@ -5338,11 +5354,12 @@ class MISPToNeo4jSync:
                 except Exception as e:
                     logger.warning(f"Error syncing tactic: {e}")
                     errors += 1
+                    error = e
             logger.info(f"  ✓ {len(tactics)} tactics")
 
         if techniques:
             logger.info(f"Processing {len(techniques)} techniques...")
-            for technique in techniques:
+            for technique in answered(techniques):
                 try:
                     source_id = technique.get("tag", "misp")
                     if self.neo4j.merge_technique(technique, source_id=source_id):
@@ -5361,11 +5378,12 @@ class MISPToNeo4jSync:
                 except Exception as e:
                     logger.warning(f"Error syncing technique: {e}")
                     errors += 1
+                    error = e
             logger.info(f"  ✓ {len(techniques)} techniques")
 
         if malware_items:
             logger.info(f"Processing {len(malware_items)} malware...")
-            for malware in malware_items:
+            for malware in answered(malware_items):
                 try:
                     source_id = malware.get("tag", "misp")
                     raw_name = malware.get("name")
@@ -5436,11 +5454,12 @@ class MISPToNeo4jSync:
                         "Error syncing malware (attribute=%s): %s", malware.get("misp_attribute_id"), type(e).__name__
                     )
                     errors += 1
+                    error = e
             logger.info(f"  ✓ {len(malware_items)} malware")
 
         if actors:
             logger.info(f"Processing {len(actors)} threat actors...")
-            for actor in actors:
+            for actor in answered(actors):
                 try:
                     source_id = actor.get("tag", "misp")
                     raw_name = actor.get("name")
@@ -5495,11 +5514,12 @@ class MISPToNeo4jSync:
                         type(e).__name__,
                     )
                     errors += 1
+                    error = e
             logger.info(f"  ✓ {len(actors)} actors")
 
         if tools:
             logger.info(f"Processing {len(tools)} tools...")
-            for tool in tools:
+            for tool in answered(tools):
                 try:
                     source_id = tool.get("tag", "misp")
                     if self.neo4j.merge_tool(tool, source_id=source_id):
@@ -5523,6 +5543,7 @@ class MISPToNeo4jSync:
                         "[WARN] Error syncing tool (attribute=%s): %s", tool.get("misp_attribute_id"), type(e).__name__
                     )
                     errors += 1
+                    error = e
             logger.info(f"  ✓ {len(tools)} tools")
 
         return success, errors
@@ -5537,7 +5558,8 @@ class MISPToNeo4jSync:
         merge logic as before; ``merge_indicators_batch`` / ``merge_cves_batch``
         still UNWIND in sub-batches inside ``Neo4jClient``.
 
-        Returns ``(success, errors)``, as ``_sync_to_neo4j_chunk`` counts them.
+        Returns ``(success, errors)``, as ``_sync_to_neo4j_chunk`` counts them. Raises ``ConnectionError`` when a write
+        failed and Neo4j does not answer any more (``_raise_if_neo4j_is_gone``).
 
         Env:
             EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE: max items per Python-side chunk (default **500**).
@@ -5670,6 +5692,7 @@ class MISPToNeo4jSync:
         result = writer(rows)
         failed = result.get("attributes_failed") if isinstance(result, dict) else None
         if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+            self._raise_if_neo4j_is_gone()
             stats["curated_facts_failed"] = int(stats.get("curated_facts_failed", 0) or 0) + failed
             logger.warning(
                 "[CURATED-FACTS] the facts of %d of %d curated attribute(s) were not written (permanent batch "
@@ -6301,10 +6324,22 @@ class MISPToNeo4jSync:
 
     def _process_fetched_event(self, event_id: str, full_event: Dict[str, Any]) -> Tuple[int, int]:
         """The attributes of a fetched event (``_process_single_event``): parse, merge; on an
-        incremental run only the attributes changed since the window start."""
+        incremental run only the attributes changed since the window start. When it raises, the counts are again what
+        they were before (2026-12-25): the event is tried again, or fails as a whole."""
         attributes = coerce_misp_attribute_list(full_event.get("Attribute"))
-        attr_count = len(attributes)
         read = self._note_event_read(event_id, full_event, attributes)
+        before = copy.deepcopy(self.stats)
+        try:
+            return self._write_fetched_event(event_id, full_event, attributes, read)
+        except Exception:
+            self.stats.clear()
+            self.stats.update(before)
+            raise
+
+    def _write_fetched_event(
+        self, event_id: str, full_event: Dict[str, Any], attributes: List, read: EventRead
+    ) -> Tuple[int, int]:
+        attr_count = len(attributes)
 
         # MISP Object diagnostic for both fetch paths: ``/events/view`` lists the objects, and
         # ``fetch_event_details_paged`` lists the objects of its object rows by id.
@@ -8218,6 +8253,30 @@ class MISPToNeo4jSync:
             )
         return result
 
+    def _raise_if_neo4j_is_gone(self, error: Optional[Exception] = None) -> None:
+        """After a failed write: raise ``ConnectionError`` when it raised that Neo4j cannot be reached (*error*), or when
+        Neo4j does not answer now (2026-12-25). The writes report their errors as a count, so an event that met a
+        database that was gone went on through all its items, each with its retries, and counted as processed: it was
+        not tried again in the run, and the event loops' stop after three lost connections in a row never came."""
+        if _neo4j_unreachable(error) or self.neo4j.is_reachable() is False:
+            raise ConnectionError("Neo4j connection lost while an event was written")
+
+    def _connection_held(self) -> None:
+        """An event ended without a lost connection: they are counted in a row, so the count starts again. Not while
+        Neo4j is away (2026-12-25): an event with nothing to write, or one MISP did not deliver, ends so too."""
+        if self.__dict__.get("_consecutive_conn_failures") and self.neo4j.is_reachable() is False:
+            return
+        self._consecutive_conn_failures = 0
+
+    def _reconnect_if_lost(self) -> None:
+        """Before a group of events, and before an event is tried again: connect, when the last try to do so failed
+        (``Neo4jClient.connect`` leaves no driver then). A failure is the next event's own, as in the first pass."""
+        if self.neo4j.driver is None:
+            try:
+                self.neo4j.connect()
+            except Exception as exc:  # noqa: BLE001 - the event's writes meet it and answer for it
+                logger.error("Neo4j reconnect failed: %s", type(exc).__name__)
+
     def _curated_events_not_listed(self, listed: List[Dict]) -> List[Dict]:
         """The curated package events a windowed listing did not hold (2026-12-19, S1b, build spec S1-4.7): read from
         a listing without a window (``fetch_edgeguard_events(since=None)``), kept by ``_is_curated_package_event``.
@@ -8293,6 +8352,7 @@ class MISPToNeo4jSync:
         # entire feed (see event-4 regression: 99K NVD CVEs lost because a
         # single 500 skipped the event permanently).
         failed_events: List[Dict] = []
+        self._reconnect_if_lost()  # 2026-12-25: the group before may have left no connection
 
         for ev_idx, event in enumerate(events):
             event_id = event.get("id")
@@ -8334,7 +8394,7 @@ class MISPToNeo4jSync:
                 ep, ee = self._process_listed_event(event, held_back)
                 total_parsed_items += ep
                 total_errors += ee
-                self._consecutive_conn_failures = 0  # Reset on successful processing
+                self._connection_held()
             except Exception as exc:
                 logger.error(
                     "Event %s failed on first pass (%s: %s) — deferring for retry",
@@ -8387,7 +8447,7 @@ class MISPToNeo4jSync:
                     except Exception:
                         logger.error("Neo4j reconnect failed")
                 else:
-                    self._consecutive_conn_failures = 0  # Reset on non-connection errors
+                    self._connection_held()
 
                 # Free memory after failed event (OOM recovery)
                 import gc
@@ -8441,11 +8501,12 @@ class MISPToNeo4jSync:
                 event_info = event.get("info", "")
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
+                self._reconnect_if_lost()
                 try:
                     ep, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
                     total_errors += ee
-                    self._consecutive_conn_failures = 0
+                    self._connection_held()
                 except Exception as exc:
                     # Defer to the failed_events retry pass below (with
                     # cooldown) instead of burying it here. NVD lives in
@@ -8480,7 +8541,7 @@ class MISPToNeo4jSync:
                     if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
                         self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
                     else:
-                        self._consecutive_conn_failures = 0
+                        self._connection_held()
                     # Free memory after failed large-event fetch (OOM recovery)
                     import gc
 
@@ -8542,11 +8603,12 @@ class MISPToNeo4jSync:
                 event_info = event.get("info", "")
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
+                self._reconnect_if_lost()
                 try:
                     ep, ee = self._process_listed_event(event, held_back)
                     total_parsed_items += ep
                     total_errors += ee
-                    self._consecutive_conn_failures = 0
+                    self._connection_held()
                     logger.info("Event %s recovered on retry", event_id)
                 except Exception as exc:
                     logger.error(
@@ -8565,7 +8627,7 @@ class MISPToNeo4jSync:
                     if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
                         self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
                     else:
-                        self._consecutive_conn_failures = 0
+                        self._connection_held()
                     import gc
 
                     gc.collect()
