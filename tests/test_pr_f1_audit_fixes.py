@@ -24,10 +24,17 @@ unrelated audit-fix contracts; it'll get split when next touched.
 
 from __future__ import annotations
 
+import itertools
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-sys.path.insert(0, "src")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 
 
 # ---------------------------------------------------------------------------
@@ -112,49 +119,44 @@ class TestCheckpointDirPathTraversalGuard:
 
 
 class TestVerifyTimeoutDerivedFromCount:
-    """``reset_baseline_data(verify_timeout_seconds=None)`` (the default)
-    must derive the timeout from ``before.neo4j_count`` rather than use
-    a static 60s. Math: ``max(60, neo4j_count / 5000)``."""
+    """The wait for an empty database grows with the graph that was wiped. A fixed 60 s ended before a graph of
+    350,000 nodes was gone, and the report called a wipe that worked a failure."""
 
-    def test_derivation_math_floor_60_seconds(self):
-        """For small graphs (< 300K nodes), the 60s floor applies."""
-        # Direct math test (the formula is in the function body, but
-        # we can at least verify the math the doc promises)
-        for count in [0, 100, 10_000, 100_000, 299_999]:
-            derived = max(60.0, count / 5000.0)
-            assert derived == 60.0, f"count={count} should yield 60s floor, got {derived}"
+    @pytest.mark.parametrize("nodes, seconds", [(10_000, 60), (350_000, 70), (1_000_000, 200)])
+    def test_the_wait_grows_with_the_graph(self, nodes, seconds, monkeypatch):
+        import baseline_clean
 
-    def test_derivation_math_scales_linearly_above_floor(self):
-        """For 350K+ node graphs, the derived timeout exceeds 60s."""
-        derived_350k = max(60.0, 350_000 / 5000.0)
-        assert derived_350k == 70.0, "350K → 70s"
+        def state(count):
+            return baseline_clean.BaselineState(
+                neo4j_count=count,
+                neo4j_breakdown=(("Indicator", count),),
+                neo4j_ok=True,
+                neo4j_error=None,
+                misp_count=0,
+                misp_ok=True,
+                misp_error=None,
+                checkpoint_count=0,
+                checkpoint_ok=True,
+                checkpoint_error=None,
+            )
 
-        derived_1m = max(60.0, 1_000_000 / 5000.0)
-        assert derived_1m == 200.0, "1M → 200s"
+        clock = {"now": 0.0}
+        monkeypatch.setattr(
+            baseline_clean,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: clock["now"], sleep=lambda s: clock.update(now=clock["now"] + s), time=time.time
+            ),
+        )
+        monkeypatch.setattr("neo4j_client.Neo4jClient", lambda *_a, **_kw: MagicMock())
+        for wipe in ("_wipe_checkpoints", "_wipe_neo4j", "_wipe_misp_events"):
+            monkeypatch.setattr(baseline_clean, wipe, lambda *_a, **_kw: 0)
+        states = itertools.chain([state(nodes)], itertools.repeat(state(1)))
+        monkeypatch.setattr(baseline_clean, "probe_baseline_state", lambda **_kw: next(states))
 
-        derived_500k = max(60.0, 500_000 / 5000.0)
-        assert derived_500k == 100.0, "500K → 100s"
-
-    def test_reset_baseline_data_signature_accepts_optional_verify_timeout(self):
-        """The signature must allow None to trigger derivation."""
-        import inspect
-
-        from baseline_clean import reset_baseline_data
-
-        sig = inspect.signature(reset_baseline_data)
-        param = sig.parameters["verify_timeout_seconds"]
-        # Default must be None so caller-omits → derivation applies
-        assert param.default is None, "expected default=None to trigger derivation"
-
-    def test_baseline_clean_module_contains_derivation_logic(self):
-        """Source-pin: the derivation block must be present in the function."""
-        with open("src/baseline_clean.py") as fh:
-            src = fh.read()
-        # Strip comment lines so the explanatory comment doesn't false-pass
-        code_only = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
-        # Both halves of the derivation pattern must be present in code
-        assert "if verify_timeout_seconds is None:" in code_only
-        assert "max(60.0, before.neo4j_count / 5000.0)" in code_only
+        with pytest.raises(baseline_clean.BaselineCleanError, match="Verify failed"):
+            baseline_clean.reset_baseline_data(settle_seconds=0.0, verify_poll_interval_seconds=1.0)
+        assert clock["now"] == seconds
 
 
 # ---------------------------------------------------------------------------

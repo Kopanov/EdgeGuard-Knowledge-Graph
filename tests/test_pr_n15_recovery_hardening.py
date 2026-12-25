@@ -180,12 +180,13 @@ class TestFix1RunReRaisesRetryableDbError:
         c.driver = driver
         return c
 
-    def test_run_raises_retryable_database_error_through_decorator(self):
+    def test_run_raises_retryable_database_error_through_decorator(self, monkeypatch):
         """When session.run raises a DatabaseError with a retryable
         code, ``.run()`` must re-raise so the ``@retry_with_backoff``
         decorator retries. Pre-PR-N15 it returned ``[]`` (silent)."""
         from neo4j import exceptions as neo4j_exc
 
+        monkeypatch.setattr("neo4j_client.time.sleep", lambda _seconds: None)
         # Session.run raises a retryable-coded DatabaseError on every call.
         exc = neo4j_exc.DatabaseError("deadlock")
         exc.code = "Neo.TransientError.Transaction.DeadlockDetected"

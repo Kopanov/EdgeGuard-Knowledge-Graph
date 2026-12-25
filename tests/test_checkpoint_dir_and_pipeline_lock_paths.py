@@ -12,9 +12,12 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import signal
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
@@ -70,3 +73,33 @@ def test_the_pipeline_takes_its_lock_at_the_path_lock_files_names_when_it_starts
 
     pipeline._run_pipeline_inner.assert_not_called()
     assert lock.read_text() == "1"
+
+
+@pytest.mark.parametrize(
+    "left_behind, stays",
+    [(None, False), ("1", True), ("", True), ("not-a-pid", True)],
+    ids=["its own", "another process's", "one just being written", "an unreadable one"],
+)
+def test_the_pipeline_removes_only_its_own_lock(tmp_path, monkeypatch, left_behind, stays):
+    """Another pipeline can have taken the lock over during the run. Removing its lock would let a third one start
+    beside it, and both would write to MISP."""
+    lock = tmp_path / "pipeline.lock"
+    monkeypatch.setattr(lock_files, "PIPELINE_LOCK_PATH", str(lock))
+    pipeline = EdgeGuardPipeline()
+
+    def run():
+        assert lock.read_text() == str(os.getpid()), "the run holds the lock"
+        if left_behind is not None:
+            lock.write_text(left_behind)
+        return True
+
+    pipeline._run_pipeline_inner = run
+    handler = signal.getsignal(signal.SIGTERM)  # the run sets its own
+    try:
+        assert pipeline.run() is True
+    finally:
+        signal.signal(signal.SIGTERM, handler)
+
+    assert lock.exists() is stays
+    if stays:
+        assert lock.read_text() == left_behind

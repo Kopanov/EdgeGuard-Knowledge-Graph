@@ -57,8 +57,11 @@ from __future__ import annotations
 import ast
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -244,49 +247,31 @@ class TestB2AlertmanagerNoPlaceholderPagerKey:
             "${...} in YAML)"
         )
 
-    def test_preflight_check_7b_rejects_unrendered_template_at_runtime(self):
-        """End-to-end pin: actually run the preflight script's [7b] check
-        against the current ``alertmanager.yml`` and assert it fails.
-        This catches shell-escaping bugs in the regex (which the static
-        text scan above can't detect)."""
-        import subprocess
-
-        # Extract just the [7b] check stanza and run it standalone in a
-        # subshell against the real alertmanager.yml. Use a quick wrapper
-        # that emits an exit code we can introspect.
-        script = r"""
-        set -uo pipefail
-        cd "$1"
-        if [ ! -f prometheus/alertmanager.yml ]; then
-            echo "alertmanager.yml missing"; exit 99
-        fi
-        if sed 's/#.*$//' prometheus/alertmanager.yml | \
-           grep -qE "'<YOUR_PAGERDUTY_KEY>'|\"<YOUR_PAGERDUTY_KEY>\"|'<YOUR_API_KEY>'|\"<YOUR_API_KEY>\"|'<PLACEHOLDER>'|\"<PLACEHOLDER>\"|'XXXXXXXX-XXXX'|\"XXXXXXXX-XXXX\"|'\\\$\\{[A-Z_][A-Z0-9_]*\\}'|\"\\\$\\{[A-Z_][A-Z0-9_]*\\}\""; then
-            echo "PLACEHOLDER_DETECTED"
-            exit 1
-        else
-            echo "CLEAN"
-            exit 0
-        fi
-        """
-        result = subprocess.run(
-            ["bash", "-c", script, "_", str(REPO_ROOT)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # While alertmanager.yml ships with the un-rendered ``${...}``
-        # template, the check must EXIT 1 (PLACEHOLDER_DETECTED).
-        # Once an operator renders the file via envsubst (or inserts a
-        # real key), the check exits 0 — and this test will need to be
-        # updated to point at a fixture file with the un-rendered shape.
-        assert result.returncode == 1, (
-            f"preflight [7b] regex must reject the un-rendered "
-            f"``${{EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}}`` template currently "
-            f"in alertmanager.yml. Got exit={result.returncode}, "
-            f"stdout={result.stdout!r}, stderr={result.stderr!r}"
-        )
-        assert "PLACEHOLDER_DETECTED" in result.stdout
+    @pytest.mark.parametrize(
+        "key_line, verdict",
+        [
+            ("service_key: '<YOUR_PAGERDUTY_KEY>'", "fail"),
+            ('service_key: "${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}"', "fail"),
+            ("service_key: '${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}'", "fail"),
+            ("service_key: 'invented-key-0001'  # was '<YOUR_PAGERDUTY_KEY>'", "pass"),
+            (None, "warn"),
+        ],
+        ids=["placeholder", "unrendered variable", "unrendered variable, single quotes", "a key", "no file"],
+    )
+    def test_preflight_refuses_a_pager_key_that_is_none(self, tmp_path, key_line, verdict):
+        """The preflight check itself, run on a file: Alertmanager sends the text as it stands, so with a
+        placeholder no critical alert of the baseline reaches anyone."""
+        script = (SCRIPTS / "preflight_baseline.sh").read_text()
+        check = script[script.index('hdr "[7b]') : script.index("\n# ----", script.index('hdr "[7b]'))]
+        if key_line is not None:
+            (tmp_path / "prometheus").mkdir()
+            (tmp_path / "prometheus" / "alertmanager.yml").write_text(
+                f"receivers:\n  - name: critical\n    pagerduty_configs:\n      - {key_line}\n"
+            )
+        report = "hdr() { :; }\n" + "".join(f'{name}() {{ echo "{name}: $*"; }}\n' for name in ("pass", "warn", "fail"))
+        run = subprocess.run(["bash", "-c", report + check], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+        assert run.stdout.startswith(f"{verdict}: "), (run.stdout, run.stderr)
+        assert run.stdout.count("\n") == 1
 
     def test_preflight_alert_count_floor_bumped(self):
         """PR-N24 H3 added EdgeGuardMispEventAttributesTruncated; PR-N31
