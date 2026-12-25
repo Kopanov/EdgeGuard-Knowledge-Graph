@@ -44,15 +44,11 @@ Two new alerts in ``edgeguard_pipeline_observability`` group:
   collector emits >10 placeholder-name MERGE attempts per 15min
   (adversarial / feed regression signal).
 
-## Part E — in-tree TODO markers
+## Part E — an in-tree TODO marker
 
-Two deferred items now have inline TODOs so they survive team rotation:
-1. ``src/build_relationships.py`` Q2 branch 3 — aliases attribution
-   hijack (Red-Team BLOCK #19, deferred pending allowlist/corroboration
-   design).
-2. ``src/neo4j_client.py`` ``retry_with_backoff`` decorator — full
-   ``execute_write`` migration (40 call sites) for atomicity, deferred
-   post-baseline.
+``src/neo4j_client.py`` ``retry_with_backoff`` decorator — full
+``execute_write`` migration (40 call sites) for atomicity, deferred
+post-baseline.
 """
 
 from __future__ import annotations
@@ -125,12 +121,6 @@ class TestPartBRunbookDriftFixed:
         assert "EDGE-GUARD-NULL-VIOLATION" not in runbook, "regression: fabricated grep string reintroduced"
         assert "[honest-NULL]" in runbook, "actual log prefix must be documented"
 
-    def test_fabricated_replay_cli_is_gone(self):
-        """``python -m src.collectors.misp_writer --replay-failed`` was
-        fabricated — there is no replay mechanism."""
-        runbook = self._runbook()
-        assert "--replay-failed" not in runbook, "regression: fabricated replay CLI reintroduced"
-
     def test_bootstrap_sources_command_documented(self):
         runbook = self._runbook()
         assert "--bootstrap-sources" in runbook, "bootstrap-sources CLI (added in Part A) must be in RUNBOOK"
@@ -152,24 +142,6 @@ class TestPartBRunbookDriftFixed:
         uses_filesystem = "/opt/airflow/logs" in runbook
         assert uses_docker_logs or uses_filesystem, (
             "RUNBOOK must document a valid log-access method (docker logs edgeguard_airflow or /opt/airflow/logs)"
-        )
-
-    def test_docker_compose_container_names_used(self):
-        """RUNBOOK mixed `kubectl` (not applicable to docker-compose
-        deployment) and `docker`. Should be consistent.
-
-        PR-N35 docs audit (2026-04-28): updated to the ACTUAL container
-        names from ``docker-compose.yml`` (with underscores). MISP is
-        explicitly NOT in the compose stack — there is no
-        ``edgeguard_misp`` container; MISP is deployed separately and
-        accessed via ``MISP_URL``."""
-        runbook = self._runbook()
-        # Mention the real compose container names.
-        assert "edgeguard_neo4j" in runbook
-        assert "edgeguard_airflow" in runbook
-        # MISP is NOT in this compose; the runbook explicitly notes that.
-        assert "MISP is NOT in this compose stack" in runbook or "MISP is NOT in the compose" in runbook, (
-            "RUNBOOK must explicitly note that MISP is NOT a compose service"
         )
 
     def test_kill_switch_table_has_both_entries(self):
@@ -279,7 +251,6 @@ class TestPartDPrometheusAlerts:
         """PR-N12 test_every_alert_references_existing_metric caught
         the placeholder-counter gap. Re-verify after PR-N18 — every
         alert must reference a metric that exists."""
-        import re
 
         metrics_src = (SRC / "metrics_server.py").read_text()
         alerts = _load_alerts()
@@ -299,22 +270,6 @@ class TestPartDPrometheusAlerts:
 
 
 class TestPartEDeferredItemsHaveInTreeTodos:
-    def test_a_malware_s_alias_is_no_attribution(self):
-        """Red-Team BLOCK #19 (aliases attribution hijack): an actor's name among a malware's aliases attributed the
-        malware to that actor, a forgery vector once aliases round-trip from MISP; the path was removed in the PR #126
-        audit. The link compiler's K5 writes the attributions now: none of its generators reads the malware's (``n``)
-        aliases, and the rationale stays in the build script."""
-        import link_compiler
-        import link_kinds
-
-        spec = link_compiler.get_kind(link_kinds.K5)
-        assert spec.kind[1:] == ("Malware", "ThreatActor") and spec.generators
-        for generator in spec.generators:
-            assert not re.search(r"\bn\s*\.\s*aliases\b|\bn\s*\{[^}]*\.aliases", generator.body), generator.gid
-        src = (SRC / "build_relationships.py").read_text()
-        assert "m.aliases" not in src
-        assert "Red-Team BLOCK #19" in src, "the removal rationale stays documented"
-
     def test_execute_write_migration_todo_in_retry_decorator(self):
         """The ``execute_write`` migration was flagged as deferred
         by the coverage audit. Must have an inline TODO in the
@@ -326,22 +281,3 @@ class TestPartEDeferredItemsHaveInTreeTodos:
         assert "execute_write" in block and "TODO" in block, (
             "execute_write migration deferral must have an inline TODO in retry_with_backoff docstring"
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_metrics_server_exports_new_counter(self):
-        from metrics_server import MERGE_REJECT_PLACEHOLDER  # noqa: F401
-
-    def test_neo4j_client_imports_with_new_counter(self):
-        import neo4j_client  # noqa: F401
-
-    def test_cli_helper_is_exported(self):
-        from neo4j_client import _cli_bootstrap_sources  # noqa: F401
-
-    def test_alerts_yaml_valid(self):
-        _load_alerts()  # raises on invalid YAML

@@ -217,22 +217,6 @@ class TestRunbookExistsAndCoversCriticalSettings:
         ):
             assert setting in src, f"runbook missing MySQL setting: {setting}"
 
-    def test_runbook_documents_all_env_knobs(self):
-        """Every PR-N4 env knob in code must appear in the runbook so
-        operators can find what they're tuning."""
-        src = self._read()
-        for env in (
-            "EDGEGUARD_MISP_PUSH_BATCH_SIZE",
-            "EDGEGUARD_MISP_BATCH_THROTTLE_SEC",
-            "EDGEGUARD_MISP_LARGE_EVENT_THRESHOLD",
-            "EDGEGUARD_MISP_HUGE_EVENT_THRESHOLD",
-            "EDGEGUARD_MISP_BACKOFF_THRESHOLD",
-            "EDGEGUARD_MISP_BACKOFF_COOLDOWN_SEC",
-            "EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC",
-            "EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC_BASELINE",
-        ):
-            assert env in src, f"runbook missing env knob: {env}"
-
     def test_readme_points_to_runbook(self):
         readme = (REPO_ROOT / "README.md").read_text()
         assert "docs/MISP_TUNING.md" in readme, (

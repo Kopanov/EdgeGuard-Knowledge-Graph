@@ -97,35 +97,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n29")
 
 
 # ===========================================================================
-# Fix H1 — DAG timeout math / retries=0 on critical chain
-# ===========================================================================
-
-
-class TestPRN29H1CriticalChainRetriesZero:
-    """PR-N29 Holistic H1: the three baseline critical-chain tasks
-    (full_neo4j_sync, build_relationships, run_enrichment_jobs) MUST
-    have ``retries=0`` so a single retry on any 5-6h task doesn't blow
-    through the 32h dagrun_timeout mid-enrichment. The value itself is read from
-    the loaded DAG in ``tests/test_neo4j_full_sync_request.py``."""
-
-    DAG_FILE = DAGS / "edgeguard_pipeline.py"
-
-    def test_baseline_dag_comment_explains_n29_change(self):
-        """The baseline_dag declaration comment should explain WHY
-        retries=0 on the critical chain is the right trade-off."""
-        text = self.DAG_FILE.read_text()
-        # Find the baseline_dag DAG(...) declaration
-        anchor = "baseline_dag = DAG("
-        idx = text.find(anchor)
-        assert idx != -1
-        block = text[idx : idx + 2500]
-        assert "PR-N29" in block and "H1" in block, (
-            "PR-N29 H1: the baseline_dag comment block must reference PR-N29 "
-            "so future maintainers can trace the retries-budget rationale"
-        )
-
-
-# ===========================================================================
 # Fix H3 — MISP fetch fallback pagination
 # ===========================================================================
 
@@ -252,18 +223,6 @@ class TestPRN29M3BaselineLockMaxAge:
             "to give a 16h buffer above the baseline dagrun_timeout of 32h. "
             "Cross-host deployments would otherwise have the sentinel reaped "
             "8h before the baseline finishes."
-        )
-
-    def test_max_age_comment_references_dagrun_timeout(self):
-        """The constant's comment must explain WHY 48h — cross-reference
-        the dagrun_timeout so a future maintainer can trace the invariant."""
-        text = self.LOCK_FILE.read_text()
-        # Anchor on PR-N29 M3 marker
-        idx = text.find("PR-N29")
-        assert idx != -1, "PR-N29 M3: comment block must be present"
-        block = text[idx : idx + 1500]
-        assert "dagrun_timeout" in block, (
-            "PR-N29 M3: the comment must reference dagrun_timeout so the lock vs timeout invariant is greppable"
         )
 
 

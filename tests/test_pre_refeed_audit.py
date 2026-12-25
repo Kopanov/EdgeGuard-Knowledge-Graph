@@ -216,28 +216,20 @@ class TestMetaCommentsNeverBreakTheJson:
 
 # --------------------------------------------------------------------------- A6 / D9: evidence labels, alert TLP
 class TestEveryEdgeRowCarriesAnEvidenceLabel:
-    def test_the_five_parser_rows_now_carry_match_type(self):
-        src = (_SRC / "run_misp_to_neo4j.py").read_text()
-        # 2026-12-19 (S1b, build spec S1-4.2): the tool sector tag row is no longer built (no writer stored it), so
-        # four rows are left.
-        assert src.count("# 2026-10 audit: every edge carries an evidence label") == 4
-        for rel, label in (
-            ("EXPLOITS", "cve_tag"),
-            ("INDICATES", "misp_attribute_tag"),
-        ):
-            assert re.search(rf'"rel_type": "{rel}".*?"match_type": "{label}"', src, re.S), (rel, label)
-        # 2026-10-18: the rows of a ``sector:`` / ``target-sector:`` tag (two since S1b) take the label table's
-        # inference (``zone_classification`` at 0.5), not the attribute's confidence
-        from run_misp_to_neo4j import _tag_sector_evidence
+    def test_a_sector_tag_on_a_cve_is_an_inference(self):
+        """Any MISP user may set the tag, so its confidence tag must not lift the link to a stated one."""
+        from run_misp_to_neo4j import MISPToNeo4jSync
 
-        for rel in ("AFFECTS", "TARGETS"):
-            assert re.search(
-                rf'_tag_sector_evidence\(source_id, target_sector, "{rel}"\).*?"rel_type": "{rel}".*?"match_type": _label',
-                src,
-                re.S,
-            ), rel
-            assert _tag_sector_evidence("misp", "energy", rel) == ("zone_classification", 0.5)
-        assert src.count("_tag_sector_evidence(source_id, target_sector,") == 2
+        attribute = {
+            "uuid": "6a1f0000-0000-4000-8000-000000000778",
+            "type": "vulnerability",
+            "value": "CVE-2099-0001",
+            "comment": "",
+            "Tag": [{"name": "target-sector:energy"}, {"name": "confidence:high"}],
+        }
+        event = {"id": 77, "info": "Partner event", "date": "2026-10-18", "Tag": []}
+        (fact,) = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)["facts"]
+        assert (fact["t"], fact["k"], fact["m"], fact["c"]) == ("AFFECTS", "energy", "zone_classification", 0.5)
 
     def test_alert_created_indicators_carry_tlp_and_marker_on_both_queries(self):
         from neo4j_client import _alert_default_tlp
