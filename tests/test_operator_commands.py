@@ -41,6 +41,20 @@ RUN = {
 AIRFLOW_HEALTHY = {name: {"status": "healthy"} for name in ("metadatabase", "scheduler", "triggerer", "dag_processor")}
 
 
+_STAND_IN_MODULES = (
+    airflow_client,
+    baseline_checkpoint,
+    baseline_clean,
+    health_check,
+    misp_health,
+    neo4j,
+    neo4j_client,
+    resilience,
+    source_key_check,
+    version_compatibility,
+)
+
+
 def _misp_answers(healthy: bool, issue: str = "") -> MISPHealthCheckResult:
     return MISPHealthCheckResult(
         healthy=healthy,
@@ -87,6 +101,8 @@ def done(monkeypatch) -> List[str]:
     edgeguard._ensure_runtime_imports()
     changed: List[str] = []
     monkeypatch.setattr(subprocess, "run", _raises(AssertionError("a command left the test")))
+    for module in _STAND_IN_MODULES:  # the commands import them when they run: they must get the patched ones
+        monkeypatch.setitem(sys.modules, module.__name__, module)
 
     # what the commands change
     monkeypatch.setattr(_Neo4j, "done", changed)
@@ -102,7 +118,6 @@ def done(monkeypatch) -> List[str]:
         "_trigger_baseline_dag",
         lambda conf: changed.append("baseline triggered") or (0, "manual__2026-12-25T09:00:00+00:00"),
     )
-    monkeypatch.setitem(sys.modules, "airflow_client", airflow_client)
     monkeypatch.setattr(airflow_client, "airflow_health", lambda *a, **kw: dict(AIRFLOW_HEALTHY))
     monkeypatch.setattr(airflow_client, "get_registered_dags", lambda: [{"dag_id": "edgeguard_daily"}])
     monkeypatch.setattr(airflow_client, "list_all_active_dag_runs", lambda dag_ids=None: [dict(RUN)])
