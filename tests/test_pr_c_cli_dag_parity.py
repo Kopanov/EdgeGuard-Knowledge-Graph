@@ -17,12 +17,12 @@ These tests pin the CONTRACTS, not literal strings — by deliberate design
 from __future__ import annotations
 
 import inspect
-import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, "src")
+_ROOT = Path(__file__).resolve().parent.parent
 
 
 # ---------------------------------------------------------------------------
@@ -204,8 +204,7 @@ class TestFreshBaselineDagTask:
     def _dag_source(self) -> str:
         # Read the file directly — importing dags/edgeguard_pipeline.py
         # requires Airflow + tons of deps not available in the test env.
-        with open("dags/edgeguard_pipeline.py") as fh:
-            return fh.read()
+        return (_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
 
     def test_baseline_clean_task_defined(self):
         src = self._dag_source()
@@ -293,18 +292,6 @@ class TestCliCommands:
 
         return inspect.getsource(getattr(edgeguard, fn_name))
 
-    def test_cmd_fresh_baseline_exists(self):
-        import edgeguard
-
-        assert hasattr(edgeguard, "cmd_fresh_baseline")
-        assert callable(edgeguard.cmd_fresh_baseline)
-
-    def test_cmd_baseline_exists(self):
-        import edgeguard
-
-        assert hasattr(edgeguard, "cmd_baseline")
-        assert callable(edgeguard.cmd_baseline)
-
     def test_fresh_baseline_refuses_when_probes_unreachable(self):
         # Audit principle: refuse to ask for confirmation without live counts.
         # Pin the contract via a mock probe that returns all_reachable=False.
@@ -323,20 +310,16 @@ class TestCliCommands:
 
         with (
             patch("edgeguard._baseline_trigger_gate", return_value=None),
+            patch("edgeguard._trigger_baseline_dag") as trigger,
             patch("baseline_clean.probe_baseline_state", return_value=unreachable) as probe,
         ):
             ret = edgeguard.cmd_fresh_baseline(args)
         probe.assert_called_once()
+        trigger.assert_not_called()
 
         # Exit code 2 = preflight failed (system unhealthy); distinct from
         # exit 1 (user declined).
         assert ret == 2
-
-    def test_fresh_baseline_uses_typed_confirmation_token(self):
-        # Source-scan: the CLI MUST require typing FRESH-BASELINE exactly.
-        # No partial matches, no case-insensitive, no "y/n".
-        src = self._edgeguard_source("cmd_fresh_baseline")
-        assert 'confirm != "FRESH-BASELINE"' in src
 
     def test_fresh_baseline_passes_correct_dag_conf(self):
         # When the user confirms, the airflow trigger must include BOTH

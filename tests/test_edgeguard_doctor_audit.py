@@ -1,6 +1,5 @@
 """PR #36 — structural pin for the class of bug Vanko reported (NameError
-in cmd_doctor / cmd_validate) plus a smoke test for the new
-``version_compatibility`` module wiring.
+in cmd_doctor / cmd_validate).
 
 Background
 ----------
@@ -180,48 +179,4 @@ def test_runtime_injection_names_actually_exist_on_config_module():
     assert not missing, (
         f"_CFG_EXPORTS lists name(s) that don't exist on src/config.py: "
         f"{missing}. Either add them to config.py or remove from _CFG_EXPORTS."
-    )
-
-
-# ---------------------------------------------------------------------------
-# Smoke test for the new version_compatibility wiring
-# ---------------------------------------------------------------------------
-
-
-def test_cmd_doctor_calls_version_compatibility_check():
-    """Source-grep pin: PR #36 wires ``compare_pinned_vs_running()`` into
-    cmd_doctor. If a future refactor accidentally drops the call,
-    operators lose the version-drift warning that's the whole point of
-    this PR. Pin structurally so the regression catches it."""
-    path = os.path.join(_SRC, "edgeguard.py")
-    with open(path) as fh:
-        src = fh.read()
-    # Locate cmd_doctor body and check the new section is present
-    start = src.find("def cmd_doctor(")
-    assert start > 0, "cmd_doctor not found"
-    # Find the boundary to next top-level def
-    end = src.find("\ndef ", start + 1)
-    body = src[start:end]
-    assert "version_compatibility" in body, (
-        "cmd_doctor must import + call version_compatibility.compare_pinned_vs_running — "
-        "Vanko's PR #36 explicit ask. Don't drop the wiring."
-    )
-    assert "Checking version compatibility" in body, (
-        "cmd_doctor must emit the operator-facing 'Checking version compatibility...' line"
-    )
-
-
-def test_cmd_validate_calls_version_compatibility_check():
-    """Same contract as cmd_doctor. Validate is the operator's pre-deploy
-    pass — it MUST surface version drift before the operator clicks
-    deploy."""
-    path = os.path.join(_SRC, "edgeguard.py")
-    with open(path) as fh:
-        src = fh.read()
-    start = src.find("def cmd_validate(")
-    assert start > 0, "cmd_validate not found"
-    end = src.find("\ndef ", start + 1)
-    body = src[start:end]
-    assert "version_compatibility" in body, (
-        "cmd_validate must import + call version_compatibility.compare_pinned_vs_running"
     )

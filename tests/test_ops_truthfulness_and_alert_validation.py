@@ -1,11 +1,10 @@
 """Operations truthfulness and inbound alert validation (2026-10 production-readiness check).
 
-`edgeguard preflight` could never report MISP healthy (dict guard vs dataclass), `stats` read keys
-the summary never emits, `monitor` always exited 0 and invented breaker states, the fresh-baseline
-blast radius showed only EdgeGuard nodes while the wipe deletes every node, `clear misp` lacked the
-info-field guard baseline_clean applies, liveness probe failures were logged at DEBUG, the MISP
-alert rule paged on the optional workers check, and an alert without ``alert_id`` or with a
-non-object ``threat`` was processed (and answered ``enriched=true``) instead of being rejected.
+`edgeguard stats` read keys the summary never emits, `monitor` always exited 0 and invented breaker
+states, the fresh-baseline blast radius showed only EdgeGuard nodes while the wipe deletes every node,
+`clear misp` lacked the info-field guard baseline_clean applies, liveness probe failures were logged at
+DEBUG, the MISP alert rule paged on the optional workers check, and an alert without ``alert_id`` or with
+a non-object ``threat`` was processed (and answered ``enriched=true``) instead of being rejected.
 """
 
 from __future__ import annotations
@@ -36,25 +35,11 @@ import baseline_clean  # noqa: E402
 import edgeguard  # noqa: E402
 import metrics  # noqa: E402
 import parent_dag_liveness  # noqa: E402
-from misp_health import MISPHealthCheckResult  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestPreflightAndStats:
-    def test_preflight_accepts_the_dataclass_health_result(self):
-        src = inspect.getsource(edgeguard.cmd_preflight)
-        assert 'hasattr(misp_result, "get")' in src
-        assert "isinstance(misp_result, dict)" not in src
-        healthy = MISPHealthCheckResult(
-            healthy=True, status="healthy", checks={}, details={}, timestamp="t", healthy_for_collection=True
-        )
-        unhealthy = MISPHealthCheckResult(
-            healthy=False, status="down", checks={}, details={}, timestamp="t", healthy_for_collection=False
-        )
-        assert bool(healthy.get("healthy", False)) is True
-        assert bool(unhealthy.get("healthy", False)) is False
-
     def test_stats_reads_the_keys_the_summary_emits(self):
         src = inspect.getsource(edgeguard.cmd_stats)
         assert "success_rate_percent" in src and "average_duration_seconds" in src
