@@ -1,5 +1,6 @@
 """``merge_indicators_batch`` counts every item once: as merged or as an error (2026-12-25). A row without a usable
-key was an error and, with the rows sent, merged as well."""
+key was an error and, with the rows sent, merged as well. It is never sent: Neo4j refuses a MERGE on a null key, and
+with it the whole batch."""
 
 from __future__ import annotations
 
@@ -44,6 +45,18 @@ def test_every_item_is_counted_once(merge, ok, expected):
     run, _sent, outcome = merge
     outcome["ok"] = ok
     assert run([GOOD, *NO_KEY]) == expected
+
+
+@pytest.mark.parametrize("bad", [None, "", " ", "\t\n", "absent"])
+@pytest.mark.parametrize("field", ["indicator_type", "value"])
+def test_a_row_without_a_type_or_a_value_is_an_error_and_is_not_sent(merge, field, bad):
+    """One such row beside two good ones: the good ones are written, the other is counted as an error."""
+    run, sent, _outcome = merge
+    row = {"indicator_type": "ipv4", "value": "203.0.113.6", field: bad}
+    if bad == "absent":
+        del row[field]
+    assert run([GOOD, row, {**GOOD, "value": "203.0.113.7"}]) == (2, 1)
+    assert sent == [["203.0.113.5", "203.0.113.7"]]
 
 
 def test_a_batch_without_a_usable_row_is_not_sent(merge):

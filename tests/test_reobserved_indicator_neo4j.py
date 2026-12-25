@@ -12,6 +12,7 @@ a stored copy (2026-10, ``tests/test_attribution_single_actor_reports.py``): the
 runs leave each node with the union of its marks, a batch row without marks clears none, a held IOC keeps
 the pair of a pulse later edited to name several actors while the pulse's new IOC carries the mark, and
 the query build_relationships step 2d and the acceptance check read returns the marks of every node.
+Last, every enrichment field of an item reaches its own property of the node.
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
 ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
 """
@@ -221,3 +222,40 @@ def test_several_actor_marks_accumulate_on_the_indicator_and_the_step_2d_query_r
     assert marks == {"held.it.example": ["p10", "p7"], "other.it.example": ["p6"]}, "accumulated, never overwritten"
     assert pairs == ["Crutch::Turla::p6"], "the pair written while p6 named one actor stays; step 2d skips it"
     assert sorted(row["pulses"]) == ["p10", "p6", "p7"] and row["indicators"] == 2, "p6 through its new IOC"
+
+
+# Every enrichment field an item of any source can carry, each with a value no other field has.
+ENRICHMENT = {
+    "indicator_role": "C2",
+    "last_online": "2026-10-01",
+    "yara_rules": ["Rule_A"],
+    "sigma_rules": ["Suspicious service"],
+    "threat_label": "trojan.testmal",
+    "targeted_countries": ["Bulgaria"],
+    "malware_family": "testmal",
+    "malware_malpedia": "win.testmal",
+    "reference": "https://example.com/reference",
+    "reporter": "reporter-a",
+    "domain": "a.example.com",
+    "hostnames": ["host.example.com"],
+}
+
+
+def test_each_enrichment_field_reaches_its_own_node_property_and_stays(client, raw_driver):
+    """The API serves these fields from the node. One that is not written, or is filled from another field, shows
+    nothing or a wrong value; an item of a source that does not state a field must not clear it."""
+
+    def properties() -> dict:
+        with raw_driver.session() as session:
+            node = session.run("MATCH (i:Indicator {value: '203.0.113.77'}) RETURN i {.*} AS i").single()["i"]
+        return {key: node.get(key) for key in ENRICHMENT}
+
+    item = {"indicator_type": "ipv4", "value": "203.0.113.77", "zone": ["global"]}
+    with raw_driver.session() as session:  # the node the writer merges onto carries the test label
+        session.run(f"CREATE (:Indicator:{LABEL} {{indicator_type: 'ipv4', value: $value}})", value=item["value"])
+    assert client.merge_indicators_batch([{**item, **ENRICHMENT}], source_id="alienvault_otx") == (1, 0)
+    assert properties() == ENRICHMENT
+    blank = {key: type(value)() for key, value in ENRICHMENT.items()}
+    for later in (item, {**item, **blank}):
+        assert client.merge_indicators_batch([dict(later)], source_id="feodo_tracker") == (1, 0)
+        assert properties() == ENRICHMENT
