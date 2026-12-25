@@ -95,7 +95,7 @@ _GRAPHQL_REQUESTS = graphql_requests(graphql_api.schema)
 @pytest.mark.parametrize("field", sorted(_GRAPHQL_REQUESTS))
 def test_a_failed_query_is_an_error_in_every_graphql_field(monkeypatch, field):
     """GraphQL answers 200 also for a failed query, so the entry in ``errors`` is all that tells an outage from an
-    empty graph: without it a client would drop what it holds."""
+    empty graph: without it a client would drop what it holds. It does not name the server."""
     session = MagicMock()
     session.run.side_effect = ServiceUnavailable(_DRIVER_TEXT)
     monkeypatch.setattr(graphql_api, "_client", _fake_client(session))
@@ -107,6 +107,7 @@ def test_a_failed_query_is_an_error_in_every_graphql_field(monkeypatch, field):
         assert session.run.called, "the premise of the test: a query was sent"
         assert [error["path"] for error in body["errors"]] == [[field]], body
         assert not body["data"] or body["data"] == {field: None}, body
+        assert "graph.example.com" not in str(body) and "192.0.2.10" not in str(body)
 
 
 def _load_prod_module(monkeypatch, name: str):
