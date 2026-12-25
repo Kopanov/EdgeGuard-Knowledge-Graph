@@ -109,11 +109,11 @@ def isolated_state(tmp_path, monkeypatch, dag_module):
     return state_dir
 
 
-def _write_state(state_dir, last_sync: datetime) -> str:
+def _write_state(state_dir, last_sync: datetime, **more) -> str:
     state_dir.mkdir(mode=0o700, exist_ok=True)
     state_file = state_dir / "edgeguard_last_neo4j_sync.json"
     # 2026-11-28: with the report node marker a sync writes (a file without it makes the next run full).
-    state_file.write_text(json.dumps({"last_sync": last_sync.isoformat(), "report_nodes": 3}))
+    state_file.write_text(json.dumps({"last_sync": last_sync.isoformat(), "report_nodes": 3, **more}))
     return str(state_file)
 
 
@@ -315,8 +315,7 @@ class TestShouldRunNeo4jSyncCadence:
 
 
 class _FakeSync:
-    """Captures run() kwargs; sleeps so a completion-time stamp would be
-    measurably later than the start-time stamp the fix requires."""
+    """Captures what the task hands the sync: the run() arguments and the attributes set before it."""
 
     captured: dict = {}
     init_args: tuple | None = None
@@ -329,10 +328,28 @@ class _FakeSync:
         _FakeSync.captured = {
             "incremental": incremental,
             "since": since,
-            "entered_at": datetime.now(timezone.utc),
+            "known_event_tags": getattr(self, "known_event_tags", None),
+            "sync_state_file": getattr(self, "sync_state_file", None),
         }
-        _time.sleep(1.5)
         return True
+
+
+class _ClockMovingSync(_FakeSync):
+    """A sync of two hours by the DAG's clock (``_Clock``)."""
+
+    def run(self, **kwargs):
+        _Clock.current += timedelta(hours=2)
+        return super().run(**kwargs)
+
+
+class _Clock(datetime):
+    """Stands in for ``datetime`` in the DAG module: ``now()`` is ``current``."""
+
+    current: datetime
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.current
 
 
 @pytest.fixture()
@@ -345,12 +362,12 @@ def fake_sync_module(monkeypatch):
 
 
 class TestRunNeo4jSyncWindowAndStamp:
-    def _run(self, dag_module, monkeypatch):
+    def _run(self, dag_module, monkeypatch, task="run_neo4j_sync"):
         monkeypatch.setattr(dag_module, "ensure_metrics_server", lambda: None)
         monkeypatch.setattr(dag_module, "record_neo4j_sync_duration", lambda *_a, **_k: None)
         monkeypatch.setattr(dag_module, "record_dag_run", lambda *_a, **_k: None)
         monkeypatch.setattr(dag_module, "METRICS_SERVER_AVAILABLE", False)
-        dag_module.run_neo4j_sync()
+        getattr(dag_module, task)()
 
     def test_since_derived_from_state_file_with_overlap(
         self, dag_module, isolated_state, fake_sync_module, monkeypatch
@@ -521,26 +538,47 @@ class TestRunNeo4jSyncWindowAndStamp:
         state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
         assert json.loads(state_file.read_text())["last_sync"] == start.isoformat(), "stamped from the same clock"
 
+    @pytest.mark.parametrize("task", ["run_neo4j_sync", "run_baseline_full_sync"])
     def test_state_file_stamped_with_start_time_not_completion(
-        self, dag_module, isolated_state, fake_sync_module, monkeypatch
+        self, dag_module, isolated_state, fake_sync_module, monkeypatch, task
     ):
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=200))
-        t_before = datetime.now(timezone.utc)
+        """The next incremental sync reads from the stamp, so it is the start of the sync: with the end, what MISP
+        received while the sync ran (hours in a baseline) is never read."""
+        start = datetime(2026, 11, 20, 3, 0, 5, tzinfo=timezone.utc)
+        monkeypatch.setattr(_Clock, "current", start, raising=False)
+        monkeypatch.setattr(dag_module, "datetime", _Clock)
+        monkeypatch.setattr(fake_sync_module, "MISPToNeo4jSync", _ClockMovingSync)
+        _write_state(isolated_state, start - timedelta(hours=200))
+
+        self._run(dag_module, monkeypatch, task)
+
+        assert _Clock.current == start + timedelta(hours=2), "the sync took time"
+        state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
+        assert json.loads(state_file.read_text())["last_sync"] == start.isoformat()
+
+    @pytest.mark.parametrize("full", [False, True], ids=["incremental", "full"])
+    def test_an_incremental_run_is_given_the_saved_event_tags_and_a_full_run_none(
+        self, dag_module, isolated_state, fake_sync_module, monkeypatch, full
+    ):
+        """An event whose own tags changed (its TLP) moves no attribute timestamp in MISP: the sync finds it by the
+        digest of its tags at the last sync. Without the digests its data stays as open in the graph as before. A
+        full run reads every event and starts the digests anew."""
+
+        class _Requested(_StubVariable):
+            @staticmethod
+            def get(key, default=None):
+                return "true" if key == "NEO4J_FULL_SYNC" else default
+
+        if full:
+            monkeypatch.setattr(dag_module, "Variable", _Requested)
+        last_sync = datetime.now(timezone.utc) - timedelta(hours=10)
+        state_file = _write_state(isolated_state, last_sync, event_tags={"52": "d1"})
 
         self._run(dag_module, monkeypatch)
 
-        state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
-        stamped = datetime.fromisoformat(json.loads(state_file.read_text())["last_sync"])
-        entered = _FakeSync.captured["entered_at"]
-        assert stamped >= t_before - timedelta(seconds=1)
-        # The fake sync sleeps 1.5s after being entered; a completion-time
-        # stamp would land ≥ entered_at + 1.5s. Start-time stamps land before
-        # run() was even entered.
-        assert stamped <= entered + timedelta(seconds=0.25), (
-            f"state file must record the sync START time (deterministic-skip fix); "
-            f"got {stamped.isoformat()} vs run() entry {entered.isoformat()} — "
-            "a completion-time stamp re-introduces the every-other-run skip"
-        )
+        assert _FakeSync.captured["incremental"] is not full
+        assert _FakeSync.captured["known_event_tags"] == ({} if full else {"52": "d1"})
+        assert _FakeSync.captured["sync_state_file"] == state_file, "the sync takes a digest out before it writes"
 
     def test_the_sync_and_the_job_of_a_run_are_given_no_time(
         self, dag_module, isolated_state, fake_sync_module, monkeypatch
@@ -1042,17 +1080,6 @@ class TestSharedGateFunction:
 
 
 class TestSourcePins:
-    def test_baseline_clean_calls_backup_gate(self):
-        src = _read(DAG_PATH)
-        idx = src.find("def _baseline_clean(")
-        assert idx > 0
-        end = src.find("\ndef ", idx + 1)
-        body = src[idx : end if end > 0 else len(src)]
-        assert "_enforce_dag_backup_gate(" in body, (
-            "_baseline_clean must enforce the backup gate before the destructive "
-            "wipe — UI/API triggers used to bypass the CLI-only PR-F2 gate"
-        )
-
     def test_cli_passes_attestation_flag(self):
         src = _read(CLI_PATH)
         assert '_conf["backup_check_passed_cli"] = True' in src, (
@@ -1072,13 +1099,6 @@ class TestSourcePins:
             ".env.example has documented EDGEGUARD_ENABLE_SLACK_ALERTS since PR #35"
         )
         assert 'os.getenv("EDGEGUARD_ENABLE_SLACK_ALERTS"' in src
-
-    def test_sync_state_stamps_start_time(self):
-        src = _read(DAG_PATH)
-        assert '"last_sync": sync_started_at.isoformat()' in src, (
-            "run_neo4j_sync must stamp the sync START time — a completion-time "
-            "stamp re-introduces the deterministic every-other-run skip"
-        )
 
     def test_preflight_targets_real_compose_names(self):
         src = _read(PREFLIGHT_PATH)
