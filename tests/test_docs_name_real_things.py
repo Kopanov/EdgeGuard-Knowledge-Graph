@@ -1,5 +1,6 @@
-"""The operator documents name commands, settings, alerts, log markers and containers. Each name is checked against
-the code it comes from, so a renamed or removed one cannot stay in the text an operator follows."""
+"""The operator documents name commands, options, settings, alerts, log markers and files. Each name is checked against
+the code it comes from, so a renamed or removed one cannot stay in the text an operator follows. The containers a
+document names are checked in ``test_architecture_flow_pins.py``."""
 
 from __future__ import annotations
 
@@ -58,11 +59,12 @@ def _alerts() -> List[dict]:
 
 @pytest.mark.parametrize("doc", DOCS)
 def test_a_setting_a_document_names_is_read(doc, program):
-    """A setting nothing reads is set without any effect, and nothing tells the operator."""
+    """A setting nothing reads is set without any effect. One that only a test or ``.env.example`` still names is not
+    read either."""
     lines = [line for line in _text(doc).splitlines() if not re.search(r"(are|is) (not|no longer) read", line)]
     named = set(re.findall(r"\b(?:EDGEGUARD|MISP|NEO4J)_[A-Z0-9_]*[A-Z0-9]\b(?![*_.])", "\n".join(lines)))
     assert named, "the document names settings"
-    assert sorted(name for name in named if not re.search(rf"\b{name}\b", program)) == []
+    assert sorted(named - set(re.findall(r"\b[A-Z][A-Z0-9_]+\b", program))) == []
 
 
 def test_every_setting_of_the_push_to_misp_is_in_the_tuning_guide():
@@ -89,14 +91,6 @@ def test_a_log_marker_the_runbook_searches_for_is_logged(program):
     assert len(markers) > 20
     # the collectors put their own label before some, as in ``[%s-UPDATE]``
     assert sorted(m for m in markers if m not in program and f"[%s-{m.split('-', 1)[1]}]" not in program) == []
-
-
-@pytest.mark.parametrize("doc", DOCS)
-def test_a_container_a_command_names_is_in_the_stack(doc):
-    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"].values()
-    names = {service.get("container_name") for service in services}
-    docker = r"\bdocker (?:logs|exec|restart|inspect|stop|start)(?: -{1,2}[\w=-]+)* (edgeguard[\w-]*)"
-    assert {name for part in _code_parts(doc) for name in re.findall(docker, part)} <= names
 
 
 def _edgeguard_commands() -> List[Tuple[str, str]]:
