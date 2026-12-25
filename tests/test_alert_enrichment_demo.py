@@ -143,7 +143,7 @@ class _Graph:
             return _Result(
                 [
                     {
-                        "indicator": {"value": _INDICATOR, "zone": ["energy"], "confidence_score": 0.6},
+                        "indicator": {"value": _INDICATOR, "zone": self.stored_zone, "confidence_score": 0.6},
                         "first_seen": "2026-09-01T00:00:00+00:00",
                         "last_seen": "2026-10-01T00:00:00+00:00",
                     }
@@ -519,6 +519,16 @@ class TestEnrichAlertReadOnly:
         assert response.enrichment["sectors_affected"] == ["energy"]
         assert response.enrichment["cross_zone_detected"] is False
         assert not [text for text in response.enrichment["recommendations"] if "Cross-zone" in text]
+
+    def test_the_sectors_stay_names_when_a_later_query_fails(self):
+        """The indicator's zones are a list. The last query sets the whole answer again, so only an answer that ends
+        earlier shows how they were added."""
+        graph = _Graph()
+        graph.stored_zone = ["energy", "finance"]
+        graph.enrichment_error, graph.fails_at = ServiceUnavailable(_DRIVER_TEXT), "as malware_list"
+        response, _stored = _answer(graph, "process_alert")
+        assert response.enriched is False
+        assert response.enrichment["sectors_affected"] == ["energy", "finance"]
 
     def test_the_callers_payload_is_not_modified(self):
         payload = _alert("198[.]51.100.7")

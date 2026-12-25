@@ -590,9 +590,10 @@ class AlertProcessor:
                     enrichment["last_updated"] = _iso_str(indicator_record.get("last_seen"))
 
                     # Add zone from indicator if different from alert
-                    ind_zone = ind_data.get("zone")
-                    if ind_zone and ind_zone not in enrichment["sectors_affected"]:
-                        enrichment["sectors_affected"].append(ind_zone)
+                    stored = ind_data.get("zone") or []
+                    for ind_zone in stored if isinstance(stored, list) else [str(stored)]:
+                        if ind_zone not in enrichment["sectors_affected"]:
+                            enrichment["sectors_affected"].append(ind_zone)
                 elif not read_only:
                     # 2026-12-24 (S5): ``process_alert`` has just recorded the alert, so a value no source reported
                     # is found: the indicator the alert created. One EdgeGuard holds from restricted records only

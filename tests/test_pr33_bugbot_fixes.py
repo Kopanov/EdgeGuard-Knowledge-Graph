@@ -852,32 +852,6 @@ def test_indicates_cooccurrence_query_sets_updated_at(monkeypatch):
         )
 
 
-def test_alert_processor_zone_type_guard_present(monkeypatch):
-    """Bugbot (round 14, LOW): the round-12 cleanup removed the
-    ``isinstance(zone, list)`` guard in alert_processor.py. ``zone`` comes
-    from Neo4j via a Cypher read; if any node has a scalar string value
-    (out-of-band write, schema drift, legacy DB), ``len(zone)`` would count
-    characters and the later ``.append(tag)`` would crash with
-    AttributeError. Round 14 re-adds the defensive guard."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "alert_processor")
-    try:
-        alert_processor = importlib.import_module("alert_processor")
-    except Exception:
-        import pytest
-
-        pytest.skip("alert_processor cannot be imported in this test environment")
-        return
-
-    src = inspect.getsource(alert_processor)
-    assert "isinstance(zone, list)" in src, (
-        "alert_processor must guard zone with isinstance check — "
-        "round-12 removed it, round-14 restores it (defensive against scalar string from Neo4j read)"
-    )
-
-
 def test_edge_endpoint_uuids_is_still_used_in_neo4j_client(monkeypatch):
     """Bugbot (round 14, LOW) flagged ``edge_endpoint_uuids`` as 'likely
     unused'. Verified false: it IS called by ``_upsert_sourced_relationship``

@@ -112,7 +112,7 @@ def test_every_natural_key_label_has_a_unique_constraint(monkeypatch):
 
 
 def test_merge_key_dict_matches_natural_keys_for_every_helper(monkeypatch):
-    """B2: every node-merge helper in ``Neo4jClient`` (e.g. ``merge_indicator``,
+    """B2: every node-merge helper in ``Neo4jClient`` (e.g. ``merge_cve``,
     ``merge_resilmesh_user``, ``create_alert_node``) must construct the
     natural-key dict for ``compute_node_uuid`` using EXACTLY the fields
     declared in ``_NATURAL_KEYS[label]``.

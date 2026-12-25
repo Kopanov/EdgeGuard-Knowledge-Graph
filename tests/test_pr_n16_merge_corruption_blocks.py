@@ -54,8 +54,8 @@ MITRE merge helpers.
 
 PR-N15 added ``_execute_batch_with_retry`` for ``merge_indicators_batch``
 and ``merge_vulnerabilities_batch``. But the single-item paths
-(``merge_indicator``, ``merge_malware``, ``merge_actor``,
-``merge_technique``, ``merge_tactic``, ``merge_tool``, ``merge_cve``,
+(``merge_malware``, ``merge_actor``, ``merge_technique``,
+ ``merge_tactic``, ``merge_tool``, ``merge_cve``,
 ``merge_vulnerability``, topology mergers) all route through
 ``merge_node_with_source`` which had NO retry decorator.
 

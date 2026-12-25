@@ -1093,4 +1093,5 @@ def test_every_live_test_file_runs_in_ci():
     """A live file skips without a database, so one that the integration job does not name never runs."""
     runs = " ".join(str(s.get("run", "")) for s in _workflow("ci.yml")["jobs"]["neo4j-integration"]["steps"]).split()
     live = {f"tests/{path.name}" for path in Path(__file__).parent.glob("test_*_neo4j.py")}
+    live.add("tests/test_cypher_query_catalog.py")  # the one live file with another name
     assert len(live) > 50 and live - set(runs) == set()

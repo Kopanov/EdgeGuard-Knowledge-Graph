@@ -557,12 +557,12 @@ class TestWriters:
         assert ia.aging_set_clause("n") in query
 
     @pytest.mark.parametrize("source_id", ["stix_import", "virustotal"])
-    def test_a_single_write_without_a_report_records_none(self, source_id):
-        """A ``merge_indicator`` write without a MISP report applies the same rule with no report time
-        (a new node ages from first_imported_at); 2026-11-28: its one row of the batch statement."""
+    def test_a_write_without_a_report_records_none(self, source_id):
+        """A write without a MISP report applies the same rule with no report time (a new node ages from
+        first_imported_at)."""
         client, session = _capturing_client()
-        client.merge_indicator(
-            {"indicator_type": "ipv4", "value": "203.0.113.41", "zone": ["global"], "tag": source_id},
+        client.merge_indicators_batch(
+            [{"indicator_type": "ipv4", "value": "203.0.113.41", "zone": ["global"], "tag": source_id}],
             source_id=source_id,
         )
         merge = next(c for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0])
@@ -732,7 +732,7 @@ class TestTheTimeNeverMovesBackwards:
         assert ia.evaluated_at_expr("n", ia.DATABASE_TIME) in clause
         assert "$" not in clause, "no parameter in the rule of a write"
         source = (_SRC / "neo4j_client.py").read_text()
-        # the batch (2026-11-28: also merge_indicator's) and merge_node_with_source's Indicator branch
+        # the batch and merge_node_with_source's Indicator branch
         assert source.count('aging_set_clause("n")') == 2
         assert source.count('aging_set_clause("i")') == 1  # the alert path's second statement
         # No aging-time parameter reaches the writers (``as_of=``, ``$as_of``, ``as_of_time``, a positional

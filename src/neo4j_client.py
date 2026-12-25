@@ -650,7 +650,7 @@ BATCH_SIZE = 1000  # Maximum items per batch
 # Keep in sync with ResilMesh model CSVs (monorepo):
 #   ../data model - general/Neo4j/neo4j_nodes_properties.csv
 #   ../data model - general/Neo4j/neo4j_relationships_properties.csv
-# CI: ``tests/test_neo4j_csv_model_alignment.py`` (skipped if CSV path missing).
+# CI: ``tests/test_neo4j_csv_model_alignment.py`` (against ``tests/fixtures/resilmesh_model_names.json``).
 #
 # Covers: (1) merge_node_with_source / _merge_cvss_node / apply_sector_labels / get_stats,
 # (2) every MERGE/MATCH primary label in this module (ResilMesh topology + alerts).
