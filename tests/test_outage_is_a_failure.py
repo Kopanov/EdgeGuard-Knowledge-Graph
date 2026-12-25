@@ -94,7 +94,13 @@ body { font-family: Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif, monospa
 code { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, x, y }
 </style></head><body>We are down, sorry, back soon, thank you, all the best, the team</body></html>
 """
+PAGE_WITH_IMAGES = """<!DOCTYPE html>
+<html><body><img src="logo.png" srcset="https://www.example.org/logo-300x200.png 300w,
+https://a.example/1.png 1x, https://a.example/2.png 2x, https://a.example/3.png 3x, https://a.example/4.png 4x,
+1, 2, https, 4, 5"></body></html>
+"""
 ERROR_TEXT = '{"error":"rate limited","code":1,"retry":60,"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}'
+ERROR_WITH_HTTP = '{"error":"rate limited","code":1,"http_status":429,"retry":60,"a":1,"b":2,"c":3,"d":4,"e":5}'
 OUTAGES: Dict[str, Any] = {
     "read timeout": requests.exceptions.ReadTimeout("read timed out"),
     "connection refused": requests.exceptions.ConnectionError("connection refused"),
@@ -104,7 +110,9 @@ OUTAGES: Dict[str, Any] = {
     "HTTP 302": _answer(302, "", {"Location": "https://elsewhere.example/"}),
     "a maintenance page": _answer(200, HTML),
     "a page with commas in it": _answer(200, STYLED_HTML),
+    "a page with image lists in it": _answer(200, PAGE_WITH_IMAGES),
     "an error with commas in it": _answer(200, ERROR_TEXT),
+    "an error that names http": _answer(200, ERROR_WITH_HTTP),
     "an empty body": _answer(200, ""),
 }
 
@@ -173,6 +181,17 @@ def test_an_outage_is_never_a_run_that_found_nothing(web, feed, answer):
     collector = FEEDS[feed]()
     assert _outcome(collector) in ("failed", "outage")
     assert web["calls"] >= 1, "the source was asked"
+
+
+@pytest.mark.parametrize("feed", ["feodo", "malwarebazaar", "sslbl", "urlhaus"])
+def test_another_page_counts_toward_the_breaker(web, feed):
+    """Not as a success of the source, which would keep the breaker closed: after three it is not asked again."""
+    web["answer"] = OUTAGES["a page with commas in it"]
+    for _run in range(3):
+        assert _outcome(FEEDS[feed]()) in ("failed", "outage")
+    web["calls"] = 0
+    _outcome(FEEDS[feed]())
+    assert web["calls"] == 0
 
 
 @pytest.mark.parametrize("body", [{}, {"error": "try later"}, [], "text", None], ids=repr)

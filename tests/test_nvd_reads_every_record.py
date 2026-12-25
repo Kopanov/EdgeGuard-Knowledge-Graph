@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -109,41 +109,92 @@ def test_an_answer_of_no_records_that_is_wrong_loses_no_window(monkeypatch, at, 
     assert run.asked.count(at) == times + 1 and run.checkpoint["completed"] is True
 
 
+def _wrong_twice_everywhere(wrong=(0, TOTAL)):
+    """Two empty answers for every page before the right one, *wrong* being what they count."""
+    tries: Dict[int, int] = {}
+
+    def page(start, limit, day):
+        tries[start] = tries.get(start, 0) + 1
+        return ([], wrong[tries[start] - 1]) if tries[start] < 3 else (_records(start, min(500, limit), day), TOTAL)
+
+    return page
+
+
+@pytest.mark.parametrize("wrong", [(0, 0), (TOTAL, TOTAL), (0, TOTAL)])
+def test_each_page_has_its_own_three_tries(monkeypatch, wrong):
+    run = _Run(monkeypatch, _wrong_twice_everywhere(wrong))
+    assert run.asked == [start for start in range(0, TOTAL, 500) for _try in range(3)]
+    assert len(set(run.pushed)) == TOTAL == len(run.pushed) and run.checkpoint["completed"] is True
+
+
+def test_a_window_read_again_has_its_three_tries_again(monkeypatch):
+    """The count falls with an empty page (its third answer), and the first page of the second read is empty twice."""
+    answers = [([], TOTAL), ([], TOTAL), ([], 0), ([], 0), ([], 0)]
+    run = _Run(monkeypatch, lambda s, n, day: answers.pop(0) if answers else (_records(s, n, day), TOTAL))
+    assert run.asked == [0] * 6 + [2000]
+    assert len(set(run.pushed)) == TOTAL and run.checkpoint["completed"] is True
+
+
+@pytest.mark.parametrize("counts", [(TOTAL, TOTAL, 0), (0, TOTAL, 0)])
+def test_a_count_nvd_gave_with_an_empty_page_is_not_forgotten(monkeypatch, counts):
+    """Three empty answers, one of which counts records: the window is asked for again, not closed as empty."""
+    empty = list(counts)
+    run = _Run(monkeypatch, lambda s, n, day: ([], empty.pop(0)) if empty else (_records(s, n, day), TOTAL))
+    assert len(set(run.pushed)) == TOTAL == len(run.pushed) and run.checkpoint["completed"] is True
+
+
 def test_no_records_from_a_window_that_gave_some_fails_the_baseline(monkeypatch, caplog):
     with pytest.raises(nc.NvdBatchFetchError):
         _Run(monkeypatch, lambda start, limit, day: (_records(start, limit, day), TOTAL) if start == 0 else ([], 0))
-    assert "NVD counted 2500 records in the window and returned none from startIndex 2000 on" in caplog.text
+    assert "NVD's count of the window fell from 2500 to 0 while it was read, 3 times in a row" in caplog.text
 
 
 class _Leaving:
-    """A window of ``TOTAL`` records that *gone* of the first page leave after it was read (*again*: and as many
-    during the next request)."""
+    """A window of *total* records in pages of at most *size*; before request *at* the *gone* records from
+    position *first* on leave it (*again*: and as many before every request after that one)."""
 
-    def __init__(self, gone: int, again: bool = False):
-        self.gone, self.again, self.left = gone, again, 0
-        self.asked: List[Tuple[int, int]] = []
+    def __init__(self, gone: int, at: int = 1, size: int = 2000, total: int = TOTAL, first: int = 0, again=False):
+        self.gone, self.at, self.size, self.first, self.again = gone, at, size, first, again
+        self.ids = list(range(total))
+        self.asked: List[int] = []
 
     def __call__(self, start, limit, day):
-        self.asked.append((start, limit))
-        if len(self.asked) == 2 or (self.again and len(self.asked) == 3):
-            self.left += self.gone
-        rows = _records(0, TOTAL, day)[self.left :]
-        return rows[start : start + limit], len(rows)
+        if len(self.asked) == self.at or (self.again and len(self.asked) > self.at):
+            del self.ids[self.first : self.first + self.gone]
+        self.asked.append(start)
+        rows = self.ids[start : start + min(limit, self.size)]
+        return [_records(n, 1, day, total=n + 1)[0] for n in rows], len(self.ids)
 
 
-@pytest.mark.parametrize("gone", [1, 40])
-def test_records_that_leave_a_window_take_none_of_the_others_with_them(monkeypatch, gone):
-    window = _Leaving(gone)
+@pytest.mark.parametrize(
+    "window, first_read",
+    [
+        (_Leaving(1), [0, 2000]),
+        (_Leaving(40), [0, 2000]),
+        (_Leaving(600, at=3, size=500), [0, 500, 1000, 1500]),  # short pages, more records than one of them
+        (_Leaving(40, at=2, size=20, total=200), [0, 20, 40]),
+        (_Leaving(1, total=2001), [0, 2000, 2000, 2000]),  # the count falls to the page boundary
+        (_Leaving(1, total=2001, first=2000), [0, 2000, 2000, 2000]),  # so does it when the last record leaves
+    ],
+    ids=["one", "forty", "short pages", "very short pages", "to the boundary", "the last one"],
+)
+def test_records_that_leave_a_window_take_none_of_the_others_with_them(monkeypatch, window, first_read):
+    """Those behind them move past the page boundary: the window is read again from its start."""
     run = _Run(monkeypatch, window)
-    assert len(set(run.pushed)) == TOTAL == len(run.pushed), "those behind them moved past the page boundary"
-    assert window.asked[2] == (2000 - gone, gone)
+    stayed = {f"CVE-2026-{n:05d}" for n in window.ids}
+    assert stayed <= set(run.pushed) and len(set(run.pushed)) == len(run.pushed)
+    # the first read ends where the count fell; the second has no gap
+    size = min(2000, window.size)
+    assert window.asked == first_read + list(range(0, len(stayed), size))
     assert run.status["success"] is True and run.checkpoint["completed"] is True
 
 
 def test_a_window_that_keeps_losing_records_fails_the_baseline(monkeypatch, caplog):
+    window = _Leaving(5, again=True)
     with pytest.raises(nc.NvdBatchFetchError):
-        _Run(monkeypatch, _Leaving(5, again=True))
-    assert "NVD's count of the window fell by 5 to 2495 records" in caplog.text
+        _Run(monkeypatch, window)
+    assert window.asked == [0, 2000] * nc.NVD_WINDOW_READS
+    assert "[NVD-WINDOW-ABORT]" in caplog.text and "3 times in a row" in caplog.text
 
 
 @pytest.mark.parametrize("from_index", [0, 2000])
@@ -197,6 +248,34 @@ def test_the_kev_sweep_reads_every_record_too(monkeypatch, size):
     with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
         found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
     assert len({r["cve"]["id"] for r in found}) == TOTAL
+
+
+def test_each_page_of_the_kev_sweep_has_its_own_three_tries(monkeypatch):
+    monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "true")
+    monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+    page = _wrong_twice_everywhere()
+
+    def fetch(_self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
+        rows, total = page(start_index, limit, "2020-01-01T00:00:00.000")
+        return {"vulnerabilities": rows, "totalResults": total}
+
+    with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
+        found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
+    assert len(found) == TOTAL
+
+
+def test_records_that_leave_the_kev_list_while_it_is_read_are_named(monkeypatch, caplog):
+    monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "true")
+    monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+    listed = _Leaving(40)
+
+    def fetch(_self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
+        rows, total = listed(start_index, limit, "2020-01-01T00:00:00.000")
+        return {"vulnerabilities": rows, "totalResults": total}
+
+    with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
+        nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
+    assert "[NVD-KEV-SWEEP] NVD counted 2500 KEV records and returned 2460" in caplog.text
 
 
 @pytest.mark.parametrize("wrong, requests, records", [(1, 3, TOTAL), (2, 4, TOTAL), (3, 3, 0)])

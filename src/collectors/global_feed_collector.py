@@ -595,9 +595,12 @@ class ThreatFoxCollector:
 
 
 def _urlhaus_url(parts: List[str]) -> str:
-    """The URL a line of the URLhaus export names (its third column); empty when it names none."""
-    value = parts[2].strip() if len(parts) >= 5 else ""
-    return value if value.startswith("http") else ""
+    """The URL a row of the URLhaus export names (its third column); empty for a line that is no row. A row starts
+    with URLhaus's number for the URL: a page or an error text can have ``http`` after its second comma too."""
+    if len(parts) < 5 or not parts[0].strip().isdigit():
+        return ""
+    value = parts[2].strip()
+    return value if value.startswith(("http://", "https://")) else ""
 
 
 class URLhausCollector:
@@ -716,7 +719,7 @@ class URLhausCollector:
                 if not any(_urlhaus_url(parts) for parts in rows) and not feed_has_header(raw_text, "id"):
                     # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty
                     # body) was a run that found 0 URLs. An empty export still holds its header, and a
-                    # line with commas in it is no row: a row names a URL.
+                    # line with commas in it is no row (``_urlhaus_url``).
                     raise UnexpectedFeedAnswer("the download is not the export (no URL, no 'id' header)")
                 if cap is not None and listed > cap:
                     rows = newest_first(rows, lambda parts: feed_time(parts[1]) if len(parts) > 1 else None)[:cap]

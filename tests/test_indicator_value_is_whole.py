@@ -18,6 +18,7 @@ if str(_SRC) not in sys.path:
 
 from misp_fakes import FakeMisp  # noqa: E402
 
+import graph_member_keys  # noqa: E402
 import report_records  # noqa: E402
 from collectors import misp_writer, otx_collector  # noqa: E402
 from collectors.collector_utils import status_after_misp_push  # noqa: E402
@@ -86,22 +87,31 @@ def test_a_value_that_is_never_sent_fails_no_run(writer, monkeypatch, caplog, go
 
 
 def test_a_payload_without_values_still_fails_the_run(writer, monkeypatch, caplog):
-    sent, status = _push(writer, monkeypatch, [_url(MAX_ATTR_VALUE_BYTES + 1), "\x00", "\x00", _url(30)])
+    """The values over the limit are left out of the share: two of the other three hold none."""
+    too_long = [_url(MAX_ATTR_VALUE_BYTES + 1), _url(MAX_ATTR_VALUE_BYTES + 2)]
+    sent, status = _push(writer, monkeypatch, [*too_long, "\x00", "\x00", _url(30)])
     assert sent == [_url(30)]
-    assert status["success"] is False and status["failed"] == 2, "two of the three others hold no value"
-    assert writer.last_push_unstored_items == [1, 2]
+    assert status["success"] is False and status["failed"] == 2
+    assert writer.last_push_unstored_items == [2, 3]
     assert "2 indicator with an empty value" in caplog.text
 
 
-@pytest.mark.parametrize("cap", [MAX_ATTR_VALUE_BYTES, 2 * MAX_ATTR_VALUE_BYTES])
-def test_the_record_keeps_every_value_the_push_sends(monkeypatch, cap):
-    """The record's own limit is the setting, not a number of its own."""
-    for module in (misp_writer, report_records):
-        monkeypatch.setattr(module, "MAX_ATTR_VALUE_BYTES", cap)
-    values = sorted([_url(30), _url(cap), _url(cap + 1), _url(cap // 2 + 100, "é")])
-    sent = [v for v in values if misp_writer.whole_indicator_value(v)]
-    assert _url(cap) in sent and len(sent) == 2
-    assert report_records._pairs([["url", v] for v in values]) == [["url", v] for v in sent]
+@pytest.mark.parametrize("written, read", [(4096, 4096), (8192, 8192), (8192, 4096), (4096, 2048)])
+def test_the_record_keeps_every_value_the_push_sends_and_reads_under_any_setting(monkeypatch, written, read):
+    """A record written under a larger setting stays readable: one long value must not cost the whole report."""
+    monkeypatch.setattr(misp_writer, "MAX_ATTR_VALUE_BYTES", written)
+    sent = sorted([_url(30), _url(written)])
+    pulse = {
+        "id": "p1",
+        "name": "x",
+        "indicators": [{"type": "URL", "indicator": v} for v in [*sent, _url(written + 1)]],
+    }
+    pairs = otx_collector._record_pairs(pulse, lambda _type, _value: "url")
+    content = report_records.render_content(report_records.otx_pulse_record(pulse, pairs))
+    for module in (misp_writer, graph_member_keys):
+        monkeypatch.setattr(module, "MAX_ATTR_VALUE_BYTES", read)
+    record = report_records.record_from_content(content)
+    assert record is not None and record["indicators"] == [["url", v] for v in sent]
 
 
 def test_the_pulse_record_names_what_was_sent():

@@ -2754,7 +2754,7 @@ async def admin_query(
 # a low severity. A word another word can hold counts only on its own (or with the endings and field names people
 # write: "ipv4s", "ip_addresses", "apt29", "highest"); the others count anywhere ("subdomains", "cvss_score").
 _ASKS_FOR_CVES = re.compile(r"cve|cvss|vulnerabilit(?:y|ies)")
-_ASKS_FOR_ACTORS = re.compile(r"(?<![a-z])(?:threat)?actors?(?![a-z])|(?<![a-z])apts?(?![a-z])|threat[ _-]?group")
+_ASKS_FOR_ACTORS = re.compile(r"(?<![a-z])(?:threat)?actor|(?<![a-z])apts?(?![a-z])|(?:threat|apt)[ _-]?group")
 _ASKS_FOR_IPS = re.compile(r"(?<![a-z])ip(?:v?[46])?(?:s|addr(?:ess(?:es)?)?)?(?![a-z])")
 _ASKS_FOR_DOMAINS = re.compile(r"domain")
 _ASKS_FOR_HASHES = re.compile(r"hash")

@@ -1637,6 +1637,7 @@ class TestRealBreakageStillFails:
             ("apt28, fancy bear", False),
             ("apt28 and fancy bear", False),
             ("sandworm team & turla", False),
+            ("sandworm team && turla", False),
             ("apt28; turla", False),
             ("lazarus group / apt38", False),
             ("apt28 and russian hackers", False),  # one name and a description: the sync writes "apt28"
