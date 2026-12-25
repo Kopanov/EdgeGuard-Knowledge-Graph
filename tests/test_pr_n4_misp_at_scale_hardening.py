@@ -134,14 +134,8 @@ class TestPushItemsHasAdaptiveScalingSourcePins:
         assert "self._misp_push_consecutive_failures = 0" in src
 
     def test_backoff_cooldown_call_present(self):
-        """When threshold hit, must sleep for the cooldown duration.
-
-        PR-N4 round 2 (Logic Tracker #1 / Prod Readiness #3): the
-        cooldown is now CHUNKED (30s steps with liveness-callback
-        between) rather than a single ``time.sleep(_backoff_cooldown_sec)``
-        — see test_cooldown_is_chunked_with_liveness for the round-2
-        pin. This test pins the existence of the cooldown logic via
-        the cooldown-var reference + chunked-sleep loop."""
+        """When threshold hit, must sleep for the cooldown duration, in steps (what happens between the
+        steps: ``test_pr_f6_parent_dag_liveness.py::TestARunThatEndedStopsItsCollector``)."""
         src = self._read()
         # The cooldown variable must still drive a sleep loop
         assert "_backoff_cooldown_sec" in src
@@ -653,9 +647,6 @@ class TestBugbotRound2Fixes:
               successes (not on a single success — that masked flapping)
       Fix #4  Promote ``_consecutive_failures`` to instance variable so
               it persists across push_items calls
-      Fix #5  Chunked cooldown sleep + liveness check between chunks
-              (single ``time.sleep(300)`` blocked DAG-failure detection
-              for 5 min)
       Fix #6  Validate ``HUGE > LARGE``; auto-swap + WARN if inverted
       Fix #7  Update push_queue type annotation to 4-tuple
       Fix #8  Sanitize ``event_id`` in log output (strip non-printable
@@ -847,27 +838,6 @@ class TestBugbotRound2Fixes:
         )
         # And the defensive hasattr-init pattern must be present
         assert 'hasattr(self, "_misp_push_consecutive_failures")' in src
-
-    # -- Fix #5 ---------------------------------------------------------
-
-    def test_cooldown_is_chunked_with_liveness(self):
-        """The cooldown sleep must be chunked (≤30s steps) with the
-        liveness callback called between chunks — single 5-min
-        ``time.sleep(_backoff_cooldown_sec)`` blocked sibling DAG
-        failure detection."""
-        src = self._src()
-        # The chunked-loop pattern
-        assert "while _slept < _backoff_cooldown_sec:" in src
-        # Liveness callback called inside the loop
-        chunk_idx = src.find("while _slept < _backoff_cooldown_sec:")
-        assert chunk_idx != -1
-        chunk_body = src[chunk_idx : chunk_idx + 600]
-        assert "_liveness_cb_in_cooldown" in chunk_body
-        # The single bare time.sleep(_backoff_cooldown_sec) must be gone
-        assert "time.sleep(_backoff_cooldown_sec)" not in src, (
-            "Round-2 Fix #5 regression: cooldown must be chunked, not "
-            "a single time.sleep that blocks for the full duration"
-        )
 
     # -- Fix #6 ---------------------------------------------------------
 

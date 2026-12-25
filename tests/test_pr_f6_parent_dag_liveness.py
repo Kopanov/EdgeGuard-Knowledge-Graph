@@ -29,22 +29,27 @@ What these tests pin
     the parent is dead
   - The callback is rate-limited (throttle window) so high-frequency
     batch pushes don't hammer the Airflow API
-  - ``MISPWriter.push_items`` calls the callback between batches
-  - Source-pin: ``run_baseline_collector`` installs the callback
-    from the Airflow context
+  - A baseline collector whose DAG run ended stops before its next batch,
+    also while the writer waits for a failing MISP
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-sys.path.insert(0, "src")
-sys.path.insert(0, "dags")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "dags"))
 
+from misp_fakes import FakeMisp  # noqa: E402
+from stub_cleanup import dag_module_import  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # make_liveness_callback — the closure factory
@@ -292,39 +297,130 @@ class TestBugbotLOWRegressions:
 
 
 # ---------------------------------------------------------------------------
-# MISPWriter integration — the callback fires between batches
+# A baseline run that ended stops its collectors
 # ---------------------------------------------------------------------------
+
+RUN = {"dag_id": "edgeguard_baseline", "run_id": "manual__2026-12-25T08:00:00+00:00"}
+
+
+def _items(n):
+    return [
+        {"indicator_type": "ipv4", "value": f"192.0.2.{i}", "tag": "urlhaus", "zone": ["global"]}
+        for i in range(1, n + 1)
+    ]
+
+
+@pytest.fixture
+def airflow_run(monkeypatch):
+    """The state Airflow reports for ``RUN``; every request for another run is an error."""
+    state = {"state": "running"}
+
+    def get(path, *_args, **_kwargs):
+        assert path == "/dags/edgeguard_baseline/dagRuns/manual__2026-12-25T08%3A00%3A00%2B00%3A00", path
+        return dict(state)
+
+    monkeypatch.setattr("airflow_client._get", get)
+    monkeypatch.setenv("EDGEGUARD_PARENT_DAG_LIVENESS_CHECK", "true")
+    monkeypatch.setenv("EDGEGUARD_LIVENESS_CHECK_INTERVAL_SEC", "0")  # ask before every batch
+    return state
+
+
+@pytest.fixture
+def quick_push(monkeypatch, tmp_path):
+    """No throttle pause; the sleeps are recorded instead of slept."""
+    from collectors import misp_writer
+
+    slept = []
+    monkeypatch.setenv("EDGEGUARD_MISP_BATCH_THROTTLE_SEC", "0")
+    monkeypatch.setenv("EDGEGUARD_MISP_EVENT_LOCK_PATH", str(tmp_path / "event.lock"))
+    for name in ("EDGEGUARD_MISP_BACKOFF_THRESHOLD", "EDGEGUARD_MISP_BACKOFF_COOLDOWN_SEC"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(misp_writer.time, "sleep", slept.append)
+    return slept
+
+
+class TestARunThatEndedStopsItsCollector:
+    """Airflow does not end the process of a failed or cancelled run: without the check the collector writes to
+    MISP for hours, also after the next run has wiped it."""
+
+    @pytest.fixture
+    def dag(self, monkeypatch):
+        with dag_module_import():
+            module = importlib.import_module("edgeguard_pipeline")
+        monkeypatch.setattr(module, "ensure_metrics_server", lambda: None)
+        monkeypatch.setattr(module, "is_collector_enabled_by_allowlist", lambda _name: True)
+        return module
+
+    @pytest.mark.parametrize("ended", [True, False])
+    def test_a_baseline_collector_stops_before_its_next_batch(self, dag, airflow_run, quick_push, monkeypatch, ended):
+        """The collector ends as skipped, without the alert of a crash; while the run is alive it pushes everything."""
+        import baseline_lock
+        from collectors.collector_utils import make_status
+
+        assert baseline_lock.acquire_baseline_lock(holder=RUN) is True
+        alerts = []
+        monkeypatch.setattr(dag, "send_slack_alert", lambda message, *_a, **_k: alerts.append(message))
+        misp = FakeMisp()
+        store = misp._add
+
+        def add(event_id, attributes):
+            if ended:
+                airflow_run["state"] = "failed"  # another task fails the run while the first batch is written
+            return store(event_id, attributes)
+
+        misp._add = add
+
+        class Collector:
+            def __init__(self, misp_writer):
+                self.writer = misp_writer
+                self.writer.session, self.writer.url = misp, "https://misp.test"
+
+            def collect(self, limit=None, push_to_misp=True, baseline=False, baseline_days=365):
+                stored, failed = self.writer.push_items(_items(6), batch_size=2)
+                return make_status("urlhaus", True, count=stored, failed=failed)
+
+        context = {
+            "dag": SimpleNamespace(dag_id=RUN["dag_id"]),
+            "dag_run": SimpleNamespace(run_id=RUN["run_id"], dag_id=RUN["dag_id"], conf={}),
+        }
+        result = dag.run_baseline_collector("urlhaus", Collector, context=context)
+
+        every = [item["value"] for item in _items(6)]
+        assert misp.added_values() == (every[:2] if ended else every)
+        assert result.get("skip_reason_class") == ("parent_dag_aborted" if ended else None)
+        assert result["success"] is True, "a failed task would block the tasks after it for no fault of its own"
+        assert alerts == [], "a clean stop is no crash of the collector"
+
+    def test_the_wait_for_a_failing_misp_ends_with_the_run(self, airflow_run, quick_push):
+        """After three failed batches the writer waits five minutes; it asks for the run every 30 seconds."""
+        from collectors.misp_writer import MispTransientError, MISPWriter
+        from parent_dag_liveness import AbortedByDagFailureException, make_liveness_callback
+
+        misp = FakeMisp()
+        writer = MISPWriter(
+            url="https://misp.test",
+            api_key="test",
+            verify_ssl=True,
+            liveness_callback=make_liveness_callback(RUN["dag_id"], RUN["run_id"]),
+        )
+        writer.session = misp
+        sent = []
+
+        def fail(event_id, batch):
+            sent.append(batch)
+            misp.event_lookup_status = 500  # MISP answers nothing any more, the light request of the wait included
+            if len(sent) == 3:
+                airflow_run["state"] = "failed"
+            raise MispTransientError("HTTP 500")
+
+        writer._push_batch = fail
+        with pytest.raises(AbortedByDagFailureException):
+            writer.push_items(_items(5), batch_size=1)
+        assert len(sent) == 3
+        assert quick_push == [30.0], "one step of the wait, not the whole five minutes"
 
 
 class TestMISPWriterCallbackIntegration:
-    """``MISPWriter.push_items`` MUST invoke the liveness callback
-    before each batch. We test by injecting a fake callback that
-    raises after batch N, then asserting that exactly N batches
-    completed (no half-write of batch N+1)."""
-
-    def test_callback_invoked_between_batches_and_raises_exit(self):
-        """Pin the contract: callback is called inside the batch loop
-        and any exception propagates out cleanly. Source-pin only —
-        runtime test of MISPWriter requires MISP fixtures we don't
-        want to set up here."""
-        with open("src/collectors/misp_writer.py") as fh:
-            src = fh.read()
-        # The push_items batch loop MUST invoke the liveness callback
-        # (accept either ``self.liveness_callback`` direct or the
-        # defensive ``getattr(self, "liveness_callback", ...)`` form
-        # — see test_push_items_uses_defensive_getattr_for_callback
-        # below for why we prefer getattr).
-        idx = src.find("def push_items(")
-        assert idx > 0
-        end = src.find("\n    def ", idx + 1)
-        body = src[idx:end]
-        assert "liveness_callback" in body, "push_items must invoke the liveness_callback inside the batch loop"
-        # The marker comment must mention PR-F6 / Issue #65 for
-        # discoverability — future readers see WHY
-        assert "PR-F6" in body or "Issue #65" in body, (
-            "push_items batch loop must reference PR-F6 / Issue #65 in a comment"
-        )
-
     def test_push_items_uses_defensive_getattr_for_callback(self):
         """Pin the defensive ``getattr`` (not ``self.``) access pattern.
 
@@ -335,8 +431,7 @@ class TestMISPWriterCallbackIntegration:
         This test pins that we don't quietly regress to
         ``self.liveness_callback`` and re-break the legacy pattern.
         """
-        with open("src/collectors/misp_writer.py") as fh:
-            src = fh.read()
+        src = (ROOT / "src/collectors/misp_writer.py").read_text()
         idx = src.find("def push_items(")
         assert idx > 0
         end = src.find("\n    def ", idx + 1)
@@ -347,130 +442,13 @@ class TestMISPWriterCallbackIntegration:
             "pattern in test_incremental_dedup.py) don't crash on missing attribute"
         )
 
-    def test_misp_writer_constructor_accepts_liveness_callback(self):
-        """Source-pin: the constructor MUST take the optional kwarg.
-        Without it, callers can't install the callback and the safeguard
-        is structurally impossible."""
-        with open("src/collectors/misp_writer.py") as fh:
-            src = fh.read()
-        idx = src.find("def __init__(", src.find("class MISPWriter"))
-        assert idx > 0
-        end = src.find("\n", src.find('"""', idx))
-        # Look at the function signature (first 800 chars)
-        sig = src[idx : idx + 800]
-        assert "liveness_callback" in sig, "MISPWriter.__init__ must accept liveness_callback kwarg"
-
-
-# ---------------------------------------------------------------------------
-# DAG wiring — run_baseline_collector installs the callback
-# ---------------------------------------------------------------------------
-
-
-class TestRunCollectorWithMetricsCleanSkipPath:
-    """Bugbot Medium (PR-F6 commit 5f1f44d): ``AbortedByDagFailureException``
-    must NOT be classified as catastrophic by ``run_collector_with_metrics``.
-
-    Without the fix, the orphan-process safeguard's clean-exit signal
-    propagated into the generic ``except Exception`` handler → emitted
-    a ``[CRITICAL] HARD-FAILED`` Slack alert + bumped
-    ``pipeline_errors_total`` — the OPPOSITE of "clean exit". Operators
-    would see a CRITICAL alert exactly when the safeguard worked correctly.
-
-    Fix: catch the exception at the same level as ``AirflowException``
-    in ``run_collector_with_metrics`` and translate to a clean
-    skipped-source result.
-    """
-
-    def test_run_collector_with_metrics_catches_abort_exception(self):
-        """Source-pin: ``run_collector_with_metrics`` MUST have a
-        dedicated except branch for ``AbortedByDagFailureException``
-        BEFORE the generic ``except Exception`` block — otherwise the
-        catastrophic classification fires."""
-        with open("dags/edgeguard_pipeline.py") as fh:
-            src = fh.read()
-        idx = src.find("def run_collector_with_metrics(")
-        assert idx > 0
-        end = src.find("\ndef ", idx + 1)
-        body = src[idx:end]
-        assert "AbortedByDagFailureException" in body, (
-            "run_collector_with_metrics must reference AbortedByDagFailureException"
-        )
-        # The handling MUST appear BEFORE the generic catastrophic split.
-        # Specifically: the abort must be checked inside the except Exception
-        # handler at the TOP (before the transient/catastrophic split).
-        abort_idx = body.find("AbortedByDagFailureException")
-        catastrophic_idx = body.find("HARD-FAILED")
-        assert abort_idx < catastrophic_idx, (
-            "AbortedByDagFailureException handling must precede the catastrophic alert path"
-        )
-
-    def test_run_collector_with_metrics_returns_skipped_for_abort(self):
-        """The abort branch must return a ``make_skipped_optional_source``
-        result so the Airflow task stays GREEN (no upstream_failed
-        propagation) and downstream tier-1 collectors aren't blocked."""
-        with open("dags/edgeguard_pipeline.py") as fh:
-            src = fh.read()
-        idx = src.find("def run_collector_with_metrics(")
-        assert idx > 0
-        end = src.find("\ndef ", idx + 1)
-        body = src[idx:end]
-        assert "make_skipped_optional_source" in body
-        assert "parent_dag_aborted" in body, (
-            "skip_reason_class must be 'parent_dag_aborted' so operators can grep / "
-            "Prometheus can label the skip reason distinctly from transient_external_error"
-        )
-
-    def test_no_critical_slack_alert_on_abort_path(self):
-        """Defensive: the abort branch MUST NOT call ``send_slack_alert``
-        for the [CRITICAL] HARD-FAILED message. The whole point of the
-        Bugbot fix is to suppress that misleading alert."""
-        with open("dags/edgeguard_pipeline.py") as fh:
-            src = fh.read()
-        idx = src.find("def run_collector_with_metrics(")
-        assert idx > 0
-        end = src.find("\ndef ", idx + 1)
-        body = src[idx:end]
-        # Find the abort handling block
-        abort_branch_start = body.find("AbortedByDagFailureException is not None and isinstance")
-        assert abort_branch_start > 0
-        # The abort branch should end before "PR #35: distinguish TRANSIENT"
-        abort_branch_end = body.find("PR #35: distinguish TRANSIENT", abort_branch_start)
-        assert abort_branch_end > abort_branch_start
-        abort_block = body[abort_branch_start:abort_branch_end]
-        assert "HARD-FAILED" not in abort_block, (
-            "abort branch must NOT emit the [CRITICAL] HARD-FAILED alert — that "
-            "would defeat the entire 'clean exit' design"
-        )
-
 
 class TestDagWiring:
-    """``run_baseline_collector`` (the central entry point for the 4
-    tier-1 baseline collectors) MUST construct the callback from the
-    Airflow context and pass it to MISPWriter."""
-
-    def test_run_baseline_collector_constructs_callback_from_context(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
-            src = fh.read()
-        idx = src.find("def run_baseline_collector(")
-        assert idx > 0
-        end = src.find("\ndef ", idx + 1)
-        body = src[idx:end]
-        # Must import the helper
-        assert "from parent_dag_liveness import make_liveness_callback" in body, (
-            "run_baseline_collector must import make_liveness_callback"
-        )
-        # Must read dag_id + run_id from context
-        assert "context" in body and 'getattr(dag_obj, "dag_id"' in body, "must pull dag_id from the Airflow context"
-        assert 'getattr(run_obj, "run_id"' in body, "must pull run_id from the Airflow context"
-        # Must pass to MISPWriter
-        assert "MISPWriter(liveness_callback=" in body, "must pass the callback into MISPWriter constructor"
-
     def test_run_baseline_collector_handles_missing_module_gracefully(self):
         """If parent_dag_liveness is missing (e.g., partial deploy),
         run_baseline_collector must NOT crash — degrade to legacy
         behavior with a WARNING log."""
-        with open("dags/edgeguard_pipeline.py") as fh:
-            src = fh.read()
+        src = (ROOT / "dags/edgeguard_pipeline.py").read_text()
         idx = src.find("def run_baseline_collector(")
         assert idx > 0
         end = src.find("\ndef ", idx + 1)
@@ -540,8 +518,7 @@ class TestEnvFlags:
 
 class TestDocsExist:
     def test_env_example_documents_both_flags(self):
-        with open(".env.example") as fh:
-            content = fh.read()
+        content = (ROOT / ".env.example").read_text()
         assert "EDGEGUARD_PARENT_DAG_LIVENESS_CHECK" in content
         assert "EDGEGUARD_LIVENESS_CHECK_INTERVAL_SEC" in content
         # Operator-facing rationale must name the check and the incident it guards against
@@ -549,8 +526,7 @@ class TestDocsExist:
         assert "Event 19" in content or "orphan" in content.lower()
 
     def test_design_doc_documents_the_liveness_check(self):
-        with open("docs/AIRFLOW_DAG_DESIGN.md") as fh:
-            content = fh.read()
+        content = (ROOT / "docs/AIRFLOW_DAG_DESIGN.md").read_text()
         assert "### Parent-DAG liveness check" in content, (
             "AIRFLOW_DAG_DESIGN.md must document the parent-DAG liveness "
             "check so operators see WHY collectors may exit early on a "
