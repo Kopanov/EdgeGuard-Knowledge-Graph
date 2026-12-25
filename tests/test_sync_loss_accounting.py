@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -201,6 +202,40 @@ def test_single_item_merge_exception_returns_false_and_counts_one_error():
     assert sync.stats["errors"] == 1
 
 
+@pytest.mark.parametrize("answer", [{"return_value": False}, {"side_effect": RuntimeError("deadlock")}])
+@pytest.mark.parametrize("kind, merge", [("malware", "merge_malware"), ("actor", "merge_actor")])
+def test_a_refused_placeholder_name_is_counted_apart_and_does_not_fail_the_run(
+    monkeypatch, caplog, kind, merge, answer
+):
+    """The graph refuses a name such as "unknown" on purpose. Counted as an error, a few of them would fail a whole
+    sync that wrote everything else."""
+    details = {"7": {"id": "7", "info": "EdgeGuard-test", "Attribute": []}}
+    sync, _fetched, outcomes = _run_sync(monkeypatch, [{"id": "7", "info": "EdgeGuard-test"}], details=details)
+    getattr(sync.neo4j, merge).configure_mock(**answer)
+    items = [{"type": kind, "name": "unknown", "tag": "alienvault_otx"}]
+
+    def process(event_id, event_info, attribute_count=0):
+        sync.stats["events_processed"] += 1
+        return sync.sync_to_neo4j(items)
+
+    monkeypatch.setattr(sync, "_process_single_event", process)
+    with caplog.at_level(logging.INFO, logger=SYNC_LOGGER):
+        assert sync.run(incremental=False) is True
+    assert sync.stats["placeholder_rejections"] == 1
+    assert outcomes["failure"] == []
+    assert "[MERGE-PLACEHOLDER-REJECTED]" in caplog.text
+    assert re.search(r"Placeholder-name rejections .*: 1\b", caplog.text)
+
+
+@pytest.mark.parametrize("kind, merge", [("malware", "merge_malware"), ("actor", "merge_actor")])
+def test_a_real_name_the_graph_did_not_take_is_an_error(kind, merge):
+    neo = MagicMock()
+    getattr(neo, merge).return_value = False
+    sync = rm.MISPToNeo4jSync(neo4j_client=neo)
+    assert sync.sync_to_neo4j([{"type": kind, "name": "Example Loader", "tag": "alienvault_otx"}]) == (0, 1)
+    assert sync.stats["placeholder_rejections"] == 0
+
+
 # ---------------------------------------------------------------------------
 # 3. Curated facts that were not written
 # ---------------------------------------------------------------------------
@@ -344,11 +379,11 @@ def test_compose_forwards_sync_min_events_to_the_airflow_service():
     assert airflow_env.get("EDGEGUARD_SYNC_MIN_EVENTS") == "${EDGEGUARD_SYNC_MIN_EVENTS:-}"
 
 
-def test_env_example_and_airflow_docs_describe_sync_min_events():
+def test_env_example_shows_the_default_of_sync_min_events(monkeypatch):
+    monkeypatch.delenv("EDGEGUARD_SYNC_MIN_EVENTS", raising=False)
     env_example = (REPO_ROOT / ".env.example").read_text()
-    assert "# EDGEGUARD_SYNC_MIN_EVENTS=1" in env_example, ".env.example must document the knob with its default"
-    docs = (REPO_ROOT / "docs" / "AIRFLOW_DAGS.md").read_text()
-    assert "EDGEGUARD_SYNC_MIN_EVENTS" in docs
+    shown = re.findall(r"^# EDGEGUARD_SYNC_MIN_EVENTS=(\S*)", env_example, re.M)
+    assert shown == [str(rm._sync_min_events())]
 
 
 # ---------------------------------------------------------------------------

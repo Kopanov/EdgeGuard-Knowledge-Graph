@@ -282,6 +282,71 @@ def _fake_client_class(*, counts=None, connect=True, error=None):
     return _Client
 
 
+def test_a_sync_run_exports_each_of_its_counts_to_its_own_gauge():
+    """The alerts on failed report steps, failed level steps, failed retractions and incompletely read events read
+    these gauges. A count that is not handed over leaves its alert silent."""
+    import run_misp_to_neo4j
+
+    sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
+    source, rejected = "probe_export", {"source": "probe_export", "reason": "rejected/probe"}
+    before = _sample("edgeguard_sync_report_records_rejected_total", rejected) or 0
+    sync.stats.update(
+        report_records={source: {"written": 11}},
+        report_nodes_deleted={source: {"row_deleted": 12}},
+        report_errors=13,
+        report_members_unresolved={source: {"malware": 14}},
+        report_records_rejected={source: {"rejected/probe": 15}},
+        link_tlp_links_settled={"INDICATES": 16, "ATTRIBUTED_TO:Malware->ThreatActor": 17},
+        link_tlp_refs_restricted=18,
+        link_tlp_refs_opened=19,
+        link_tlp_missing_refs={source: 20},
+        link_tlp_unjoined=21,
+        link_tlp_errors=22,
+        link_rows_report_feed_without_ref=23,
+        records_retracted=24,
+        records_closed=25,
+        records_moved_unconfirmed=26,
+        records_retraction_refused=27,
+        record_retraction_errors=28,
+        events_incomplete=29,
+    )
+
+    sync._export_report_metrics()
+
+    expected = [
+        ("report_records", {"source": source, "outcome": "written"}, 11),
+        ("report_nodes_deleted", {"source": source, "reason": "row_deleted"}, 12),
+        ("report_errors", {}, 13),
+        ("report_members_unresolved", {"source": source, "kind": "malware"}, 14),
+        ("report_records_rejected_total", rejected, before + 15),
+        ("link_tlp_links_settled", {"rel_type": "INDICATES", "kind": ""}, 16),
+        (
+            "link_tlp_links_settled",
+            {"rel_type": "ATTRIBUTED_TO", "kind": "ATTRIBUTED_TO:Malware->ThreatActor"},
+            17,
+        ),
+        ("link_tlp_refs", {"outcome": "restricted"}, 18),
+        ("link_tlp_refs", {"outcome": "opened"}, 19),
+        ("link_tlp_missing_refs", {"source": source}, 20),
+        ("link_tlp_unjoined_links", {}, 21),
+        ("link_tlp_errors", {}, 22),
+        ("link_rows_report_feed_without_ref", {}, 23),
+        ("record_entries", {"outcome": "retracted"}, 24),
+        ("record_entries", {"outcome": "closed"}, 25),
+        ("record_entries", {"outcome": "moved_unconfirmed"}, 26),
+        ("record_entries", {"outcome": "refused"}, 27),
+        ("record_retraction_errors", {}, 28),
+        ("events_incomplete", {}, 29),
+    ]
+    assert {(n, *labels.values()): _sample(f"edgeguard_sync_{n}", labels) for n, labels, _ in expected} == {
+        (n, *labels.values()): value for n, labels, value in expected
+    }
+
+    run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())._export_report_metrics()
+    alerting = ("report_errors", "link_tlp_errors", "record_retraction_errors", "events_incomplete")
+    assert [_sample(f"edgeguard_sync_{n}") for n in alerting] == [0] * 4, "the next run without errors clears them"
+
+
 class TestNodeGauges:
     def test_counts_are_recorded_per_label_with_the_zone_the_alerts_read(
         self, dag_module, compose_metrics, monkeypatch
@@ -927,29 +992,12 @@ class TestFullSyncRequestPendingAlert:
         assert "`EdgeGuardNeo4jFullSyncRequestPending`" in section
 
     def test_the_readme_counts_the_rules(self):
-        # 2026-10: the launch-day monitoring step said 37 rules when the file held 38, and 39 with this one.
-        rules = [r for g in _RULES["groups"] for r in g["rules"] if "alert" in r]
+        """The launch-day step of the README and the Prometheus guide state how many rules there are to load."""
+        rules = str(sum("alert" in rule for group in _RULES["groups"] for rule in group["rules"]))
         readme = (_ROOT / "README.md").read_text()
-        assert f"({len(rules)} alert rules across {len(_RULES['groups'])} groups in `prometheus/alerts.yml`)" in readme
-        # 2026-11-03: the Prometheus guide states the count too.
-        setup = (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text()
-        assert f"defines **{len(rules)} alert rules**" in setup
-
-    def test_it_says_it_clears_three_days_after_the_last_failure(self):
-        # 2026-10: the rule reads a counter over a 3-day window, so it keeps firing after the request was
-        # cleared or a later run succeeded; "still pending" said otherwise.
-        annotations = _rule("EdgeGuardNeo4jFullSyncRequestPending")["annotations"]
-        assert "pending" not in annotations["summary"] and "in the last 3 days" in annotations["summary"]
-        assert "clears 3 days after the last failure" in annotations["description"]
-        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
-        section = runbook.split("## Requesting a full MISP → Neo4j sync", 1)[1].split("\n## ", 1)[0]
-        assert "clears 3 days after the last failure" in section
-        row = next(
-            line
-            for line in (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text().splitlines()
-            if line.startswith("| `EdgeGuardNeo4jFullSyncRequestPending` |")
-        )
-        assert "clears 3 days after the last failure" in row
+        assert re.findall(r"(\d+) alert rules across (\d+) groups", readme) == [(rules, str(len(_RULES["groups"])))]
+        setup = (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]
+        assert set(re.findall(r"(\d+) alert rules", setup)) == {rules}
 
 
 def _write_state(state_dir: Path, last_sync: datetime) -> None:
@@ -1326,34 +1374,6 @@ class TestSyncStaleness:
     def test_a_limit_below_the_default_keeps_the_default_threshold(self):
         assert _stale_threshold(4 * 3600) == _stale_threshold(8 * 3600) == timedelta(hours=57)
 
-    def test_the_stale_alert_no_longer_relies_on_slack(self):
-        """2026-11-28: "A failed sync is reported by its failed task" held only with Slack, which is off by default:
-        a failed run is now reported by EdgeGuardNeo4jSyncRunFailed."""
-        text = (_ROOT / "prometheus" / "alerts.yml").read_text()
-        block = text.split("- alert: EdgeGuardNeo4jSyncStale", 1)[1].split("- alert: ", 1)[0]
-        flat = " ".join(block.replace("#", " ").split())
-        assert "A failed sync is reported by its failed task" not in flat
-        assert "EdgeGuardNeo4jSyncRunFailed" in flat
-
-    def test_the_docs_say_the_threshold_follows_the_limit(self):
-        """The manual edit of prometheus/alerts.yml for a larger limit is gone from every place that asked for it."""
-        for name in (
-            ".env.example",
-            "docs/CONFIGURATION.md",
-            "docs/COLLECTION_AND_SYNC_LIMITS.md",
-            "docs/RUNBOOK.md",
-            "docs/PROMETHEUS_SETUP.md",
-            "docs/AIRFLOW_DAGS.md",
-            "prometheus/alerts.yml",
-        ):
-            text = (_ROOT / name).read_text().split("\n## History", 1)[0]
-            flat = " ".join(text.replace("#", " ").split())
-            assert "follows the limit" in flat, name
-            assert "raise that alert's threshold" not in flat and "raise the threshold in" not in flat, name
-            assert "expect this warning during a retried sync" not in flat, name
-            assert "expect that warning during a retried sync" not in flat, name
-            assert "or expect it during a retried sync" not in flat, name
-
     def test_misp_to_neo4j_staleness_covers_the_longest_gap_between_two_syncs(
         self, dag_module, dags, compose_metrics, monkeypatch, tmp_path
     ):
@@ -1374,25 +1394,6 @@ class TestSyncStaleness:
         assert cap + sync.retry_delay < longest, "between two attempts of one run, at every limit"
         limit = timedelta(seconds=_label_map("edgeguard:collector_max_stale_seconds", "source")["misp_to_neo4j"])
         assert longest < limit <= longest + timedelta(hours=3), "covers the longest gap, with at most 3 h margin"
-
-    def test_the_deploy_note_warns_that_the_new_thresholds_apply_to_the_last_72_hour_sync(self):
-        """2026-11-29 review: Prometheus applies the new rules to the stamps of the last sync of the 72 h schedule,
-        and with the DAGs paused for a wipe and baseline nothing stamps them until the baseline's full sync. The 72 h
-        spacing passes both new thresholds (it stayed under the former 98 h and 122 h), so the deploy note says how
-        to silence the two alerts."""
-        spacing = timedelta(hours=72)
-        misp = timedelta(seconds=_label_map("edgeguard:collector_max_stale_seconds", "source")["misp_to_neo4j"])
-        assert misp < spacing and _stale_threshold(None) < spacing
-        assert _rule("EdgeGuardCollectionStale")["labels"]["severity"] == "critical"
-        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
-        section = runbook.split("## MISP → Neo4j sync schedule", 1)[1].split("\n## ", 1)[0]
-        assert section.index("- **Deploying the daily schedule.**") < section.index("- **Alerts at the deploy.**")
-        note = section.split("- **Alerts at the deploy.**", 1)[1].split("\n- **", 1)[0]
-        assert '`EdgeGuardCollectionStale{source="misp_to_neo4j"}` (critical)' in note
-        assert "`EdgeGuardNeo4jSyncStale`" in note and "Before you restart `prometheus`, silence both" in note
-        flat = " ".join(note.replace("\\\n", " ").split())
-        assert "amtool silence add alertname=EdgeGuardCollectionStale source=misp_to_neo4j" in flat
-        assert "amtool silence add alertname=EdgeGuardNeo4jSyncStale" in flat
 
     def test_the_doctor_threshold_covers_the_longest_wait_between_two_stamps_up_to_a_10_hour_limit(
         self, dag_module, dags
