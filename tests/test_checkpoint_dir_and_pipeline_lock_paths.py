@@ -103,3 +103,4 @@ def test_the_pipeline_removes_only_its_own_lock(tmp_path, monkeypatch, left_behi
     assert lock.exists() is stays
     if stays:
         assert lock.read_text() == left_behind
+        lock.unlink()  # else the check the run leaves for the end of the process finds it, and logs too late
