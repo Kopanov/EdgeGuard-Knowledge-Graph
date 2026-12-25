@@ -38,9 +38,10 @@ def test_threatfox_skips_when_no_api_key_push_to_misp():
     assert out.get("skip_reason_class") == "missing_threatfox_key"
 
 
-def test_threatfox_skips_on_401_from_api():
-    from collectors.global_feed_collector import ThreatFoxCollector
+def test_threatfox_skips_on_401_from_api(monkeypatch):
+    from collectors.global_feed_collector import THREATFOX_RATE_LIMITER, ThreatFoxCollector
 
+    monkeypatch.setattr(THREATFOX_RATE_LIMITER, "min_interval", 0)
     c = ThreatFoxCollector(api_key="real-looking-key", misp_writer=MagicMock())
 
     resp = MagicMock()

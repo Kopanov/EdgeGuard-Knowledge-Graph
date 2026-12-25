@@ -21,6 +21,7 @@ real payloads (``tests/fixtures/nvd_incremental_2026_10_14.json``, see its ``_pr
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import sys
 import uuid
@@ -29,6 +30,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
@@ -100,7 +102,8 @@ class FakeNvd:
     """lastMod requests answered from a list of real NVD records (see the module docstring)."""
 
     def __init__(self, records):
-        self.records = [copy.deepcopy(r) for r in records]
+        # A test moves a record by its own fields (``lastModified``); what the fields hold is only read.
+        self.records = [{**r, "cve": dict(r["cve"])} for r in records]
         self.requests: list = []
         self.before_request = None  # hook(request_number) to change ``records`` between requests
         self.status = 200  # HTTP status of every answer (503: NVD unavailable)
@@ -188,6 +191,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("EDGEGUARD_MISP_BATCH_THROTTLE_SEC", "0")
     monkeypatch.setenv("EDGEGUARD_MISP_EVENT_LOCK_PATH", str(tmp_path / "event.lock"))
     monkeypatch.setattr(nvd_collector, "_utc_now", lambda: NOW)
+    # The sectors of a text, worked out once: thousands of copies of one record have the same.
+    detect = nvd_collector.detect_zones_from_item
+    zones = functools.lru_cache(maxsize=None)(lambda texts: detect(dict(texts)))
+    monkeypatch.setattr(nvd_collector, "detect_zones_from_item", lambda item: list(zones(tuple(item.items()))))
     monkeypatch.setattr(nvd_collector.time, "sleep", lambda _s: None)
     monkeypatch.setattr(misp_writer.time, "sleep", lambda _s: None)
     monkeypatch.setattr(misp_writer, "MISP_PREFETCH_EXISTING_ATTRS", True)
@@ -257,7 +264,7 @@ def _many(count: int, *, same_second: bool = False) -> list:
     base = FIXTURES["nvd"][NEW]
     out = []
     for n in range(count):
-        record = copy.deepcopy(base)
+        record = {**base, "cve": dict(base["cve"])}
         offset = timedelta(milliseconds=n % 1000) if same_second else timedelta(seconds=n)
         stamp = (datetime(2026, 10, 14, 6, tzinfo=timezone.utc) + offset).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
         record["cve"].update(id=f"CVE-2026-{900000 + n}", published=stamp, lastModified=stamp)
@@ -507,14 +514,37 @@ class TestIncrementalRun:
         ]
         assert writes == [] and status["nvd_incremental"]["unchanged"] == 6
 
-    def test_a_failed_edit_keeps_the_cursor_and_the_next_run_repeats_only_that_edit(self, env):
+    @pytest.mark.parametrize(
+        "answer, attempts",
+        [
+            (_Response(403, {"name": "Refused"}), 1),
+            (_Response(503, {"name": "Service Unavailable"}), 3),
+            (requests.exceptions.ReadTimeout("no answer"), 3),
+            (requests.exceptions.ConnectionError("connection reset"), 3),
+        ],
+        ids=["HTTP 403", "HTTP 503", "read timeout", "connection reset"],
+    )
+    def test_a_failed_edit_keeps_the_cursor_and_the_next_run_repeats_only_that_edit(self, env, answer, attempts):
+        """An edit MISP refuses, or answers none of its attempts, is a failed one: counted as done, the CVE would
+        keep its old version in MISP until NVD changes it again."""
         nvd, misp, store = self._fakes(cursor="2026-10-13T12:00:00+00:00")
-        misp.edit_status[stored_attribute(ANALYSED)["uuid"]] = 403
+        real_post, failed = misp.post, []
+
+        def post(url, json=None, **kw):
+            if not url.endswith("/attributes/edit/" + stored_attribute(ANALYSED)["uuid"]):
+                return real_post(url, json=json, **kw)
+            failed.append(url)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        misp.post = post
         status = run(env, nvd, misp, store)
+        assert len(failed) == attempts
         assert status["success"] is False and status["nvd_incremental"]["failed"] == 1
         assert store.writes == [], "cursor kept after a failed write"
 
-        del misp.edit_status[stored_attribute(ANALYSED)["uuid"]]
+        misp.post = real_post
         posts_before = len(misp.posts)
         status = run(env, nvd, misp, store)
         edited = [p.rsplit("/", 1)[1] for p, _ in misp.posts[posts_before:] if p.startswith("/attributes/edit/")]
@@ -751,12 +781,12 @@ class TestIncrementalRun:
         # 3,000 records over three hours make several slices. Newest first, a run that stops at the
         # cap would store the cursor past the older slices it never handled.
         env.setenv("EDGEGUARD_NVD_MAX_PER_RUN", "1000")
-        records = []
-        for n in range(3000):
+        records = _many(3000)
+        for n, record in enumerate(records):
             stamp = (datetime(2026, 10, 14, 12, tzinfo=timezone.utc) + timedelta(seconds=3.6 * n)).strftime(
                 "%Y-%m-%dT%H:%M:%S.%f"
             )[:-3]
-            records.append(nvd_record(NEW, id=f"CVE-2026-{800000 + n}", published=stamp, lastModified=stamp))
+            record["cve"].update(published=stamp, lastModified=stamp)
         nvd, misp, store = FakeNvd(records), FakeMisp(), CursorStore("2026-10-14T11:00:00+00:00")
         starts = []
         for _ in range(6):
