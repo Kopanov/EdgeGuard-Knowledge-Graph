@@ -1679,7 +1679,11 @@ class NVDCollector:
             else:
                 error_msg = f"NVD service unavailable (circuit breaker: {self.circuit_breaker.state.name})"
             record_collection_failure(self.source_name, error_msg)
-            return self._return_status(False, 0, error_msg)
+            if push_to_misp:
+                return self._return_status(False, 0, error_msg)
+            if self._api_key_rejected:
+                raise ValueError(error_msg)
+            raise requests.exceptions.ConnectionError(error_msg)
 
         try:
             if baseline:

@@ -426,7 +426,7 @@ class ThreatFoxCollector:
             logger.warning("ThreatFox circuit breaker open - skipping")
             if push_to_misp:
                 return make_status("threatfox", False, count=0, error="Circuit breaker open")
-            return results
+            raise requests.exceptions.ConnectionError("ThreatFox: circuit breaker open, the source was not asked")
 
         # Rate limiting
         THREATFOX_RATE_LIMITER.wait_if_needed()
@@ -450,15 +450,15 @@ class ThreatFoxCollector:
 
             if data.get("query_status") != "ok":
                 logger.warning(f"ThreatFox query failed: {data.get('query_status')}")
-                THREATFOX_CIRCUIT_BREAKER.record_failure()
                 if push_to_misp:
+                    THREATFOX_CIRCUIT_BREAKER.record_failure()
                     return make_status(
                         "threatfox",
                         False,
                         count=0,
                         error=f"ThreatFox query_status={data.get('query_status')}",
                     )
-                return results
+                raise UnexpectedFeedAnswer(f"ThreatFox: query_status={data.get('query_status')}")
 
             iocs = data.get("data")
             if not isinstance(iocs, list):
@@ -504,7 +504,9 @@ class ThreatFoxCollector:
         except requests.exceptions.Timeout:
             logger.error("ThreatFox collection timed out")
             THREATFOX_CIRCUIT_BREAKER.record_failure()
-            return make_status("threatfox", False, count=0, error="Timeout") if push_to_misp else results
+            if push_to_misp:
+                return make_status("threatfox", False, count=0, error="Timeout")
+            raise
         except requests.exceptions.RequestException as e:
             if push_to_misp and is_auth_or_access_denied(e):
                 logger.warning(f"ThreatFox: auth/access denied — skipping (optional): {e}")
@@ -516,7 +518,9 @@ class ThreatFoxCollector:
                 )
             logger.error(f"ThreatFox request error: {e}")
             THREATFOX_CIRCUIT_BREAKER.record_failure()
-            return make_status("threatfox", False, count=0, error=str(e)) if push_to_misp else results
+            if push_to_misp:
+                return make_status("threatfox", False, count=0, error=str(e))
+            raise
         except Exception as e:
             if push_to_misp and is_auth_or_access_denied(e):
                 logger.warning(f"ThreatFox: auth/access denied — skipping (optional): {e}")
@@ -528,7 +532,9 @@ class ThreatFoxCollector:
                 )
             logger.error(f"ThreatFox collection error: {e}")
             THREATFOX_CIRCUIT_BREAKER.record_failure()
-            return make_status("threatfox", False, count=0, error=str(e)) if push_to_misp else results
+            if push_to_misp:
+                return make_status("threatfox", False, count=0, error=str(e))
+            raise
 
     def _map_ioc_type(self, ioc_type: str) -> str:
         """
@@ -687,7 +693,7 @@ class URLhausCollector:
             logger.warning("URLhaus circuit breaker open - skipping")
             if push_to_misp:
                 return make_status("urlhaus", False, count=0, error="Circuit breaker open")
-            return []
+            raise requests.exceptions.ConnectionError("URLhaus: circuit breaker open, the source was not asked")
 
         limit = resolve_collection_limit(limit, "urlhaus", baseline=baseline)
         # 2026-10: the source's own cap (``EDGEGUARD_URLHAUS_MAX_PER_RUN``) replaces the generic

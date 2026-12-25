@@ -502,10 +502,10 @@ def is_production_env() -> bool:
     Fail-closed default: unset / empty / typo → prod.
 
     The non-prod allowlist is explicit and exhaustive. Anything not in
-    the allowlist is treated as prod. This means an operator typo like
-    ``EDGEGUARD_ENV=production`` or ``EDGEGUARD_ENV=Dev`` correctly
-    treats the deployment as prod (introspection blocked, API key
-    required, etc.) instead of silently falling open.
+    the allowlist (compared in lower case, so ``Dev`` is ``dev``) is treated
+    as prod: ``EDGEGUARD_ENV=production`` or a typo such as ``devel`` gives a
+    production deployment (introspection blocked, API key required, etc.)
+    instead of silently falling open.
     """
     raw = (os.getenv("EDGEGUARD_ENV") or "").strip().lower()
     _NON_PROD_ENVS = frozenset({"dev", "development", "local", "staging", "test"})

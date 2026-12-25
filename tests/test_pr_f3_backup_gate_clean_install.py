@@ -234,6 +234,7 @@ class TestSkipBackupCheckFlagUnchanged:
         )
         (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "--skip-backup-check passed" in ln]
         assert "⚠" in line and "bypassing the backup-timestamp gate" in line
+        assert [r.levelname for r in caplog.records if "backup-timestamp gate was bypassed" in r.message] == ["WARNING"]
 
     def test_skip_flag_bypasses_gate_when_populated_too(self, monkeypatch, trigger):
         import edgeguard

@@ -462,7 +462,9 @@ class MITRECollector:
         # Check circuit breaker
         if not MITRE_CIRCUIT_BREAKER.can_execute():
             logger.warning("MITRE circuit breaker open - skipping")
-            return self._return_status(False, 0, "Circuit breaker open") if push_to_misp else []
+            if push_to_misp:
+                return self._return_status(False, 0, "Circuit breaker open")
+            raise requests.exceptions.ConnectionError("MITRE ATT&CK: circuit breaker open, the source was not asked")
 
         # Rate limiting
         MITRE_RATE_LIMITER.wait_if_needed()
