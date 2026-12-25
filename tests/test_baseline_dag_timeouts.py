@@ -1,178 +1,89 @@
-"""Pin baseline DAG ``execution_timeout`` values (2026-04-19 regression).
+"""The limits of the long baseline tasks leave room for a 730-day graph.
 
-Vanko's overnight ``edgeguard_baseline`` run failed because
-``baseline_build_rels_task`` had ``execution_timeout=timedelta(minutes=45)``
-hardcoded — Airflow killed it twice at exactly 45min while the
-subprocess inside (which has a 5h internal timeout) was still
-processing the relationship batches against a 344K-node graph.
-
-This module pins:
-
-A. **`baseline_build_rels_task`** has at least a 4h execution_timeout.
-   The fix bumped it to 5h to MATCH the equivalent task in the
-   incremental DAG (``build_relationships_task`` at line ~1655).
-   Baseline has MORE work than incremental, so its timeout MUST be
-   >= incremental's.
-
-B. **No baseline collection task has < 30min execution_timeout** —
-   collectors that finish in <1s today (cisa, mitre, threatfox,
-   abuseipdb) need headroom for transient API slowness, and the
-   "manage by exception" model is harmed when timeouts are tighter
-   than the actual rare-case duration. Anything below 30min is
-   either a pre-flight check (which IS allowed at 5min) or a bug.
-
-C. **`run_enrichment_jobs`** still has at least 4h headroom — it
-   runs AFTER build_relationships and grows with the graph.
-
-D. **No two equivalent tasks** in the baseline + incremental DAGs
-   have inconsistent timeouts. (Specifically: build_relationships
-   should have the same or longer timeout in baseline vs. incremental.)
+A limit below the real duration kills a healthy task: the relationship build of a full graph runs for hours. The build
+script has its own deadline inside the task, so both must be long enough.
 """
 
 from __future__ import annotations
 
-import os
-import re
+import importlib.util
 import sys
 from datetime import timedelta
+from pathlib import Path
 
-_DAGS = os.path.join(os.path.dirname(__file__), "..", "dags")
-if _DAGS not in sys.path:
-    sys.path.insert(0, _DAGS)
+import pytest
+from stub_cleanup import dag_module_import
 
+_ROOT = Path(__file__).resolve().parent.parent
+for _p in (_ROOT / "dags", _ROOT / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-def _read_dag_source() -> str:
-    path = os.path.join(_DAGS, "edgeguard_pipeline.py")
-    with open(path) as fh:
-        return fh.read()
+import subprocess_streaming  # noqa: E402
 
-
-def _extract_task_timeout(src: str, task_var_name: str) -> timedelta:
-    """Find ``<task_var_name> = PythonOperator(...)`` and return the
-    ``execution_timeout=timedelta(...)`` value as a real ``timedelta``.
-
-    Tolerates multi-line / multi-keyword constructor styles.
-    """
-    # Locate the operator block: from `<var> = PythonOperator(` to the
-    # matching closing paren.
-    head = re.search(rf"\b{re.escape(task_var_name)}\s*=\s*PythonOperator\(", src)
-    assert head is not None, f"could not locate {task_var_name} PythonOperator(...)"
-    start = head.end()
-    depth = 1
-    end = start
-    while end < len(src) and depth > 0:
-        if src[end] == "(":
-            depth += 1
-        elif src[end] == ")":
-            depth -= 1
-        end += 1
-    block = src[start:end]
-
-    # Find execution_timeout=timedelta(...) inside the block
-    m = re.search(r"execution_timeout\s*=\s*timedelta\(([^)]+)\)", block)
-    assert m is not None, f"{task_var_name} has no execution_timeout=timedelta(...) — got block: {block[:300]}"
-    args_blob = m.group(1)
-    # Parse keyword args (e.g. "minutes=45", "hours=5")
-    kwargs: dict[str, float] = {}
-    for kv in re.split(r",\s*", args_blob):
-        kv = kv.strip()
-        if not kv:
-            continue
-        k, _, v = kv.partition("=")
-        if v.strip() == "_baseline_sync_timeout_hours(":
-            # 2026-12-21: a setting (tests/test_neo4j_full_sync_request.py); its default is judged here.
-            default = re.search(r"^_BASELINE_SYNC_TIMEOUT_DEFAULT_HOURS = (\d+)$", src, re.M)
-            assert default is not None
-            v = default.group(1)
-        kwargs[k.strip()] = float(v.strip())
-    return timedelta(**kwargs)
+FOUR_HOURS = timedelta(hours=4)
 
 
-def test_baseline_build_relationships_has_at_least_four_hour_timeout():
-    """The 2026-04-19 regression: baseline build_relationships had
-    45min; was killed twice. MUST be at least 4h going forward."""
-    src = _read_dag_source()
-    tdelta = _extract_task_timeout(src, "baseline_build_rels_task")
-    assert tdelta >= timedelta(hours=4), (
-        f"baseline build_relationships execution_timeout is {tdelta} — must be >= 4h "
-        "to handle 730-day baseline against populated graph (Vanko regression 2026-04-19)"
-    )
+@pytest.fixture(scope="module")
+def dag_module():
+    spec = importlib.util.spec_from_file_location("_dag_module_timeouts", _ROOT / "dags" / "edgeguard_pipeline.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with pytest.MonkeyPatch.context() as environment, dag_module_import():
+        environment.delenv("EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS", raising=False)  # judge the default
+        spec.loader.exec_module(module)
+    return module
 
 
-def test_baseline_build_relationships_timeout_matches_or_exceeds_incremental():
-    """Baseline has MORE work than incremental — its timeout MUST
-    be at least as long. The pre-fix state had baseline=45min and
-    incremental=5h, an inverted invariant."""
-    src = _read_dag_source()
-    baseline = _extract_task_timeout(src, "baseline_build_rels_task")
-    incremental = _extract_task_timeout(src, "build_relationships_task")
-    assert baseline >= incremental, (
-        f"baseline build_relationships timeout ({baseline}) must be >= incremental ({incremental}). "
-        "Baseline processes more data than incremental; its timeout cannot be tighter."
-    )
+def _limit(dag, task_id) -> timedelta:
+    return dag.task_dict[task_id].execution_timeout
 
 
-def test_baseline_full_neo4j_sync_has_at_least_four_hour_timeout():
-    """Full sync ran 50min in Vanko's 2026-04-19 baseline; must
-    keep generous headroom as the graph grows. 4h minimum."""
-    src = _read_dag_source()
-    tdelta = _extract_task_timeout(src, "baseline_full_sync_task")
-    assert tdelta >= timedelta(hours=4)
+def test_baseline_build_relationships_has_at_least_four_hour_timeout(dag_module):
+    assert _limit(dag_module.baseline_dag, "build_relationships") >= FOUR_HOURS
 
 
-def test_baseline_enrichment_has_at_least_four_hour_timeout():
-    """Enrichment runs AFTER build_relationships and similarly
-    grows with the graph. Same headroom requirement."""
-    src = _read_dag_source()
-    tdelta = _extract_task_timeout(src, "baseline_enrichment_task")
-    assert tdelta >= timedelta(hours=4)
+def test_baseline_build_relationships_timeout_matches_or_exceeds_incremental(dag_module):
+    """Both build the links of the whole graph, and the baseline's graph is the larger one."""
+    daily = _limit(dag_module.neo4j_sync_dag, "build_relationships")
+    assert _limit(dag_module.baseline_dag, "build_relationships") >= daily
 
 
-def test_baseline_otx_collection_has_at_least_four_hour_timeout():
-    """OTX took 3h 15m in Vanko's run; need headroom above the
-    actual duration. 4h minimum (current is 5h)."""
-    src = _read_dag_source()
-    # OTX is defined inside a TaskGroup as ``bl_otx`` — extract differently
-    # since the variable name is local to the with block.
-    m = re.search(
-        r"bl_otx\s*=\s*PythonOperator\(([^)]*?execution_timeout\s*=\s*timedelta\(([^)]+)\))",
-        src,
-        re.DOTALL,
-    )
-    assert m is not None, "could not locate bl_otx PythonOperator(execution_timeout=...)"
-    args_blob = m.group(2)
-    kwargs: dict[str, float] = {}
-    for kv in re.split(r",\s*", args_blob):
-        kv = kv.strip()
-        if not kv:
-            continue
-        k, _, v = kv.partition("=")
-        kwargs[k.strip()] = float(v.strip())
-    tdelta = timedelta(**kwargs)
-    assert tdelta >= timedelta(hours=4), (
-        f"baseline collect_otx execution_timeout is {tdelta} — needs >= 4h "
-        "(Vanko's run took 3h 15m; tight cap risks future failures as OTX grows)"
-    )
+def test_the_build_script_may_run_for_four_hours_and_ends_before_its_task_is_killed(dag_module, monkeypatch):
+    """The deadline inside the task stops the script itself: too short, it kills a healthy build; longer than the
+    task's own limit, Airflow kills the task before the script could stop its open transaction."""
+    deadlines: list = []
+
+    def child(command, timeout, **_kwargs):
+        deadlines.append(timedelta(seconds=timeout))
+        return 0, []
+
+    monkeypatch.setattr(subprocess_streaming, "run_with_streaming_output", child)
+    monkeypatch.setitem(sys.modules, "subprocess_streaming", subprocess_streaming)
+    dag_module.run_build_relationships()
+    (deadline,) = deadlines
+    limits = [_limit(dag, "build_relationships") for dag in (dag_module.baseline_dag, dag_module.neo4j_sync_dag)]
+    assert FOUR_HOURS <= deadline <= min(limits)
 
 
-# ---------------------------------------------------------------------------
-# Cross-DAG consistency invariant
-# ---------------------------------------------------------------------------
+def test_baseline_full_neo4j_sync_has_at_least_four_hour_timeout(dag_module):
+    assert _limit(dag_module.baseline_dag, "full_neo4j_sync") >= FOUR_HOURS
 
 
-def test_no_baseline_long_running_task_has_sub_thirty_minute_timeout():
-    """Any baseline task whose name contains 'sync', 'build', or
-    'enrichment' MUST have at least 30min execution_timeout — these
-    are the long-running data-processing tasks. Sub-30min caps risk
-    a Vanko-style false-positive failure."""
-    src = _read_dag_source()
-    # Find every baseline_*_task = PythonOperator(...) block
-    for m in re.finditer(r"\bbaseline_(\w+)_task\s*=\s*PythonOperator\(", src):
-        task_var = f"baseline_{m.group(1)}_task"
-        if not any(kw in m.group(1) for kw in ("sync", "build", "enrichment")):
-            continue
-        tdelta = _extract_task_timeout(src, task_var)
-        assert tdelta >= timedelta(minutes=30), (
-            f"{task_var} execution_timeout is {tdelta} — long-running data tasks "
-            "need >= 30min headroom (Vanko regression 2026-04-19)"
-        )
+def test_baseline_enrichment_has_at_least_four_hour_timeout(dag_module):
+    assert _limit(dag_module.baseline_dag, "run_enrichment_jobs") >= FOUR_HOURS
+
+
+def test_baseline_otx_collection_has_at_least_four_hour_timeout(dag_module):
+    """OTX is the slowest source: more than three hours for 730 days."""
+    assert _limit(dag_module.baseline_dag, "tier1_core.collect_otx") >= FOUR_HOURS
+
+
+def test_no_baseline_task_that_moves_data_has_less_than_thirty_minutes(dag_module):
+    """A new task of these kinds is judged by its name, without a test of its own."""
+    kinds = ("collect_", "sync", "build", "enrich", "clean")
+    limits = {
+        t: _limit(dag_module.baseline_dag, t) for t in dag_module.baseline_dag.task_dict if any(k in t for k in kinds)
+    }
+    assert len(limits) >= 15
+    assert {t: limit for t, limit in limits.items() if limit is None or limit < timedelta(minutes=30)} == {}
