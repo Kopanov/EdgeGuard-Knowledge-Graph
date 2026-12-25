@@ -223,7 +223,8 @@ def test_a_refused_placeholder_name_is_counted_apart_and_does_not_fail_the_run(
         assert sync.run(incremental=False) is True
     assert sync.stats["placeholder_rejections"] == 1
     assert outcomes["failure"] == []
-    assert "[MERGE-PLACEHOLDER-REJECTED]" in caplog.text
+    # its own line, which the summary tells the operator to search for
+    assert [r for r in caplog.records if r.getMessage().startswith("[MERGE-PLACEHOLDER-REJECTED]")]
     assert re.search(r"Placeholder-name rejections .*: 1\b", caplog.text)
 
 

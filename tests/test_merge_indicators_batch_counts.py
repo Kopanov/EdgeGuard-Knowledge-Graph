@@ -49,14 +49,17 @@ def test_every_item_is_counted_once(merge, ok, expected):
 
 @pytest.mark.parametrize("bad", [None, "", " ", "\t\n", "absent"])
 @pytest.mark.parametrize("field", ["indicator_type", "value"])
-def test_a_row_without_a_type_or_a_value_is_an_error_and_is_not_sent(merge, field, bad):
-    """One such row beside two good ones: the good ones are written, the other is counted as an error."""
+def test_a_row_without_a_type_or_a_value_is_an_error_and_is_not_sent(merge, caplog, field, bad):
+    """One such row beside two good ones: the good ones are written, the other is counted as an error and logged with
+    the mark the sync tells the operator to search for."""
     run, sent, _outcome = merge
     row = {"indicator_type": "ipv4", "value": "203.0.113.6", field: bad}
     if bad == "absent":
         del row[field]
-    assert run([GOOD, row, {**GOOD, "value": "203.0.113.7"}]) == (2, 1)
+    with caplog.at_level("WARNING", logger=nc.__name__):
+        assert run([GOOD, row, {**GOOD, "value": "203.0.113.7"}]) == (2, 1)
     assert sent == [["203.0.113.5", "203.0.113.7"]]
+    assert [r.getMessage().startswith("[MERGE-REJECT] merge_indicators_batch") for r in caplog.records] == [True]
 
 
 def test_a_batch_without_a_usable_row_is_not_sent(merge):
