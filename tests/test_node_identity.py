@@ -7,15 +7,16 @@ Three things this module guarantees, all asserted here:
    exactly the suffix of the STIX SDO id produced by
    ``stix_exporter._deterministic_id`` for the same logical entity. This is
    what makes the local-Neo4j ↔ STIX-bundle round-trip work without joins.
-3. **Sensible canonicalization rules** — label case is tolerated, natural-key
-   value case is preserved (case matters for hashes / URLs / names),
-   missing-key fallback is stable.
+3. **Sensible canonicalization rules** — label case and the case of a
+   natural-key value do not matter, missing-key fallback is stable.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -73,16 +74,9 @@ def test_label_case_and_whitespace_tolerated():
     assert compute_node_uuid(" Indicator ", {"indicator_type": "ipv4", "value": "1.2.3.4"}) == canonical
 
 
-def test_natural_key_value_case_is_preserved():
-    """Hashes, URLs, file paths, malware names — case matters. Two values
-    differing only in case must produce different uuids."""
-    u_lower = compute_node_uuid("Malware", {"name": "emotet"})
-    u_mixed = compute_node_uuid("Malware", {"name": "Emotet"})
-    # canonical_node_key intentionally lowercases the FINAL string for STIX
-    # parity (that's what _deterministic_id does), so this test asserts the
-    # *behavior* — same-case-after-lowercase yields same uuid. If you want
-    # pre-lowered case to matter, change the canonicalization.
-    assert u_lower == u_mixed, "current canonicalization lowercases the final string — STIX-parity rule"
+def test_the_case_of_a_natural_key_value_does_not_change_the_uuid():
+    """As in the STIX export, whose ids hash the key in lower case: a node and its STIX object share one uuid."""
+    assert compute_node_uuid("Malware", {"name": "emotet"}) == compute_node_uuid("Malware", {"name": "Emotet"})
 
 
 def test_missing_key_falls_back_deterministically():
@@ -236,30 +230,21 @@ def test_natural_key_props_returns_documented_tuple():
 
 
 def test_supported_labels_covers_all_uniques():
-    """The set of labels we know how to compute uuids for must be a superset
-    of the labels with UNIQUE constraints in Neo4jClient.create_constraints.
-    (If you add a new node label there, add it to _NATURAL_KEYS too.)"""
-    documented = set(supported_labels())
-    # Spot-check the threat-intel core that this PR primarily targets.
-    must_have = {
-        "Indicator",
-        "Malware",
-        "ThreatActor",
-        "Technique",
-        "Tactic",
-        "Tool",
-        "CVE",
-        "Vulnerability",
-        "Sector",
-        "Source",
-        "Campaign",
-        "CVSSv2",
-        "CVSSv30",
-        "CVSSv31",
-        "CVSSv40",
-    }
-    missing = must_have - documented
-    assert not missing, f"natural-key map is missing: {missing}"
+    """Every label the schema setup makes unique has a natural key, the same properties: without one its nodes get no
+    uuid, and with another key two of them could get the same."""
+    from neo4j_client import Neo4jClient
+
+    client = Neo4jClient.__new__(Neo4jClient)
+    client.driver = MagicMock()
+    created, errors = client.create_constraints()
+    session = client.driver.session.return_value.__enter__.return_value
+    statements = [str(call.args[0]) for call in session.run.call_args_list if "CREATE CONSTRAINT" in str(call.args[0])]
+    unique = re.compile(r"FOR \((\w+):(\w+)\) REQUIRE \((.+)\) IS UNIQUE$")
+    found = [unique.search(statement) for statement in statements]
+    assert errors == 0 and created == len(found) > 15 and all(found)
+    keys = {m[2]: {prop.strip().removeprefix(f"{m[1]}.") for prop in m[3].split(",")} for m in found if m}
+    assert {label: set(natural_key_props(label)) if label in supported_labels() else None for label in keys} == keys
+    assert "Vulnerability" in supported_labels(), "no key in the graph, but the STIX object of a CVE is keyed by it"
 
 
 # ---------------------------------------------------------------------------

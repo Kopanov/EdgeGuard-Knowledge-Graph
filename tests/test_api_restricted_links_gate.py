@@ -9,7 +9,8 @@ so a restricted item is neither listed nor counted. ``/search/indicator`` does n
 report projection shows a restricted report with ids, dates and counts only.
 
 These tests read the statements as they run: a relationship pattern without a variable, or a variable that no
-``open_tlp`` reads, fails, so a traversal added later must take the gate. What the gate does on a graph is in
+``open_tlp`` reads, fails, so a traversal added later must take the gate. That holds for every form of a link: with
+properties, a bare arrow, any spacing; a form the test cannot read (a variable length, say) fails too. What the gate does on a graph is in
 ``tests/test_api_restricted_links_gate_neo4j.py``. GraphQL follows none of these links: a test pins the
 relationship types its resolvers read. The node lists that read ``Campaign`` nodes (``/zone/{zone}``, the
 natural-language ``/query`` and the GraphQL ``campaigns`` list) list and count a campaign only when its own level is
@@ -34,6 +35,7 @@ for _p in (_ROOT / "src", _ROOT / "tests"):
 os.environ.setdefault("EDGEGUARD_ENV", "dev")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from graphql_requests import REPORT_FIELDS, graphql_requests  # noqa: E402
 
 import graphql_api  # noqa: E402
 import query_api  # noqa: E402
@@ -43,12 +45,30 @@ from alert_processor import AlertProcessor  # noqa: E402
 from campaign_evidence import open_tlp  # noqa: E402
 from link_tlp import node_open, node_served  # noqa: E402
 
-# A relationship pattern: ``-[var:TYPE|TYPE]-`` (either direction), or ``-[var]-`` (any type).
-_PATTERN = re.compile(r"-\[(\w*)(?::([A-Za-z0-9_|]+))?\]-")
+_GRAPHQL_REQUESTS = graphql_requests(graphql_api.schema)
+
+# Where a relationship pattern starts: ``-[`` (either direction), or a bare ``-->``, ``<--`` or ``--`` between nodes.
+_LINK_START = re.compile(r"-\s*\[|\)\s*<?\s*--\s*>?\s*(?=\()")
+# What the brackets may hold: ``var``, ``:TYPE|TYPE`` and a property map, each or none.
+_LINK_BODY = re.compile(r"\s*(\w*)\s*(?::\s*(\w+(?:\s*\|\s*\w+)*))?\s*(?:\{.*\})?\s*", re.DOTALL)
 
 
 def _patterns(statement: str) -> List[Tuple[str, Tuple[str, ...]]]:
-    return [(var, tuple((types or "").split("|")) if types else ()) for var, types in _PATTERN.findall(statement)]
+    """``(variable, types)`` of every relationship pattern of *statement*, both empty for a bare arrow. A form this
+    cannot read fails the test: a link nobody looked at must not pass as a gated one."""
+    found: List[Tuple[str, Tuple[str, ...]]] = []
+    for start in _LINK_START.finditer(statement):
+        if not start.group().endswith("["):
+            found.append(("", ()))
+            continue
+        end, depth = start.end(), 1
+        while depth:
+            depth += {"[": 1, "]": -1}.get(statement[end], 0)
+            end += 1
+        body = _LINK_BODY.fullmatch(statement, start.end(), end - 1)
+        assert body, f"this form of a link is not read, so not checked: -[{statement[start.end() : end - 1]}]-"
+        found.append((body[1], tuple(t.strip() for t in body[2].split("|")) if body[2] else ()))
+    return found
 
 
 def _assert_every_link_is_gated(statement: str, exempt_types: Tuple[str, ...] = ()) -> List[str]:
@@ -64,6 +84,28 @@ def _assert_every_link_is_gated(statement: str, exempt_types: Tuple[str, ...] = 
         assert open_tlp(var) in statement, f"the link {var}:{'|'.join(types) or '*'} is read without open_tlp"
         gated.append(var)
     return gated
+
+
+@pytest.mark.parametrize(
+    "ungated",
+    [
+        "(a)-[:EXPLOITS]->(v:CVE)",
+        "(a)-[:EXPLOITS {edgeguard_managed: true}]->(v:CVE)",
+        "(a)<-[_x:EXPLOITS {sources: ['a', 'b']}]-(v:CVE)",
+        "(a) - [ _x : EXPLOITS | INDICATES ] -> (v:CVE)",
+        "(a)-[_x]-(v:CVE)",
+        "(a)-[_x:EXPLOITS*1..3]->(v:CVE)",
+        "(a)-[*]->(v:CVE)",
+        "(a)-->(v:CVE)",
+        "(a)<--(v:CVE)",
+        "(a) -- (v:CVE)",
+    ],
+)
+def test_a_link_without_the_gate_is_seen_in_every_form(ungated):
+    """The checks below rest on this one: an ungated link beside the gated ones of a real statement fails."""
+    statement = f"{query_api._ACTOR_SUMMARY_CYPHER} OPTIONAL MATCH {ungated}"
+    with pytest.raises(AssertionError, match="cannot be gated|read without open_tlp|not read, so not checked"):
+        _assert_every_link_is_gated(statement, exempt_types=("REPORTS_ACTOR",))
 
 
 def test_open_tlp_is_the_one_open_tlp_rule():
@@ -239,8 +281,8 @@ def test_the_alert_enrichment_gates_every_link_it_follows_to_a_fact():
             continue
         types = {t for _var, ts in patterns for t in ts}
         # The seen dates (SOURCED_FROM, the node's own source edges: no level of their own) and the alert's context
-        # (Alert edges) list no fact.
-        if types <= {"SOURCED_FROM"} or types <= {"TARGETS", "INVOLVES_USER"}:
+        # (Alert edges) list no fact. A link without a type is neither.
+        if all(ts for _var, ts in patterns) and (types <= {"SOURCED_FROM"} or types <= {"TARGETS", "INVOLVES_USER"}):
             continue
         gated = _assert_every_link_is_gated(statement)
         for var, ts in patterns:
@@ -260,15 +302,21 @@ def test_the_alert_enrichment_gates_every_link_it_follows_to_a_fact():
 # ---------------------------------------------------------------------------
 
 
-def test_graphql_follows_no_link_that_carries_a_tlp():
-    """GraphQL serves nodes with their own ``tlp`` and lists open campaigns only (section 6). Its report statements
-    come from ``report_queries``, and a restricted report's link lists are null. Its own statements follow only a
-    CVE's CVSS sub-nodes, which carry no level. A traversal added later needs the gate of the REST routes and a line
-    here."""
-    source = (_ROOT / "src" / "graphql_api.py").read_text(encoding="utf-8")
-    types = {t for _var, ts in _patterns(source) for t in ts}
-    assert types == {"HAS_CVSS_v40", "HAS_CVSS_v31", "HAS_CVSS_v30", "HAS_CVSS_v2"}
-    assert not [var for var, ts in _patterns(source) if not ts], "an untyped traversal in GraphQL"
+@pytest.mark.parametrize("field", sorted(set(_GRAPHQL_REQUESTS) - REPORT_FIELDS))
+def test_graphql_follows_no_link_that_carries_a_tlp(monkeypatch, field):
+    """GraphQL serves nodes with their own ``tlp`` and lists open campaigns only (section 6). Its own statements
+    follow only a CVE's CVSS sub-nodes, which carry no level; a traversal added later needs the gate of the REST
+    routes and a line here. The statements of the report fields come from ``report_queries``, and a restricted
+    report's link lists are null."""
+    session = _Session()
+    monkeypatch.setattr(graphql_api, "_client", _Client(session))
+    for request in _GRAPHQL_REQUESTS[field]:
+        result = graphql_api.schema.execute_sync(request)
+        assert result.errors is None, result.errors
+    assert len(session.calls) >= len(_GRAPHQL_REQUESTS[field])
+    followed = {types for statement, _params in session.calls for _var, types in _patterns(statement)}
+    allowed = {("HAS_CVSS_v40",), ("HAS_CVSS_v31",), ("HAS_CVSS_v30",), ("HAS_CVSS_v2",)}
+    assert followed == (allowed if field == "cve" else set())
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +337,23 @@ class _ZoneSession(_Session):
         if "count(n) as total" in query:
             return _Result([{"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}])
         return _Result()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/zone/energy",
+        "/indicators",
+        "/vulnerabilities",
+        "/export/wazuh/cdb?list=indicators",
+        "/export/wazuh/cdb?list=cves",
+    ],
+)
+def test_the_node_lists_follow_no_link(monkeypatch, path):
+    session = _ZoneSession()
+    assert _rest(monkeypatch, session).get(path).status_code == 200
+    assert session.calls
+    assert not [link for statement, _params in session.calls for link in _patterns(statement)]
 
 
 @pytest.mark.parametrize("severity", ["", "?severity=high"])

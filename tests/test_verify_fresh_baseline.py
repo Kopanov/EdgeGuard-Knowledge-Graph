@@ -12,6 +12,8 @@ invariant is really broken.
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import io
 import json
 import os
 import re
@@ -1324,6 +1326,19 @@ class TestHealthyBaselinePasses:
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
+    def test_the_sector_coverage_is_reported_and_not_judged(self, vfb, monkeypatch):
+        """How many nodes each sector has depends on what the sources reported: shown as it is, whatever it says."""
+        rows = [
+            {"sector": "energy", "label": "CVE", "nodes": 12},
+            {"sector": "healthcare", "label": "Malware", "nodes": 0},
+        ]
+        for answer in (rows, []):
+            rep = _run(
+                vfb, monkeypatch, lambda st, healthy, a=answer: a if "AS sector, labels(n)[0]" in st else healthy
+            )
+            coverage = _check(rep, "sector_coverage")
+            assert coverage["ok"] is None and coverage["detail"] == answer and rep.failed == []
+
     def test_19c_judges_the_node_lists_of_a_correct_graph(self, vfb, monkeypatch):
         """2026-11-30 (build spec L4): check 19c runs in a full run, judges the 619 + 3,253 nodes and passes."""
         rep = _run(vfb, monkeypatch)
@@ -1591,6 +1606,10 @@ class TestRealBreakageStillFails:
                 "no_composite_actor_names",
             ),
             ("sum(CASE WHEN n.tlp IS NULL", [{"total": 500, "missing": 9}], "tlp_on_every_node"),
+            # an answer without its count, or without a judged node, is no proof of a correct graph
+            ("misp_cooccurrence", [{}], "no_cooccurrence_edges"),
+            ("sum(CASE WHEN n.tlp IS NULL", [{"total": 500}], "tlp_on_every_node"),
+            ("sum(CASE WHEN n.tlp IS NULL", [{"total": 0, "missing": 0}], "tlp_on_every_node"),
             ("coalesce(t.attack_domain, 'enterprise') <>", [{"c": 3}], "in_tactic_same_domain"),
             # 2026-10 audit: negative rows for the R6 / sector checks (they only had happy-path coverage)
             (
@@ -1654,17 +1673,16 @@ class TestRealBreakageStillFails:
         assert vfb._actor_names_verdict({})[0] is False
         assert vfb._actor_names_verdict({"judged_nodes": 0, "with_separator": []})[0] is True
 
-    def test_cve_properties_fail_when_analysed_cves_lack_them(self, vfb, monkeypatch):
-        rep = _run(
-            vfb,
-            monkeypatch,
-            override=lambda st, rows: (
-                [{"n": 5000, "cwe": 4600, "ref_tags": 80, "cpe_type": 90, "result_impacts": 4500}]
-                if "AS result_impacts" in st
-                else rows
-            ),
-        )
-        assert [c["check"] for c in rep.failed] == ["cve_resilmesh_properties_present"]
+    @pytest.mark.parametrize("short", [None, "cwe", "result_impacts", "ref_tags", "cpe_type"])
+    def test_cve_properties_fail_when_analysed_cves_lack_them(self, vfb, monkeypatch, short):
+        """Half of the CVEs NVD analysed have a CWE and impacts, a fifth reference tags and a CPE type. Each share is
+        judged alone: one CVE less in one of them fails the check."""
+        row = {"n": 1000, "cwe": 500, "result_impacts": 500, "ref_tags": 200, "cpe_type": 200}
+        if short:
+            row[short] -= 1
+        rep = _run(vfb, monkeypatch, _answer({"AS result_impacts": row}))
+        assert [c["check"] for c in rep.failed] == (["cve_resilmesh_properties_present"] if short else [])
+        assert _check(rep, "cve_resilmesh_properties_present")["ok"] is (short is None)
 
     def test_edgeguard_edge_without_marker_fails(self, vfb, monkeypatch):
         rep = _run(
@@ -1726,16 +1744,17 @@ class TestRealBreakageStillFails:
         assert "PART_OF_CAMPAIGN" in vfb.PROVENANCE_REL_TYPES and "PART_OF" not in vfb.PROVENANCE_REL_TYPES
         assert "$types" in seen["st"]
 
-    def test_scalar_provenance_lists_fail(self, vfb, monkeypatch):
+    @pytest.mark.parametrize("edges, nodes", [(21, 0), (0, 11), (21, 11)])
+    def test_scalar_provenance_lists_fail(self, vfb, monkeypatch, edges, nodes):
         # The 730-day graph of 2026-10-14: 21 ATTRIBUTED_TO edges with ``sources`` as a string
         # and 11 merged actors with ``zone`` as a string (APOC ``combine`` of equal values).
         rep = _run(
             vfb,
             monkeypatch,
             override=lambda st, rows: (
-                [{"edges": 21}]
+                [{"edges": edges}]
                 if "apoc.meta.cypher.type(r.sources)" in st and "AS edges" in st
-                else [{"nodes": 11}]
+                else [{"nodes": nodes}]
                 # check 10n (2026-11-02) reads n.zone as a list too
                 if "apoc.meta.cypher.type(n.zone)" in st and "AS nodes" in st and "AS stray_label" not in st
                 else rows
@@ -1743,8 +1762,8 @@ class TestRealBreakageStillFails:
         )
         assert [c["check"] for c in rep.failed] == ["provenance_lists_are_lists"]
         assert _check(rep, "provenance_lists_are_lists")["detail"] == {
-            "edges": 21,
-            "nodes": 11,
+            "edges": edges,
+            "nodes": nodes,
             "judged_edges": _GRAPH_SIZE["relCount"],
             "judged_nodes": _GRAPH_SIZE["nodeCount"],
         }
@@ -4014,35 +4033,111 @@ class TestRankedDescriptionsAndAging:
         assert all(ranking_for_label(label) for label in vfb._RANKED_DESCRIPTION_LABELS)
 
     def test_the_cli_judges_every_graph_alike(self, vfb, monkeypatch, capsys):
-        """The CLI passes the five ``--require-*`` flags (2026-11-28: ``--require-cve-source-facts``) and (2026-11-28)
-        the report checks' options, which only require report nodes or exclude listed records; there is no option
-        that reports instead of judging the description-source, aging or stated-sector checks."""
+        """Each ``--require-*`` flag of the CLI reaches ``run_checks`` as the requirement it names and as no other;
+        there is no option that reports instead of judging the description-source, aging or stated-sector checks."""
         seen = {}
+        named = inspect.signature(vfb.run_checks)
 
         def fake_run_checks(*args, **kwargs):
-            seen["args"] = args
-            seen["kwargs"] = kwargs
+            seen.clear()
+            seen.update(named.bind(*args, **kwargs).arguments)
             rep = vfb.Report()
             rep.add("x", True, {})
             return rep
 
         monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
+        flags = ["ics", "cisa_ics", "malwarebazaar", "otx_industries", "cve_source_facts", "otx_reports"]
+        off = {
+            **{f"require_{flag}": False for flag in flags},
+            # what the report and event checks read, each with an option of its own
+            **{"report_state": None, "sync_cutoff": None, "misp": None, "sync_event_reads": None},
+        }
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
-        assert vfb.main() == 0
-        # 2026-11-28: the report checks' options (17c, 17h, 17b; 17o, 17p with --misp) only add what is judged or listed
-        report_options = {"require_otx_reports": False, "report_state": None, "sync_cutoff": None, "misp": None}
-        report_options["sync_event_reads"] = None  # 2026-12-24: only with --sync-state
-        assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == report_options
-        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-otx-industries"])
-        assert vfb.main() == 0
-        assert seen["args"] == (False, False, False, True, False)
-        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-cve-source-facts"])
-        assert vfb.main() == 0
-        assert seen["args"] == (False, False, False, False, True)
+        assert vfb.main() == 0 and seen == off
+        for flag in flags:
+            monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", f"--require-{flag.replace('_', '-')}"])
+            assert vfb.main() == 0 and seen == {**off, f"require_{flag}": True}
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--legacy-graph"])
         with pytest.raises(SystemExit) as exc:
             vfb.main()
         assert exc.value.code == 2
+
+
+class TestTheCommand:
+    """The command a baseline is accepted with, from its options to its exit code; only Neo4j's answers are given."""
+
+    def _main(self, vfb, monkeypatch, capsys, *argv, post=_healthy_rows):
+        monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: post(statement, params or {}))
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--json", *argv])
+        code = vfb.main()
+        return code, {c["check"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+
+    @pytest.mark.parametrize(
+        "flag, check",
+        [
+            ("--require-ics", "ics_techniques_present"),
+            ("--require-cisa-ics", "cisa_ics_source_present"),
+            ("--require-malwarebazaar", "malwarebazaar_source_present"),
+        ],
+    )
+    def test_a_graph_without_a_required_source_is_not_accepted(self, vfb, monkeypatch, capsys, flag, check):
+        code, checks = self._main(vfb, monkeypatch, capsys)
+        assert code == 0 and checks[check]["ok"] is None
+        code, checks = self._main(vfb, monkeypatch, capsys, flag)
+        assert code == 1 and [name for name, c in checks.items() if c["mandatory"] and c["ok"] is False] == [check]
+
+    def test_an_incomplete_sync_and_a_deleted_event_are_warnings(self, vfb, monkeypatch, capsys, tmp_path):
+        """``--sync-state`` says how completely the last sync read MISP's events, ``--misp`` which events MISP still
+        lists. Unplugged, both checks would print "not run" on a graph that lacks data or holds what MISP dropped."""
+        import link_records
+        import link_tlp
+
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        entries = [
+            link_records.encode({"a": f"00000000-0000-4000-8000-00000000000{n}", "e": event, "l": "white", "r": []})
+            for n, event in enumerate(("52", "77"))
+        ]
+
+        def post(statement, params):
+            if statement == link_tlp.LINK_INPUTS_COUNT_QUERY:
+                return [{"edges": 1, "nodes": 1, "edges_with_record_tlps": 1, "edges_with_link_facts": 0}]
+            if statement == link_tlp.LINK_INPUTS_PAGE_QUERY:
+                edge = {"place": "item", "record_tlps": entries, "link_facts": None}
+                return [{"node": "4:db:1", "ex": "u-1", "edges": [edge]}]
+            return graph(statement, params)
+
+        state = tmp_path / "state.json"
+        state.write_text(
+            json.dumps({"last_sync": "2026-12-01T00:00:00+00:00", "event_reads": {"read": 100, "incomplete": 5}})
+        )
+        misp = _misp_reports(records)
+        misp.event_ids = frozenset({"52"})
+        monkeypatch.setattr(vfb, "read_misp_reports", lambda: misp)
+        code, checks = self._main(vfb, monkeypatch, capsys, "--sync-state", str(state), "--misp", post=post)
+        assert code == 0
+        for name, found in (
+            ("sync_read_events_completely", {"judged_events": 100, "incomplete": 5}),
+            ("link_input_events_in_misp", {"events_named": 2, "gone_events": 1, "examples": ["77"]}),
+        ):
+            assert (checks[name]["ok"], checks[name]["mandatory"]) == (False, False), checks[name]
+            assert found.items() <= checks[name]["detail"].items()
+
+    def test_an_error_of_neo4j_is_no_answer_and_every_request_is_read_only(self, vfb, monkeypatch, capsys):
+        """An answer with ``errors`` belongs to a failed statement. Read as rows, it would let a graph pass that was not
+        read."""
+        sent = []
+
+        def refused(request, timeout=None):
+            sent.append(json.loads(request.data))
+            error = {"code": "Neo.ClientError.Statement.SyntaxError", "message": "Invalid input"}
+            return io.BytesIO(json.dumps({"data": {"fields": ["c"], "values": [[0]]}, "errors": [error]}).encode())
+
+        monkeypatch.setattr(vfb.urllib.request, "urlopen", refused)
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
+        assert vfb.main() == 2
+        assert "Neo.ClientError.Statement.SyntaxError" in capsys.readouterr().err
+        assert [body["accessMode"] for body in sent] == ["Read"]
 
 
 class TestIndicatorCveReportLinks:

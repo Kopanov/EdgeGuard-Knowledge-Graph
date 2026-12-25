@@ -113,9 +113,6 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(misp_writer.time, "sleep", lambda _s: None)
     monkeypatch.setattr(misp_writer, "MISP_PREFETCH_EXISTING_ATTRS", True)
     monkeypatch.setattr(misp_writer, "MISP_CROSS_EVENT_DEDUP", True)
-    # Other test modules reload ``config`` with their own EDGEGUARD_MAX_ENTRIES; the global override
-    # would become the run's limit here.
-    monkeypatch.setattr(config, "MAX_ENTRIES_PER_SOURCE", 0)
     return monkeypatch
 
 
@@ -691,15 +688,12 @@ def test_another_record_only_fills_the_kev_fields():
 
 def test_only_a_cve_write_refreshes_the_edge_record():
     client, session = _session_client()
-    assert client.merge_indicator(
-        {"indicator_type": "ipv4", "value": "203.0.113.7", "tag": "alienvault_otx", "zone": ["global"]},
-        source_id="alienvault_otx",
-    )
+    item = {"indicator_type": "ipv4", "value": "203.0.113.7", "tag": "alienvault_otx", "zone": ["global"]}
+    assert client.merge_indicators_batch([item], source_id="alienvault_otx") == (1, 0)
     (edge_query,) = [
         c[0][0]
         for c in session.run.call_args_list
         if "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in c[0][0]
     ]
-    # 2026-11-28: ``merge_indicator`` writes through the batch statement, which sets ``raw_data`` on creation only.
     assert edge_query.count("r.raw_data = item.raw_data") == 1, "an Indicator's edge keeps the record that created it"
     assert edge_query.index("r.raw_data = item.raw_data") < edge_query.index("SET r.confidence")

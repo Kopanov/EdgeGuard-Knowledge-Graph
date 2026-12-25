@@ -2,7 +2,7 @@
 
 The task process that writes the sentinel exits while the DAG run continues for hours, so the
 holder's liveness is the DAG-run state read through the Airflow REST API, with the sentinel age
-as fallback. These tests pin that contract, the DAG wiring, and the documentation.
+as fallback. These tests pin that contract, the DAG wiring, and the preflight check of the scheduled DAGs.
 """
 
 from __future__ import annotations
@@ -81,6 +81,16 @@ class TestAirflowRunHolder:
             assert baseline_lock.is_baseline_running() is None
         assert not lock_path.exists()
         assert any("is success" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize("state", ["running", "queued"])
+    def test_an_active_run_keeps_the_lock_past_the_age_cap(self, lock_path, run_state, state):
+        """A resumed or long baseline is older than the cap while it still runs. Without its lock the scheduled DAGs
+        would write beside it."""
+        run_state["state"] = state
+        assert baseline_lock.acquire_baseline_lock(holder=HOLDER)
+        _rewrite(lock_path, started_at=(datetime.now(timezone.utc) - timedelta(hours=49)).isoformat())
+        assert baseline_lock.is_baseline_running()["run_id"] == HOLDER["run_id"]
+        assert lock_path.exists()
 
     def test_failed_run_keeps_the_lock_until_the_age_cap(self, lock_path, run_state):
         """A failed baseline is resumed by clearing the failed task; the resumed run must stay under the mutex."""
@@ -220,22 +230,6 @@ class TestDagWiring:
         ns["_baseline_release_lock"](dag_run=_Run("manual__first"))
 
 
-class TestDocumentation:
-    def test_docs_no_longer_claim_the_dag_holds_no_lock(self):
-        readme = (_ROOT / "README.md").read_text()
-        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
-        assert "does **not** acquire the `baseline_lock` sentinel" not in readme
-        assert "the baseline DAG holds no" not in readme
-        assert "NOT written by the baseline DAG" not in runbook
-        assert "Until Issue #57 lands" not in readme and "Until Issue #57 lands" not in runbook
-        assert "baseline_acquire_lock" in readme and "baseline_acquire_lock" in runbook
-
-    def test_preflight_treats_an_unpaused_dag_as_a_warning(self):
-        script = (_ROOT / "scripts" / "preflight_baseline.sh").read_text()
-        assert 'fail "DAG $dag is NOT paused' not in script
-        assert 'warn "DAG $dag is not paused' in script
-
-
 class TestPreflightRunningRuns:
     """Check [5] of preflight_baseline.sh (2026-10-25): pausing stops new tasks and retries only, so a
     task that is already running (a ``run_neo4j_sync`` attempt up to EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS)
@@ -268,17 +262,17 @@ exit 2
         "edgeguard_neo4j_sync",
     )
 
-    def _run_check(self, tmp_path, launch_path="dag"):
+    def _run_check(self, tmp_path, docker_script=_DOCKER):
         import subprocess
 
         script = (_ROOT / "scripts" / "preflight_baseline.sh").read_text()
         block = script[script.index('hdr "[4][5]') : script.index("# [6] Airflow worker RAM")]
         block = block[: block.rindex("fi\n") + 3]
         docker = tmp_path / "docker"
-        docker.write_text(self._DOCKER)
+        docker.write_text(docker_script)
         docker.chmod(0o755)
         harness = (
-            f"set -uo pipefail\nLAUNCH_PATH={launch_path}\n"
+            "set -uo pipefail\nLAUNCH_PATH=dag\n"
             'pass() { echo "PASS|$*"; }\nwarn() { echo "WARN|$*"; }\nfail() { echo "FAIL|$*"; }\nhdr() { :; }\n' + block
         )
         env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}"}
@@ -308,17 +302,16 @@ exit 2
         for dag in self._DAGS:
             assert f"compose exec -T airflow airflow dags list-runs {dag} --state running -o json" in calls
 
+    def test_a_dag_that_is_not_paused_warns_and_does_not_refuse_the_baseline(self, tmp_path):
+        """The baseline lock keeps the tasks of a scheduled DAG out, so an unpaused one is no reason to stop."""
+        answers = {"details": "is_paused | False", "list-runs": "[]"}
+        cases = "".join(f'  "{command} "*) echo "{answer}"; exit 0 ;;\n' for command, answer in answers.items())
+        script = f'#!/bin/sh\necho "$*" >> calls.txt\ncase "$7 $8" in\n{cases}esac\nexit 2\n'
+        out, _calls = self._run_check(tmp_path, script)
+        not_paused = [line for line in out if "is not paused" in line]
+        assert [line.split("|", 1)[0] for line in not_paused] == ["WARN"] * len(self._DAGS)
+        assert not [line for line in out if line.startswith("FAIL|")]
+
     def test_the_dag_launch_path_has_no_reduced_graph_warning(self, tmp_path):
         out, _calls = self._run_check(tmp_path)
         assert not [line for line in out if "reduced graph" in line or "CLI launch path" in line]
-
-    def test_the_docs_no_longer_say_pausing_stops_a_running_write(self):
-        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
-        checklist = (_ROOT / "docs" / "BASELINE_LAUNCH_CHECKLIST.md").read_text()
-        for name, text in (("RUNBOOK.md", runbook), ("BASELINE_LAUNCH_CHECKLIST.md", checklist)):
-            main = text.split("\n## History", 1)[0]
-            assert "mid-write" not in main and "finishes its write" not in main, name
-            assert "airflow dags list-runs" in main and "--state running -o json" in main, name
-        protocol = runbook.split("## Baseline-day protocol", 1)[1].split("\n---", 1)[0]
-        assert "Pausing them stops new tasks and retries only" in protocol
-        assert 'airflow dags list-runs "$dag" --state running -o json' in protocol

@@ -571,7 +571,10 @@ def test_non_transient_misp_http_error_is_not_retried(collector, monkeypatch) ->
     assert collector.misp_writer.session.post.call_count == 1
 
 
-def test_misp_failure_while_listing_candidates_is_a_skip_not_a_failure(collector) -> None:
+def test_misp_failure_while_listing_candidates_is_a_skip_not_a_failure(collector, monkeypatch) -> None:
+    from collectors import collector_utils
+
+    monkeypatch.setattr(collector_utils.time, "sleep", lambda s: None)
     collector.misp_writer.session.post.side_effect = requests.exceptions.ConnectionError("misp down")
     out = collector.collect(limit=10, push_to_misp=True)
     assert out["success"] is True and out.get("skipped") is True
@@ -579,7 +582,10 @@ def test_misp_failure_while_listing_candidates_is_a_skip_not_a_failure(collector
     assert collector._test_calls == []
 
 
-def test_misp_failure_without_push_propagates(collector) -> None:
+def test_misp_failure_without_push_propagates(collector, monkeypatch) -> None:
+    from collectors import collector_utils
+
+    monkeypatch.setattr(collector_utils.time, "sleep", lambda s: None)
     collector.misp_writer.session.post.side_effect = requests.exceptions.ConnectionError("misp down")
     with pytest.raises(requests.exceptions.ConnectionError):
         collector.collect(limit=10, push_to_misp=False)
@@ -696,6 +702,18 @@ def test_enriched_hash_is_remembered_only_after_the_misp_push_succeeded(collecto
     collector.collect(limit=10, push_to_misp=True)
     assert collector._test_calls == [H1, H2]
     assert json.loads(ledger_path.read_text())["looked_up"] == {H1: "ok", H2: "ok"}
+
+
+def test_a_push_that_loses_most_items_is_a_failed_run(collector) -> None:
+    """A success would say VirusTotal's facts are in MISP while nine of ten are not."""
+    hashes = [f"{n:064x}" for n in range(1, 11)]
+    collector.misp_writer.session.post.return_value = _misp_rows(*hashes)
+    collector._test_responses.update({h: FakeResponse(200, _vt_file(h)) for h in hashes})
+    collector.misp_writer.push_items.return_value = (1, 9)
+    out = collector.collect(limit=10, push_to_misp=True)
+    assert len(collector.misp_writer.push_items.call_args.args[0]) == 10
+    assert out["success"] is False and not out.get("skipped")
+    assert out["failed"] == 9 and out["error"]
 
 
 def test_a_push_that_stopped_on_a_failing_misp_remembers_no_hash(collector, ledger_path: Path) -> None:

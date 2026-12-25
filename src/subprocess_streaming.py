@@ -175,6 +175,25 @@ def _drain_output(
             logging.getLogger(__name__).debug("stdout close on exiting child: %s", exc, exc_info=True)
 
 
+def _stop_child(proc: subprocess.Popen, child_logger: logging.Logger, line_prefix: str) -> bool:
+    """End the child: SIGTERM, then SIGKILL after ``SIGTERM_GRACE_SECONDS``. Whether SIGKILL was needed: after a SIGTERM
+    alone its transactions were rolled back, after a SIGKILL they may have been interrupted."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=SIGTERM_GRACE_SECONDS)
+        return False
+    except subprocess.TimeoutExpired:
+        child_logger.error(
+            "%sSIGTERM did not exit in %ds; escalating to SIGKILL",
+            line_prefix,
+            SIGTERM_GRACE_SECONDS,
+        )
+        proc.kill()
+        # SIGKILL cannot be caught; wait() returns promptly.
+        proc.wait()
+        return True
+
+
 def run_with_streaming_output(
     cmd: Sequence[str],
     timeout: float,
@@ -246,28 +265,7 @@ def run_with_streaming_output(
             timeout,
             elapsed,
         )
-        proc.terminate()
-        # PR-K3 Bugbot round-1 (Low): track whether SIGKILL actually
-        # fired so the exception message reflects reality. Previously
-        # the message unconditionally said ``SIGTERM + grace → SIGKILL``
-        # even when SIGTERM alone succeeded within the grace window,
-        # which in an APOC-heavy workload could trigger unnecessary
-        # data-integrity investigations (SIGTERM → clean rollback;
-        # SIGKILL → transactions may be interrupted mid-commit). The
-        # distinction matters to operators.
-        sigkill_sent = False
-        try:
-            proc.wait(timeout=SIGTERM_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            child_logger.error(
-                "%sSIGTERM did not exit in %ds; escalating to SIGKILL",
-                line_prefix,
-                SIGTERM_GRACE_SECONDS,
-            )
-            proc.kill()
-            sigkill_sent = True
-            # SIGKILL cannot be caught; wait() returns promptly.
-            proc.wait()
+        sigkill_sent = _stop_child(proc, child_logger, line_prefix)
         reader.join(timeout=5)
         if sigkill_sent:
             msg = (
@@ -282,6 +280,12 @@ def run_with_streaming_output(
                 f"(no SIGKILL)"
             )
         raise SubprocessStreamTimeout(msg) from None
+    except BaseException:
+        # The wait was interrupted from outside, as by Airflow's own task limit (2026-12-25): without this the child
+        # goes on writing while the task counts as ended.
+        child_logger.error("%sinterrupted while the child was running; sending SIGTERM", line_prefix)
+        _stop_child(proc, child_logger, line_prefix)
+        raise
 
     # Clean exit: drain the reader and return.
     reader.join(timeout=5)

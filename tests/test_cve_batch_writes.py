@@ -313,6 +313,30 @@ class TestRowsAreMergeCveParameters:
                 assert row["nvd"] is None, key
             assert (row["kev"] is not None) is (source == "cisa_kev"), key
 
+    @pytest.mark.parametrize("level", ["amber", "red"])
+    def test_a_restricted_record_gives_the_node_and_its_sub_nodes_no_value(self, real_items, level):
+        """The values of a record above green stay on its own edge: in a row or a statement of the node, its CVSS
+        nodes, NVD's or KEV's facts, they would show on a node an open record of the CVE shares."""
+        carried = set()
+        for item in real_items:
+            source_id = item.get("tag", "misp")
+            open_row = nc._prepare_cve_write(copy.deepcopy(item), source_id)
+            carried |= {key for key in ("cvss", "nvd", "kev", "cwe_names") if open_row[key]}
+            carried |= {key for key in ("set_props", "fill_props", "description") if open_row["node"][key]}
+            restricted = dict(item, tlp=level, records=[dict(r, l=level) for r in item["records"]])
+            row = nc._prepare_cve_write(copy.deepcopy(restricted), source_id)
+            node = row["node"]
+            assert (node["open"], node["create_tlp"]) == (False, level), item["cve_id"]
+            assert (node["set_props"], node["fill_props"], node["description"]) == ({}, {}, None), item["cve_id"]
+            assert (row["cvss"], row["nvd"], row["kev"], row["cwe_names"]) == ({}, None, None, None), item["cve_id"]
+            # The single write: the node and the record's own edge, no sub-write and no property of the record.
+            single = _merge_cve_parameters(restricted, source_id)
+            assert set(single) == {"node", "edge", "cvss"} and single["cvss"] == {}, item["cve_id"]
+            props = {key.removeprefix("fill_") for key in single["node"]}
+            assert not props & set(nc._CVE_NODE_PROPS), item["cve_id"]
+            assert "ranked_description" not in props, item["cve_id"]
+        assert carried == {"cvss", "nvd", "kev", "cwe_names", "set_props", "fill_props", "description"}
+
     def test_raw_data_holds_no_derived_source_fact(self, real_items):
         """2026-11-28 (B59): both paths build the same ``SOURCED_FROM.raw_data`` (``test_every_record``), the record
         without ``cve_source_facts.CVE_SOURCE_FACT_KEYS``: the node holds those facts, MISP the source. One constant

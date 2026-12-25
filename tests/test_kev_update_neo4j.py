@@ -183,8 +183,9 @@ def test_an_indicator_edge_keeps_the_record_that_created_it(client, raw_driver):
     with raw_driver.session() as session:
         session.run(f"CREATE (:Indicator:{LABEL} {{indicator_type: 'ipv4', value: '203.0.113.7', uuid: 'u-ioc'}})")
     base = {"indicator_type": "ipv4", "value": "203.0.113.7", "tag": "alienvault_otx", "zone": ["global"]}
-    assert client.merge_indicator(dict(base, reference="https://otx.example/pulse/1"), source_id="alienvault_otx")
-    assert client.merge_indicator(dict(base, reference="https://otx.example/pulse/2"), source_id="alienvault_otx")
+    for pulse in ("1", "2"):
+        item = dict(base, reference=f"https://otx.example/pulse/{pulse}")
+        assert client.merge_indicators_batch([item], source_id="alienvault_otx") == (1, 0)
     with raw_driver.session() as session:
         (row,) = list(
             session.run(

@@ -131,27 +131,6 @@ markers = [
 
 [tool.coverage.run]
 source = ["src"]
-# Large integration / CLI modules are covered by manual/e2e runs, not unit tests.
-omit = [
-    "src/neo4j_client.py",
-    "src/run_misp_to_neo4j.py",
-    "src/run_pipeline.py",
-    "src/edgeguard.py",
-    "src/health_check.py",
-    "src/setup.py",
-    "src/debug_zone_check.py",
-    "src/enrichment_jobs.py",
-    "src/metrics_server.py",
-    "src/metrics.py",
-    "src/nats_client.py",
-    "src/opentelemetry_config.py",
-    "src/test_*.py",
-    "src/test_enrichment.py",
-    "src/test_otx.py",
-    "src/test_resilmesh_schema.py",
-    "src/edgeguard_operator.py",
-    "src/config_manager.py",
-]
 
 [tool.mypy]
 python_version = "3.12"

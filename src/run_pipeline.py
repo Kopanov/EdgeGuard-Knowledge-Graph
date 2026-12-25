@@ -114,7 +114,6 @@ class EdgeGuardPipeline:
         from collectors.mitre_collector import MITRECollector
         from collectors.nvd_collector import NVDCollector
         from collectors.otx_collector import OTXCollector
-        from collectors.virustotal_collector import VirusTotalCollector
         from collectors.vt_collector import VTCollector
 
         # Create shared MISPWriter instance for collectors that push to MISP
@@ -129,8 +128,6 @@ class EdgeGuardPipeline:
             "cisa_ics": CISAICSCollector(misp_writer=self.misp_writer),
             "mitre": MITRECollector(misp_writer=self.misp_writer),
             "virustotal": VTCollector(misp_writer=self.misp_writer),
-            # Legacy/enrichment VT collector (separate from vt_collector.VTCollector; same allowlist name as Airflow)
-            "virustotal_enrich": VirusTotalCollector(misp_writer=self.misp_writer),
             # Finance-focused feeds - now with MISPWriter
             "feodo": FeodoCollector(misp_writer=self.misp_writer),
             "sslbl": SSLBlacklistCollector(misp_writer=self.misp_writer),

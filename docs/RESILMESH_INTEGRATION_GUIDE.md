@@ -325,6 +325,9 @@ response = processor.process_alert(alert_data)
 #        the indicator's zones and source dates; each node and link only when it is open (white, clear
 #        or green, or a link without tlp): a restricted record adds nothing and no count
 # Returns: an EnrichedAlert; response.to_dict() is the JSON (TECHNICAL_SPEC.md § Output)
+#   response.enriched is False when a query failed (query_metadata["error"] says why): an empty list then
+#   means "not read", not "nothing known"; the Alert node stores the same (enriched false alone when
+#   the database is gone)
 # Without recording the alert: processor.enrich_alert_read_only(alert_data)
 #   (demo/alert_enrichment_demo.py, DEMO.md)
 
@@ -715,10 +718,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — An alert whose enrichment query failed is answered and stored as `enriched: false`, with the reason.
 - 2026-12-24 — An alert's answer holds open nodes only (it judged the links alone), and an alert adds its zones only to an indicator no source record names.
 - 2026-12-23 — `REFERS_TO`: written by the link compiler; a link the scanner wrote stays as it is.
 - 2026-12-19 — The summary names the report record and `Alert` nodes and counts 29 relationship types (the 8 report links included).

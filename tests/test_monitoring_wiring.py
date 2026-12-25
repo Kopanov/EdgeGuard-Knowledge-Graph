@@ -86,6 +86,8 @@ def test_stale_alert_joins_on_the_recording_rule_and_has_a_catch_all():
     assert "> 3600" not in stale
     catch_all = _rule("EdgeGuardCollectionStaleUnmappedSource")["expr"]
     assert "unless on (source)" in catch_all and "93600" in catch_all
+    # Only critical alerts reach the on-call receiver (prometheus/alertmanager.yml).
+    assert _rule("EdgeGuardCollectionStale")["labels"]["severity"] == "critical"
 
 
 def test_no_indicators_window_covers_the_slowest_cadence():
@@ -268,7 +270,6 @@ def test_paged_fetch_shortfall_alert_reads_the_sync_gauge():
 # source.
 _JOB_LABELS = {
     "misp_to_neo4j": None,  # the MISP → Neo4j sync (edgeguard_last_success_timestamp, failures)
-    "virustotal_enrich": "virustotal",  # VirusTotal's re-enrichment of hashes already in MISP
 }
 # Collector modules no DAG task runs (docs/DATA_SOURCES.md: placeholders).
 _PLACEHOLDER_COLLECTORS = {"energy_placeholder", "healthcare_placeholder"}

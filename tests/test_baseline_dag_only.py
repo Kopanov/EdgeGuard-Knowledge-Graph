@@ -4,7 +4,7 @@ The in-process baseline of ``python src/run_pipeline.py`` is retired (``run_pipe
 ``tests/test_run_pipeline_collect_only.py``). These tests pin that ``scripts/preflight_baseline.sh`` assumes the
 DAG launch path when none is given, refuses the retired ``cli`` launch path and, without Docker, says which checks
 it could not run, that the MISP version warnings offer no ``run_pipeline.py`` workaround, and that the docs offer
-no in-process baseline and send installs without Docker to the DAG.
+no in-process baseline.
 """
 
 from __future__ import annotations
@@ -292,20 +292,6 @@ class TestDocs:
         assert {"README.md", "AIRFLOW_DAGS.md", "BASELINE_SMOKE_TEST.md", "SETUP_GUIDE.md", "CLI.md"} <= naming
         assert not unlabelled, unlabelled
 
-    def test_installs_without_docker_are_sent_to_the_dag_with_postgresql(self):
-        readme = (ROOT / "README.md").read_text()
-        (no_docker,) = [p for p in readme.split("\n\n") if p.startswith("Without Docker, Python 3.12")]
-        assert "edgeguard_baseline" in no_docker and "PostgreSQL" in no_docker
-        setup = (ROOT / "docs" / "SETUP_GUIDE.md").read_text()
-        path_b = setup.split("## 4. Path B", 1)[1].split("\n## 5.", 1)[0]
-        assert "**Airflow (optional):**" not in path_b
-        assert "**Airflow (required for the baseline):**" in path_b
-        assert "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" in path_b and "?timeout=60" in path_b
-        assert "airflow dags trigger edgeguard_baseline" in path_b
-        smoke = (ROOT / "docs" / "BASELINE_SMOKE_TEST.md").read_text()
-        option_b = smoke.split("## Option B", 1)[1].split("\n## Checking the result", 1)[0]
-        assert "airflow dags trigger edgeguard_baseline --conf" in option_b
-
     def test_env_example_names_a_postgresql_metadata_database_and_the_sqlite_caveat(self):
         env_example = (ROOT / ".env.example").read_text()
         assert re.search(
@@ -321,29 +307,3 @@ class TestDocs:
         install = (ROOT / "install.sh").read_text()
         echoed = re.findall(r"apache-airflow\[postgres\](~=[\d.]+)", install)
         assert echoed == [pin]
-
-    def test_the_no_docker_route_is_complete(self):
-        # Preflight checks [5] and [6] only warn without Docker: the checklist and the README say what to check.
-        checklist = " ".join((ROOT / "docs" / "BASELINE_LAUNCH_CHECKLIST.md").read_text().split())
-        step_1 = checklist.split("### [1] Live preflight run", 1)[1].split("### [2]", 1)[0]
-        assert "Without Docker, checks [5] and [6] cannot read Airflow" in step_1
-        assert "STRICT=1 cannot pass there" in step_1
-        readme = (ROOT / "README.md").read_text()
-        step_2 = readme.split("**2. Preflight.**", 1)[1].split("**3. Launch.**", 1)[0]
-        assert "Without Docker, checks `[5]` and `[6]` cannot read Airflow" in step_2
-        # A fresh trigger without Docker: the backup gate reads the environment of the Airflow processes.
-        smoke = " ".join((ROOT / "docs" / "BASELINE_SMOKE_TEST.md").read_text().split())
-        option_b = smoke.split("## Option B", 1)[1].split("## Checking the result", 1)[0]
-        assert "`EDGEGUARD_LAST_BACKUP_AT`" in option_b and "followed by their restart" in option_b
-        assert '`"skip_backup_check": true`' in option_b
-        # The airflow commands read the metadata database setting too.
-        env_example = (ROOT / ".env.example").read_text()
-        assert "every `airflow` command you run (db migrate,\n# pools set, dags trigger)" in env_example
-        # No doc calls Airflow optional or names run_pipeline.py as the baseline's orchestration.
-        rates = (ROOT / "docs" / "DATA_SOURCES_RATE_LIMITS.md").read_text().split("\n## History", 1)[0]
-        assert "# Airflow (optional)" not in rates
-        assert 'export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://' in rates
-        flow = (ROOT / "docs" / "ARCHITECTURE_FLOW.md").read_text()
-        baseline_files = flow.split("## 1. Baseline sequence", 1)[1].split("**Failure modes illuminated:**", 1)[0]
-        assert "- `dags/edgeguard_pipeline.py` (the `edgeguard_baseline` DAG" in baseline_files
-        assert "run_pipeline" not in baseline_files

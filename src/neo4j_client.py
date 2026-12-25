@@ -650,7 +650,7 @@ BATCH_SIZE = 1000  # Maximum items per batch
 # Keep in sync with ResilMesh model CSVs (monorepo):
 #   ../data model - general/Neo4j/neo4j_nodes_properties.csv
 #   ../data model - general/Neo4j/neo4j_relationships_properties.csv
-# CI: ``tests/test_neo4j_csv_model_alignment.py`` (skipped if CSV path missing).
+# CI: ``tests/test_neo4j_csv_model_alignment.py`` (against ``tests/fixtures/resilmesh_model_names.json``).
 #
 # Covers: (1) merge_node_with_source / _merge_cvss_node / apply_sector_labels / get_stats,
 # (2) every MERGE/MATCH primary label in this module (ResilMesh topology + alerts).
@@ -4817,8 +4817,8 @@ class Neo4jClient:
 
         PR-N16 Fix #3 (HIGH, 2026-04-22 pre-baseline merge-audit):
         decorated with ``@retry_with_backoff`` so single-item merge
-        paths (``merge_indicator``, ``merge_malware``, ``merge_actor``,
-        ``merge_technique``, ``merge_tactic``, ``merge_tool``,
+        paths (``merge_malware``, ``merge_actor``, ``merge_technique``,
+        ``merge_tactic``, ``merge_tool``,
         ``merge_cve``, topology mergers) retry
         on Neo4j transient errors (deadlock, lock timeout, GC pause,
         cluster failover) — not just the batched paths that PR-N15
@@ -5860,41 +5860,6 @@ class Neo4jClient:
             self._note_link_input_sizes([s for r in sizes for s in (r.get("sizes") or ())])
         return out
 
-    def merge_indicator(self, data: Dict, source_id: str = "alienvault_otx") -> bool:
-        """MERGE one Indicator through ``merge_indicators_batch`` (2026-11-28): the batch's statement and its one
-        row, so a single Indicator is written exactly as the sync writes it (list-source facts, aging, report
-        times). No sync path reaches this method: the sync sends every item with an ``indicator_type`` and a
-        ``value`` to the batch.
-
-        PR-N13 (2026-04-21 pre-baseline audit Fix #1): reject None / empty / whitespace-only ``value`` or
-        ``indicator_type`` at entry, so no null-keyed sentinel hub node is created. PR #37 commit X (bugbot
-        HIGH): the natural-key value is canonicalized via ``canonicalize_merge_key`` before the write, so the
-        MERGE key and the uuid agree. The batch receives a copy carrying that canonical key; the caller's dict
-        is left unchanged (the batch stamps ``source_id`` on its rows). A source that is not registered is
-        refused with an ERROR, as the batch refuses it, and nothing is written.
-        """
-        norm_value = nonempty_graph_string(data.get("value"))
-        norm_type = nonempty_graph_string(data.get("indicator_type"))
-        if norm_value is None or norm_type is None:
-            logger.warning(
-                "[MERGE-REJECT] Indicator MERGE refused: indicator_type=%r value=%r "
-                "(one or both are None / empty / whitespace-only). Creating a "
-                "null-keyed Indicator would produce a sentinel hub node that "
-                "every subsequent empty-keyed row collapses into.",
-                data.get("indicator_type"),
-                data.get("value"),
-            )
-            return False
-        key_props = canonicalize_merge_key(
-            "Indicator",
-            {
-                "indicator_type": norm_type,
-                "value": norm_value,
-            },
-        )
-        row = {**data, "indicator_type": norm_type, "value": key_props["value"]}
-        return self.merge_indicators_batch([row], source_id)[0] == 1
-
     def merge_cve(self, data: Dict, source_id: str = "nvd", *, refresh_raw_data: bool = True) -> bool:
         """
         MERGE a CVE node with source tracking, then create CVSS sub-nodes.
@@ -6859,9 +6824,7 @@ class Neo4jClient:
                     # BEFORE constructing the batch_item. The inner
                     # Cypher would otherwise MERGE on ``value: null``
                     # and collapse every such row into a single
-                    # sentinel hub node. merge_indicator (single-item)
-                    # already has this guard; the batch path must
-                    # match.
+                    # sentinel hub node.
                     norm_value = nonempty_graph_string(item.get("value"))
                     norm_type = nonempty_graph_string(item.get("indicator_type"))
                     if norm_value is None or norm_type is None:
@@ -6974,8 +6937,7 @@ class Neo4jClient:
                     if item.get("threat_label"):
                         batch_item["threat_label"] = item["threat_label"]
 
-                    # Parity with the single-item ``merge_indicator`` (neo4j_client.py
-                    # ~L2329): promote the OTX / ThreatFox enrichment fields it promotes.
+                    # Promote the OTX / ThreatFox enrichment fields to node properties.
                     # Pre-fix the batch path (the baseline + scheduled-sync path) dropped
                     # these — they survived only inside the SOURCED_FROM edge's raw_data
                     # JSON, never as queryable node properties. That silently zeroed
@@ -9307,7 +9269,8 @@ class Neo4jClient:
     # ============================================================
 
     def create_alert_node(self, alert_data: dict) -> bool:
-        """Create an Alert node from a ResilMesh alert.
+        """Create an Alert node from a ResilMesh alert, or update it when the alert comes again: the answer an earlier
+        delivery stored is taken off with ``enriched``, so it never stands beside ``enriched`` false.
 
         PR #34 round 23: stamps deterministic ``n.uuid`` so Alert nodes
         participate in the cross-environment delta-sync contract.
@@ -9347,6 +9310,9 @@ class Neo4jClient:
                 a.malware = $malware,
                 a.cve = $cve,
                 a.enriched = false,
+                a.enrichment_data = null,
+                a.enrichment_latency_ms = null,
+                a.enrichment_timestamp = null,
                 a.received_at = coalesce(a.received_at, datetime()),
                 a.last_updated = datetime(),
                 a.uuid = coalesce(a.uuid, $node_uuid)
@@ -9407,12 +9373,15 @@ class Neo4jClient:
             logger.warning(f"Failed to link Alert to Indicator: {e}")
             return False
 
-    def update_alert_enrichment_status(self, alert_id: str, enrichment_data: dict, latency_ms: float) -> bool:
-        """Update an Alert node with enrichment results."""
+    def update_alert_enrichment_status(
+        self, alert_id: str, enrichment_data: dict, latency_ms: float, *, enriched: bool
+    ) -> bool:
+        """Update an Alert node with enrichment results; ``enriched`` is false when a query of the enrichment failed
+        (``enrichment_data`` then holds the reason in ``metadata.error``)."""
         try:
             query = """
             MATCH (a:Alert {alert_id: $alert_id})
-            SET a.enriched = true,
+            SET a.enriched = $enriched,
                 a.enrichment_latency_ms = $latency_ms,
                 a.enrichment_data = $enrichment_data,
                 a.enrichment_timestamp = datetime()
@@ -9421,6 +9390,7 @@ class Neo4jClient:
                 session.run(
                     query,
                     alert_id=alert_id,
+                    enriched=enriched,
                     enrichment_data=json.dumps(enrichment_data),
                     latency_ms=latency_ms,
                     timeout=NEO4J_READ_TIMEOUT,

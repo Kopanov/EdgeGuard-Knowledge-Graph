@@ -153,9 +153,8 @@ A run fails on collector errors, on a MISP push success rate below its threshold
 
 - Nothing fails a run when a test module leaves a mock module, or a second copy of a project module, in `sys.modules`; the tests after it can then pass, fail or skip depending on the file order. Planned: a session hook that fails on either.
 - CI loads every DAG in the unit tests, with the Airflow of `requirements.txt`. Planned: the same check in the built Airflow image.
-- CI runs neither `promtool` nor `amtool`, and the preflight skips `promtool` when it is not installed. Planned: CI checks and unit-tests the alert rules and checks the Alertmanager configuration.
+- CI checks with `promtool` and `amtool` that Prometheus and Alertmanager load their configuration and the alert rules, but nothing runs a rule on sample data. Planned: unit tests of the alert rules (`promtool test rules`).
 - `tests/test_compose_env_forwarding.py` checks a fixed list of variables. Planned: a scan of the code's environment reads against `docker-compose.yml`, which catches a new setting Compose does not forward.
-- The coverage floor is 30 %. Planned: a higher floor as the collectors' unit tests grow.
 
 **Sync DAG guardrails**
 
@@ -200,7 +199,7 @@ Defects found in the code; each is fixed in its own change.
 - `src/edgeguard.py` and `pyproject.toml`: describe `edgeguard monitor` as a real-time or live display; it prints one snapshot.
 - `Makefile` (`lint`, `type-check`, `test`, `ci`): run `python3` from `PATH`, so `make ci` after `./install.sh --python --dev` uses the system interpreter unless `.venv` is activated.
 - `scripts/preflight_baseline.sh` (check `[11]`, part c): runs `.venv/bin/python`; without the repository's `.venv` it reports the three critical-chain tasks as missing `retries=0`.
-- `dags/edgeguard_pipeline.py`: `run_virustotal_enrichment_collection` is wired to no task, while the module docstring lists `virustotal_collector.py` as a daily collector and the energy and healthcare placeholders as collectors.
+- `dags/edgeguard_pipeline.py`: the module docstring lists the energy and healthcare placeholders among the collectors.
 - `src/collectors/energy_feed_collector.py` and `src/collectors/healthcare_feed_collector.py`: the module docstrings call public sources "already working" and "actively collected", and the skip reasons say the sector advisories are collected by `cisa_collector`; CISA's ICS advisories come from the `cisa_ics` collector, which is on by default.
 - `src/metrics.py` (`PipelineMetrics`): nothing records a run, so `edgeguard stats` shows no pipeline summary and `src/health_check.py` always reports the last pipeline run as "Never".
 - `src/neo4j_client.py` (`scrape_list_dedup_sizes`): no task calls it, so the histogram `edgeguard_neo4j_list_dedup_size` holds no data.
@@ -216,10 +215,11 @@ Defects found in the code; each is fixed in its own change.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — CI safety net: CI checks the alert rules and the Alertmanager configuration, and the coverage floor is 88% over all of `src/`; unit tests of the rules stay planned. The older VirusTotal module is removed.
 - 2026-12-24 — The DAG parse step of `scripts/preflight_ci.sh` works on Airflow 3.4, and the unit tests run it: removed from the known defects, and the planned DagBag check narrowed to the built image.
 - 2026-12-24 — The items on a campaign's TLP level and on its stamps are done.
 - 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.

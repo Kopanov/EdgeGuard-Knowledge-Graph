@@ -11,8 +11,8 @@ Checked without a database (the statements' effect on a real Neo4j: ``tests/test
   that MISP the parser lifted every value), exact and with no value left out (T7-2);
 - the order of the parser's steps and its strict types (T7-4);
 - the batch statement of each source (T7-5), the ThreatFox record ids (T7-7), the CVE paths unchanged (T7-8), the
-  edge's ``raw_data`` (T7-10), the same-source duplicate fold (T7-11), ``merge_indicator`` through the batch
-  (T7-12), the empty rule lists (T7-13) and the accounting of values not lifted (T7-14).
+  edge's ``raw_data`` (T7-10), the same-source duplicate fold (T7-11), one indicator's key and
+  source (T7-12), the empty rule lists (T7-13) and the accounting of values not lifted (T7-14).
 """
 
 from __future__ import annotations
@@ -749,12 +749,6 @@ class TestRawData:
         expected = set(RAW_DATA_KEYS["_common"]) | set(RAW_DATA_KEYS.get(case, []))
         assert set(json.loads(rows[0]["raw_data"])) == expected
 
-    def test_the_single_item_write_excludes_the_facts_too(self, sync, batch):
-        item = _parse(sync, "threatfox_merged_value")
-        assert batch.client.merge_indicator(dict(item), source_id="threatfox") is True
-        raw = json.loads(batch.captured[0]["rows"][0]["raw_data"])
-        assert not {"feed_facts", "file_facts", "ioc_ids"} & set(raw)
-
 
 # --------------------------------------------------------------------------------------------- T7-11 dedup fold
 class TestDuplicateFold:
@@ -821,48 +815,22 @@ class TestDuplicateFold:
         assert empty == {}, "nothing to fold sets nothing"
 
 
-# ---------------------------------------------------------------------------------------- T7-12 merge_indicator
-class TestSingleIndicatorWrite:
-    def test_merge_indicator_sends_the_batch_statement_and_one_row(self, batch):
-        data = {"indicator_type": "url", "value": "HTTP://Example.COM/Path", "tag": "urlhaus", "zone": ["global"]}
-        snapshot = json.loads(json.dumps(data))
-        assert batch.client.merge_indicator(data, source_id="urlhaus") is True
-        single = batch.captured[0]
-        assert data == snapshot, "the caller's dict is unchanged"
-        expected_query, expected_rows, _r = batch(
-            [{**snapshot, "indicator_type": "url", "value": "http://example.com/Path"}], "urlhaus"
-        )
-        assert single["query"] == expected_query
-        assert single["rows"] == expected_rows and len(single["rows"]) == 1
-        assert single["rows"][0]["value"] == "http://example.com/Path", "the canonical key"
-
-    @pytest.mark.parametrize("bad", [None, "", "   "])
-    def test_the_none_guard_holds(self, batch, bad):
-        assert batch.client.merge_indicator({"indicator_type": "ipv4", "value": bad}, source_id="misp") is False
-        assert batch.captured == []
+# ---------------------------------------------------------------------------------------- T7-12 one indicator
+class TestOneIndicator:
+    def test_a_url_is_written_under_its_canonical_key_and_the_item_is_unchanged(self, batch):
+        item = {"indicator_type": "url", "value": "HTTP://Example.COM/Path", "tag": "urlhaus", "zone": ["global"]}
+        snapshot = json.loads(json.dumps(item))
+        _query, (row,), _result = batch([item], "urlhaus")
+        assert row["value"] == "http://example.com/Path", "the canonical key"
+        assert item["value"] == snapshot["value"]
 
     def test_an_unregistered_source_is_refused(self, batch, caplog):
         with caplog.at_level(logging.ERROR):
-            ok = batch.client.merge_indicator({"indicator_type": "ipv4", "value": "203.0.113.5"}, "not_a_source")
-        assert ok is False and batch.captured == []
+            result = batch.client.merge_indicators_batch(
+                [{"indicator_type": "ipv4", "value": "203.0.113.5"}], "not_a_source"
+            )
+        assert result == (0, 1) and batch.captured == []
         assert "merge_indicators_batch refused" in caplog.text
-
-    def test_no_production_code_calls_it(self):
-        """The sync sends every item with an ``indicator_type`` and a ``value`` to the batch; the unreachable
-        indicator branch of ``_sync_single_item`` is gone, and no module of ``src/``, ``dags/`` or ``scripts/``
-        calls ``merge_indicator``."""
-        root = TESTS.parent
-        calls = []
-        for folder in ("src", "dags", "scripts"):
-            for path in sorted((root / folder).rglob("*.py")):
-                for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
-                    if (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "merge_indicator"
-                    ):
-                        calls.append(f"{path.relative_to(root)}:{node.lineno}")
-        assert calls == []
 
 
 # ---------------------------------------------------------------------------------------- T7-13 ghost lists

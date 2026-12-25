@@ -119,26 +119,6 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
         assert "n.confidence_score = CASE" not in node_set, "confidence_score comes from the rule only"
         assert ia.edge_report_items("r", "item.report", "item.source_id") in cy
 
-    def test_single_indicator_merge_sends_the_batch_statement(self):
-        """2026-11-28: ``merge_indicator`` writes through ``merge_indicators_batch``: the batch's statement, with
-        the rule last before ``WITH n, item``, and one row."""
-        client, session = _client()
-        client.merge_indicator(
-            {"indicator_type": "ipv4", "value": "203.0.113.6", "tag": "stix_import", "zone": ["global"]},
-            source_id="stix_import",
-        )
-        single = _node_merge(session, "Indicator")
-        rows = next(c.kwargs["batch"] for c in session.run.call_args_list if c.args and c.args[0] == single)
-        batch_client, batch_session = _client()
-        batch_client.merge_indicators_batch(
-            [{"indicator_type": "ipv4", "value": "203.0.113.6", "tag": "stix_import", "zone": ["global"]}],
-            source_id="stix_import",
-        )
-        assert single == _node_merge(batch_session, "Indicator") and len(rows) == 1
-        node_set = single.split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[0]
-        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n") + ")")
-        assert ia.edge_report_items("r", "item.report", "item.source_id") in single
-
     def test_alert_path_and_its_fallback_apply_the_rule_in_a_second_statement(self):
         """2026-10-16: the alert path applies the rule in a second statement of the same transaction,
         after its MERGE statement (primary and fallback alike). In the MERGE statement the planner
@@ -174,28 +154,25 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
         client.merge_indicators_batch(
             [{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": "otx", "zone": ["global"]}], source_id="misp"
         )
-        client.merge_indicator(
-            {"indicator_type": "ipv4", "value": "203.0.113.6", "tag": "otx", "zone": ["global"]}, source_id="misp"
-        )
-        writes = [c for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0]]
-        assert len(writes) == 2
-        for call in writes:
-            assert ia.aging_set_clause("n") in call.args[0]
+        (write,) = [c for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0]]
+        assert ia.aging_set_clause("n") in write.args[0]
 
-    def test_a_single_merge_with_more_items_still_ends_its_clause_before_the_rule(self):
-        """``merge_indicator`` (2026-11-28: through the batch) records the MISP ids and the TLP in the node's
-        ``SET`` clause; the report's clause and the rule's follow all of them."""
+    def test_a_merge_with_more_items_still_ends_its_clause_before_the_rule(self):
+        """The MISP ids and the TLP are recorded in the node's ``SET`` clause; the report's clause and the rule's
+        follow all of them."""
         client, session = _client()
-        client.merge_indicator(
-            {
-                "indicator_type": "ipv4",
-                "value": "203.0.113.7",
-                "tag": "otx",
-                "zone": ["global"],
-                "misp_event_id": "41",
-                "misp_attribute_id": "9",
-                "tlp": "amber",
-            },
+        client.merge_indicators_batch(
+            [
+                {
+                    "indicator_type": "ipv4",
+                    "value": "203.0.113.7",
+                    "tag": "otx",
+                    "zone": ["global"],
+                    "misp_event_id": "41",
+                    "misp_attribute_id": "9",
+                    "tlp": "amber",
+                }
+            ],
             source_id="misp",
         )
         node = _node_merge(session, "Indicator").split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[

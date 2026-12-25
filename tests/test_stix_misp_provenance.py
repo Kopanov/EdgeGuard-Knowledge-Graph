@@ -6,8 +6,6 @@ from a Neo4j node carrying MISP traceability:
   - ``x_edgeguard_misp_event_ids``     (from ``misp_event_ids[]`` array)
   - ``x_edgeguard_misp_attribute_ids`` (from ``misp_attribute_ids[]`` array)
 
-PR #33 round 10 dropped the legacy scalars ``misp_event_id`` and
-``misp_attribute_id``; STIX export now reads only the array fields.
 The custom property is omitted entirely when the source node has no
 values; the resulting list is deduped and stringified.
 """
@@ -91,36 +89,6 @@ def test_attach_misp_provenance_dedupes_within_array():
 def test_attach_misp_provenance_omits_field_when_empty():
     sdo: Dict[str, Any] = {"type": "indicator", "id": "indicator--x"}
     _attach_misp_provenance(sdo, {})
-    assert "x_edgeguard_misp_event_ids" not in sdo
-    assert "x_edgeguard_misp_attribute_ids" not in sdo
-
-
-def test_attach_misp_provenance_ignores_legacy_scalar_keys():
-    """PR #33 round 10: legacy scalar keys are no longer read. If a stale
-    consumer somehow still sets the scalar, the helper ignores it — only
-    the array contributes to the SDO custom property."""
-    sdo: Dict[str, Any] = {"type": "indicator", "id": "indicator--x"}
-    props = {
-        # legacy scalars (should be ignored)
-        "misp_event_id": "ignored-scalar",
-        "misp_attribute_id": "ignored-scalar-attr",
-        # canonical array
-        "misp_event_ids": ["1001"],
-        "misp_attribute_ids": ["uuid-a"],
-    }
-    _attach_misp_provenance(sdo, props)
-    assert sdo["x_edgeguard_misp_event_ids"] == ["1001"]
-    assert "ignored-scalar" not in sdo["x_edgeguard_misp_event_ids"]
-    assert sdo["x_edgeguard_misp_attribute_ids"] == ["uuid-a"]
-    assert "ignored-scalar-attr" not in sdo["x_edgeguard_misp_attribute_ids"]
-
-
-def test_attach_misp_provenance_omits_when_only_legacy_scalars_present():
-    """A node carrying only the dropped legacy scalars (no array) should
-    produce no x_edgeguard_misp_* custom property — the field is omitted."""
-    sdo: Dict[str, Any] = {"type": "indicator", "id": "indicator--x"}
-    props = {"misp_event_id": "777", "misp_attribute_id": "uuid-z"}
-    _attach_misp_provenance(sdo, props)
     assert "x_edgeguard_misp_event_ids" not in sdo
     assert "x_edgeguard_misp_attribute_ids" not in sdo
 

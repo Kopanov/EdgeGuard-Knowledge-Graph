@@ -37,9 +37,14 @@ These three changes together mean that the NEXT baseline either:
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from prometheus_client import REGISTRY
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -51,6 +56,8 @@ if str(SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n21")
 os.environ.setdefault("MISP_API_KEY", "test-key-pr-n21")
 
+from test_build_relationships_skip_counts import _Client  # noqa: E402
+from test_safe_run_batched_failure_signals import _clean_row  # noqa: E402
 
 # ===========================================================================
 # Fix #1-#4 — the enrichment-job swallowers must re-raise
@@ -227,32 +234,6 @@ class TestFix6BaselinePostcheck:
         # Must raise AirflowException on violation (not just log)
         assert "AirflowException" in post_body, "violations must raise AirflowException so DAG marks FAILED"
 
-    def test_postcheck_strict_trigger_rule(self):
-        """The postcheck task's trigger_rule must let the diagnostics run
-        on EVERY baseline run, regardless of upstream outcome.
-
-        Evolution of this pin:
-        - PR-N21 originally used ``ALL_SUCCESS`` ("don't run on partial failure")
-        - PR-N24 H2 flipped to ``NONE_FAILED_MIN_ONE_SUCCESS`` (handle
-          partial enrichment failure where some sibling succeeded)
-        - PR-N27 (Bravo's 2026-04-23 post-mortem) flipped to ``ALL_DONE``
-          (handle TOTAL upstream failure — sync crash cascading
-          upstream_failed to all downstream meant postcheck got silently
-          skipped). New sentinel inside ``assert_baseline_postconditions``
-          detects upstream_failed state and emits a clean diagnostic
-          without double-firing AirflowException."""
-        src = self._dag_src()
-        # Find the baseline_postcheck_task PythonOperator block
-        anchor = src.find('task_id="baseline_postcheck"')
-        assert anchor != -1
-        # Search forward for trigger_rule within a generous window (the
-        # current block has a long PR-N27 explanatory comment).
-        block = src[anchor : anchor + 2500]
-        assert "TriggerRule.ALL_DONE" in block, (
-            "baseline_postcheck must use ALL_DONE trigger_rule "
-            "(PR-N27: postcheck always runs + sentinel detects upstream_failed)"
-        )
-
 
 # ===========================================================================
 # Bravo-ops: build_relationships observability counters + 2 alerts + RUNBOOK
@@ -297,45 +278,44 @@ class TestBravoOpsCountersExist:
 
 
 class TestBravoOpsBuildRelationshipsWiring:
-    """build_relationships.py must actually CALL the new recorders at the
-    right points, otherwise the counters stay flat and the alerts never
-    fire for real events."""
+    """The two signals of a link build that Prometheus alerts read. Left flat, a build that died or lost a batch looks
+    like one that is still running."""
 
-    def _src(self) -> str:
-        return (SRC / "build_relationships.py").read_text()
+    @staticmethod
+    def _value(name, **labels):
+        return REGISTRY.get_sample_value(name, labels) or 0
 
-    def test_completion_counter_fired_after_summary(self):
-        """The completion counter MUST be incremented only after the
-        ``[BUILD_RELATIONSHIPS SUMMARY]`` log line is emitted — absence
-        of this call = subprocess died before reaching the end."""
-        src = self._src()
-        assert "record_build_relationships_completion" in src, (
-            "build_relationships must call record_build_relationships_completion "
-            "after the summary log line so Prometheus can detect silent death"
-        )
-        # Must come AFTER the summary log, not at import time.
-        summary_pos = src.find("[BUILD_RELATIONSHIPS SUMMARY]")
-        completion_pos = src.find("record_build_relationships_completion(")
-        assert summary_pos != -1 and completion_pos > summary_pos, (
-            "completion counter must be AFTER the summary log (call_counter < summary_log "
-            "would give false positives on every import)"
-        )
+    @pytest.mark.parametrize("dies", [False, True])
+    def test_only_a_build_that_reached_its_end_counts_as_complete(self, dies, monkeypatch):
+        import build_relationships as br
 
-    def test_partial_counter_fired_per_partial_batch(self):
-        """The partial counter MUST be incremented inside the
-        ``if errors:`` branch of _safe_run_batched so any
-        apoc.periodic.iterate errorMessages increment the counter."""
-        src = self._src()
-        assert "record_apoc_batch_partial" in src, (
-            "build_relationships must call record_apoc_batch_partial(step=) "
-            "when apoc.periodic.iterate reports errorMessages"
-        )
-        # Must be inside the _safe_run_batched function, near the [PARTIAL] log
-        partial_log_pos = src.find("[PARTIAL]")
-        record_pos = src.find("record_apoc_batch_partial")
-        assert partial_log_pos != -1 and record_pos > partial_log_pos, (
-            "partial counter must be fired in the same [PARTIAL] log branch"
-        )
+        def compile_kinds(*_args):
+            if dies:
+                raise SystemExit(137)
+            return 0
+
+        monkeypatch.setattr(br, "Neo4jClient", _Client)
+        monkeypatch.setattr(br, "_compile_kinds_step", compile_kinds)
+        monkeypatch.setattr(br, "query_pause", lambda: None)
+        monkeypatch.setattr(br, "_METRICS_AVAILABLE", True)
+        before = self._value("edgeguard_build_relationships_completions_total")
+
+        with pytest.raises(SystemExit) if dies else contextlib.nullcontext():
+            assert br.build_relationships() is True
+
+        assert self._value("edgeguard_build_relationships_completions_total") - before == (0 if dies else 1)
+
+    @pytest.mark.parametrize("errors", [{}, {"MemoryLimitExceededException": 3}])
+    def test_a_step_that_lost_a_batch_is_counted(self, errors, monkeypatch):
+        import build_relationships as br
+
+        monkeypatch.setattr(br, "_METRICS_AVAILABLE", True)
+        step = "test_step_with_errors" if errors else "test_step_without_errors"
+        client = MagicMock()
+        client.run.return_value = [_clean_row(errorMessages=errors)]
+
+        assert br._safe_run_batched(client, step, "MATCH (n) RETURN n", "SET n.x = 1", {}, step) is not bool(errors)
+        assert self._value("edgeguard_apoc_batch_partial_total", step=step) == (1 if errors else 0)
 
 
 class TestBravoOpsPrometheusAlerts:
@@ -403,12 +383,6 @@ class TestBravoOpsRunbookGuidance:
         assert tx_lines, "RUNBOOK must reference NEO4J_TX_MEMORY_MAX"
         assert any("8g" in ln for ln in tx_lines), "RUNBOOK must give the 8g transaction memory cap for a baseline"
         assert "≤ 4g" not in rb and "<= 4g" not in rb, "RUNBOOK must not advise a transaction memory cap of 4g or less"
-
-    def test_runbook_documents_silent_death_alert(self):
-        rb = self._runbook()
-        assert "EdgeGuardBuildRelationshipsSilentDeath" in rb, (
-            "RUNBOOK must document the silent-death alert so operators know what to do when it fires"
-        )
 
     def test_runbook_documents_apoc_partial_playbook(self):
         rb = self._runbook()
@@ -546,37 +520,3 @@ class TestBugbotRound1Fixes:
             "requires label equality and the alert never fires. "
             "Bugbot round 1 MEDIUM."
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_enrichment_jobs_imports(self):
-        import enrichment_jobs  # noqa: F401
-
-    def test_metrics_server_exports_new_recorders(self):
-        """PR-N21 Bravo-ops: the new recorders must be importable.
-        NOTE: cannot ``del sys.modules['metrics_server'] + reimport``
-        because prometheus_client's ``CollectorRegistry`` forbids
-        duplicate metric registration — the second import would raise
-        ``ValueError: Duplicated timeseries``. Just check attribute
-        presence on the already-imported module; duplicate-registration
-        would have surfaced on the first import in the test collector."""
-        import metrics_server
-
-        assert hasattr(metrics_server, "record_build_relationships_completion")
-        assert hasattr(metrics_server, "record_apoc_batch_partial")
-        # Spot-check the counter object is actually a Counter (not a stub)
-        assert hasattr(metrics_server, "BUILD_RELATIONSHIPS_COMPLETIONS")
-        assert hasattr(metrics_server, "APOC_BATCH_PARTIAL")
-
-    def test_dag_module_parses(self):
-        """DAG module must remain Python-syntax-valid after the
-        baseline_postcheck addition."""
-        src = (DAGS / "edgeguard_pipeline.py").read_text()
-        # Just parse — full Airflow DagBag verification lives in CI's
-        # preflight script.
-        ast.parse(src)

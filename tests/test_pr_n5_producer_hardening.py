@@ -46,6 +46,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -61,22 +62,26 @@ os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n5")
 
 
 class TestB4StrCoerceAttrValue:
-    """Pin the defensive ``str(attr.get("value", "") or "")`` pattern
-    at the two parse-entry points. Pre-fix, an int-typed MISP value
-    would crash ``.lower()`` / ``re.match`` mid-batch."""
+    """A MISP relay can send an attribute value that is no text. One such attribute must not end the reading of the
+    event, and its value must not get lost."""
 
-    # NOTE: the shipped coerce idiom was revised in response to Bugbot
-    # R1 LOW (2026-04-21 "Falsy integer values silently coerced to empty
-    # string"). The first form ``str(attr.get("value", "") or "")`` had
-    # a latent bug: ``0 or ""`` evaluates to ``""`` because 0 is falsy,
-    # so an integer zero silently became empty string. The corrected
-    # form uses explicit ``is not None`` — see
-    # ``test_b4_bugbot_r1_zero_preserved`` below for the regression pin.
+    def test_a_value_that_is_no_text_is_read_as_text(self):
+        """A number, also 0, stays an indicator; only an attribute without a value gives none."""
+        from collectors.misp_collector import MISPCollector
 
-    _EXPECTED_COERCE_SNIPPET = (
-        '_raw_value = attr.get("value")\n'
-        '                    attr_value = str(_raw_value) if _raw_value is not None else ""'
-    )
+        values = [{"value": 12345}, {"value": 0}, {"value": False}, {"value": ""}, {"value": None}, {}]
+        attributes = [{"type": "text", **value} for value in values] + [{"type": "ip-dst", "value": "192.0.2.10"}]
+        event = {"id": "7", "info": "EdgeGuard-otx-2026-01-05", "date": "2026-01-05", "Attribute": attributes}
+        collector = MISPCollector()
+        collector.session = MagicMock()
+        collector.session.get.side_effect = [
+            MagicMock(status_code=200, json=lambda: [{"id": "7", "info": event["info"]}]),
+            MagicMock(status_code=200, json=lambda: {"Event": event}),
+        ]
+
+        items, _event_ids = collector.collect(limit=1)
+
+        assert [item["value"] for item in items] == ["12345", "0", "False", "192.0.2.10"]
 
     @staticmethod
     def _file_has_buggy_or_idiom(src: str) -> bool:
@@ -113,90 +118,10 @@ class TestB4StrCoerceAttrValue:
                 return True
         return False
 
-    def test_misp_collector_str_coerces(self):
-        src = (SRC / "collectors" / "misp_collector.py").read_text()
-        # Current form: explicit ``is not None`` guard (Bugbot R1 fix)
-        assert '_raw_value = attr.get("value")' in src, (
-            "misp_collector.py must extract value via an intermediate variable"
-        )
-        assert 'attr_value = str(_raw_value) if _raw_value is not None else ""' in src, (
-            "misp_collector.py must use explicit is-not-None coerce so integer "
-            "zero / False don't collapse to empty string (Bugbot PR-N5 R1)"
-        )
-        # Regression pin: the old buggy idiom must NOT appear as executable code
-        assert not self._file_has_buggy_or_idiom(src), (
-            "Bugbot PR-N5 R1 regression: the `str(attr.get('value','') or '')` "
-            "idiom silently drops falsy values (0, False) — must stay out of "
-            "executable code"
-        )
-
     def test_run_misp_to_neo4j_str_coerces(self):
         # 2026-11-28: the STIX build path this pinned (the MISP-event converter) is removed; the idiom pin stays.
         src = (SRC / "run_misp_to_neo4j.py").read_text()
         assert not self._file_has_buggy_or_idiom(src), "Bugbot PR-N5 R1 regression pin"
-
-    def test_b4_behaviour_int_value_does_not_crash_lower(self):
-        """Direct behavioural check: given ``attr = {"value": 12345}``,
-        the coerce pattern must produce a string that survives
-        ``.lower()`` — NOT raise AttributeError."""
-        attr = {"value": 12345}
-        # The exact pattern shipped in the Bugbot-R1 fix
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        # Must not raise
-        result = attr_value.lower()
-        assert result == "12345", f"expected '12345', got {result!r}"
-
-    def test_b4_behaviour_none_value_coerces_to_empty(self):
-        """``None`` must fall to the empty-string branch; lower() then
-        works on empty string, no crash."""
-        attr = {"value": None}
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        assert attr_value == ""
-        assert attr_value.lower() == ""  # no crash
-
-    def test_b4_behaviour_missing_value_coerces_to_empty(self):
-        """No ``value`` key at all — ``.get()`` returns None, same branch."""
-        attr = {}
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        assert attr_value == ""
-
-    # --- Bugbot PR-N5 R1 regression pins (falsy-int preservation) ---
-
-    def test_b4_bugbot_r1_zero_int_preserved(self):
-        """Bugbot PR-N5 R1 LOW: integer ``0`` must be preserved as
-        the string ``"0"``, not collapsed to ``""`` by the ``or ""``
-        idiom the original fix used."""
-        attr = {"value": 0}
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        assert attr_value == "0", (
-            f"Bugbot PR-N5 R1 regression: integer 0 must coerce to '0', "
-            f"got {attr_value!r}. The old `or ''` idiom dropped it."
-        )
-        # Downstream .lower() still works
-        assert attr_value.lower() == "0"
-
-    def test_b4_bugbot_r1_empty_string_still_empty(self):
-        """Bugbot PR-N5 R1: an empty-string input must remain empty.
-        (Contrast with the zero case — empty string IS the honest empty
-        value; only None should collapse to ``""``.)"""
-        attr = {"value": ""}
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        assert attr_value == ""
-
-    def test_b4_bugbot_r1_false_bool_preserved(self):
-        """Bugbot PR-N5 R1 analogue: Python ``False`` is falsy like 0.
-        If a buggy relay ever sent ``value: false`` (MISP doesn't
-        usually, but JSON permits it), the old idiom would drop it.
-        New idiom preserves it as the string ``"False"``."""
-        attr = {"value": False}
-        _raw = attr.get("value")
-        attr_value = str(_raw) if _raw is not None else ""
-        assert attr_value == "False"
 
 
 # ===========================================================================

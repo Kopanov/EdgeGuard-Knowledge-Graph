@@ -20,7 +20,8 @@ runs the export paths against it:
 * (2026-10-16) the explorer's choice of a CVE twin's description by the source ranking (at an equal
   rank the twin that names a source), the order of ``/zone/{zone}`` (one clock for every label: an
   indicator's latest report, otherwise when the node entered the graph) and the actor summary's
-  ``malware_used``.
+  ``malware_used``;
+* ``process_alert``: the nodes an alert leaves, and that they say whether its enrichment was read.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
 ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
@@ -1643,3 +1644,85 @@ def test_the_records_own_list_is_read_from_edgeguard_s_edges_only(client, raw_dr
         "b00008.example": "otx_pulse_attribute",
         "b00009.example": None,
     }
+
+
+# ---------------------------------------------------------------------------
+# An alert and what is stored of its answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def alerts(client, raw_driver):
+    """``process_alert`` on the graph; the nodes it writes get the suite's label afterwards, so that they are cleaned."""
+    from alert_processor import AlertProcessor
+
+    client.close()  # the processor opens the client's connection itself
+    processor = AlertProcessor(neo4j_client=client)
+
+    def process(alert_id, value):
+        answer = processor.process_alert(
+            {
+                "alert_id": alert_id,
+                "source": "wazuh",
+                "zone": "finance",
+                "timestamp": "2026-10-16T00:00:00+00:00",
+                "tags": ["finance", "healthcare"],
+                "threat": {"indicator": value, "type": "ip", "severity": 7},
+            }
+        )
+        with raw_driver.session() as session:
+            stored = session.run(
+                "MATCH (a:Alert {alert_id: $alert_id})-[:INVOLVES]->(i:Indicator) "
+                "RETURN a {.enriched, .enrichment_data, .source, .severity, zone: a.zone} AS alert, "
+                "i {.value, .indicator_type, .zone} AS indicator",
+                alert_id=alert_id,
+            ).single(strict=True)
+        return answer, stored["alert"], stored["indicator"]
+
+    yield process
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n) WHERE NOT n:{LABEL} SET n:{LABEL}").consume()
+
+
+def test_an_alert_is_stored_with_its_indicator_zones_and_answer(alerts):
+    answer, alert, indicator = alerts("it-alert-1", "192.0.2[.]50")
+    assert answer.enriched is True and answer.query_metadata["indicator_found"] is True
+    assert indicator == {"value": "192.0.2.50", "indicator_type": "ipv4", "zone": ["finance", "healthcare"]}
+    assert (alert["source"], alert["severity"], alert["zone"]) == ("wazuh", 7, ["finance"])
+    assert alert["enriched"] is True
+    assert json.loads(alert["enrichment_data"]) == {"metadata": answer.query_metadata, "enrichment": answer.enrichment}
+
+
+def test_an_alert_whose_lookup_failed_is_stored_as_not_enriched(alerts, monkeypatch):
+    """A lookup the database did not answer is not stored as "nothing known": the Alert node says ``enriched`` false
+    and holds the reason, without the server's address. The same alert processed again is stored as enriched."""
+    import neo4j
+
+    original = neo4j.Session.run
+
+    def run(session, query, parameters=None, **kwargs):
+        if "as actors" in str(getattr(query, "text", query)):
+            raise neo4j.exceptions.ServiceUnavailable("Couldn't connect to graph.example.com:7687")
+        return original(session, query, parameters, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neo4j.Session, "run", run)
+        answer, alert, _indicator = alerts("it-alert-2", "203.0.113.5")
+    assert answer.enriched is False
+    assert alert["enriched"] is False
+    assert json.loads(alert["enrichment_data"])["metadata"]["error"] == "Graph database unavailable"
+    assert "graph.example.com" not in alert["enrichment_data"]
+
+    answer, alert, _indicator = alerts("it-alert-2", "203.0.113.5")
+    assert answer.enriched is True and alert["enriched"] is True
+    assert "error" not in json.loads(alert["enrichment_data"])["metadata"]
+
+
+def test_an_alert_that_comes_again_does_not_keep_its_former_answer(alerts, client, monkeypatch):
+    """The database is gone from the lookup on, so the failure cannot be stored either: the Alert node says
+    ``enriched`` false and holds no answer, not the one of the first delivery."""
+    _answer, alert, _indicator = alerts("it-alert-3", "203.0.113.5")
+    assert alert["enriched"] is True and alert["enrichment_data"]
+    monkeypatch.setattr(client, "update_alert_enrichment_status", lambda **_kw: False)
+    _answer, alert, _indicator = alerts("it-alert-3", "203.0.113.5")
+    assert alert["enriched"] is False and alert["enrichment_data"] is None

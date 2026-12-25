@@ -66,7 +66,7 @@ relationships. Memory pressure shows up at:
   density.
 
 Symptom of under-provisioning: `OutOfMemoryError` in the Neo4j log,
-build_relationships task killed by Airflow at the 5h timeout.
+the build_relationships task fails with `exceeded deadline` after 4 h 55 min.
 
 ### Neo4j page cache — 4G recommended
 

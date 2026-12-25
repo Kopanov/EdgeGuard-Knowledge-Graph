@@ -25,7 +25,6 @@ reference rule is tested in ``tests/test_canonical_reference_merge.py``.
 
 from __future__ import annotations
 
-import ast
 import os
 import re
 import sys
@@ -828,40 +827,6 @@ class TestPropertyStrategy:
 
 
 class TestRunnerRegistration:
-    def _timed_job_order(self) -> list:
-        """Names of the job functions passed to ``_timed`` inside
-        ``run_all_enrichment_jobs``, in source order."""
-        tree = ast.parse((SRC / "enrichment_jobs.py").read_text())
-        for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name == "run_all_enrichment_jobs":
-                order = []
-                for inner in ast.walk(node):
-                    if (
-                        isinstance(inner, ast.Call)
-                        and isinstance(inner.func, ast.Name)
-                        and inner.func.id == "_timed"
-                        and len(inner.args) >= 2
-                        and isinstance(inner.args[1], ast.Name)
-                    ):
-                        order.append(inner.args[1].id)
-                return order
-        raise AssertionError("run_all_enrichment_jobs not found")
-
-    def test_registered_before_build_campaign_nodes(self):
-        order = self._timed_job_order()
-        assert "merge_alias_duplicate_actors" in order, "job must be registered in run_all_enrichment_jobs"
-        assert order.index("merge_alias_duplicate_actors") < order.index("build_campaign_nodes"), (
-            f"alias merge must run BEFORE build_campaign_nodes; got {order}"
-        )
-        # The other jobs keep their relative order.
-        assert order == [
-            "merge_alias_duplicate_actors",
-            "merge_malware_attack_twins",  # 2026-10: the Malware ATT&CK-id twin merge
-            "decay_ioc_confidence",  # 2026-10-16: before the campaigns, which link active indicators only
-            "build_campaign_nodes",
-            "enrich_cve_epss",
-        ]
-
     def test_runtime_order_and_summary_key(self, monkeypatch):
         seen: list = []
 

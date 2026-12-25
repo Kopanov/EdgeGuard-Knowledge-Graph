@@ -57,8 +57,11 @@ from __future__ import annotations
 import ast
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -99,14 +102,6 @@ def _is_broad_handler(node: ast.ExceptHandler) -> bool:
         return True
     if isinstance(node.type, ast.Name):
         return node.type.id in {"Exception", "BaseException"}
-    return False
-
-
-def _has_bare_raise(node: ast.ExceptHandler) -> bool:
-    """At least one ``raise`` (bare or non-bare) anywhere in the handler body."""
-    for stmt in ast.walk(ast.Module(body=node.body, type_ignores=[])):
-        if isinstance(stmt, ast.Raise):
-            return True
     return False
 
 
@@ -244,132 +239,31 @@ class TestB2AlertmanagerNoPlaceholderPagerKey:
             "${...} in YAML)"
         )
 
-    def test_preflight_check_7b_rejects_unrendered_template_at_runtime(self):
-        """End-to-end pin: actually run the preflight script's [7b] check
-        against the current ``alertmanager.yml`` and assert it fails.
-        This catches shell-escaping bugs in the regex (which the static
-        text scan above can't detect)."""
-        import subprocess
-
-        # Extract just the [7b] check stanza and run it standalone in a
-        # subshell against the real alertmanager.yml. Use a quick wrapper
-        # that emits an exit code we can introspect.
-        script = r"""
-        set -uo pipefail
-        cd "$1"
-        if [ ! -f prometheus/alertmanager.yml ]; then
-            echo "alertmanager.yml missing"; exit 99
-        fi
-        if sed 's/#.*$//' prometheus/alertmanager.yml | \
-           grep -qE "'<YOUR_PAGERDUTY_KEY>'|\"<YOUR_PAGERDUTY_KEY>\"|'<YOUR_API_KEY>'|\"<YOUR_API_KEY>\"|'<PLACEHOLDER>'|\"<PLACEHOLDER>\"|'XXXXXXXX-XXXX'|\"XXXXXXXX-XXXX\"|'\\\$\\{[A-Z_][A-Z0-9_]*\\}'|\"\\\$\\{[A-Z_][A-Z0-9_]*\\}\""; then
-            echo "PLACEHOLDER_DETECTED"
-            exit 1
-        else
-            echo "CLEAN"
-            exit 0
-        fi
-        """
-        result = subprocess.run(
-            ["bash", "-c", script, "_", str(REPO_ROOT)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # While alertmanager.yml ships with the un-rendered ``${...}``
-        # template, the check must EXIT 1 (PLACEHOLDER_DETECTED).
-        # Once an operator renders the file via envsubst (or inserts a
-        # real key), the check exits 0 — and this test will need to be
-        # updated to point at a fixture file with the un-rendered shape.
-        assert result.returncode == 1, (
-            f"preflight [7b] regex must reject the un-rendered "
-            f"``${{EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}}`` template currently "
-            f"in alertmanager.yml. Got exit={result.returncode}, "
-            f"stdout={result.stdout!r}, stderr={result.stderr!r}"
-        )
-        assert "PLACEHOLDER_DETECTED" in result.stdout
-
-    def test_preflight_alert_count_floor_bumped(self):
-        """PR-N24 H3 added EdgeGuardMispEventAttributesTruncated; PR-N31
-        added EdgeGuardMispFetchFallbackActive + EdgeGuardMispFetchFallback
-        HardError. The preflight defense-in-depth alert-count floor
-        bumps with each PR that adds alerts so a future regression that
-        deletes alerts is caught.
-
-        The literal floor value is checked here (not just "≥ N for some N")
-        because PR-N31's TestPRN31FallbackAlerts.test_alert_count_floor_
-        pinned_in_preflight pins the symmetric direction — both must agree
-        on the current floor."""
-        text = (SCRIPTS / "preflight_baseline.sh").read_text()
-        # Pre-N24 H3 the floor was 8; PR-N24 H3 → 9; PR-N31 → 11.
-        assert "ALERT_COUNT" in text and "-ge 11" in text, (
-            "preflight ALERT_COUNT floor must be ``-ge 11`` after PR-N31 added "
-            "EdgeGuardMispFetchFallbackActive + EdgeGuardMispFetchFallbackHardError. "
-            "If a future PR adds alerts, bump BOTH this test AND scripts/preflight_baseline.sh."
-        )
-
-
-# ===========================================================================
-# Fix B3.1 — OTX collector re-raises on push_to_misp=False
-# ===========================================================================
-
-
-class TestB3OtxCollectorReraises:
-    """All 4 transient-error handlers in ``OTXCollector.collect`` must
-    re-raise when ``push_to_misp=False`` instead of returning a status
-    dict that the caller can't distinguish from an empty success."""
-
-    def test_otx_collect_handlers_have_bare_raise(self):
-        src = (SRC / "collectors" / "otx_collector.py").read_text()
-        # Anchor on the PR-N24 BLOCKER B3 comment so we scan only the
-        # collect() handlers, not the unrelated health-check ones.
-        anchor = "PR-N24 BLOCKER B3"
-        start = src.find(anchor)
-        assert start != -1, (
-            "otx_collector.py must contain the PR-N24 BLOCKER B3 comment "
-            "block above the collect-path exception handlers"
-        )
-        block = src[start : start + 4000]
-        bare_raise_count = sum(1 for line in block.splitlines() if line.strip() == "raise")
-        assert bare_raise_count >= 4, (
-            "OTX collector must contain a bare ``raise`` in each of the 4 "
-            "collect-path handlers (Timeout/ConnectionError/HTTPError/Exception); "
-            f"found only {bare_raise_count}."
-        )
-        assert "if push_to_misp:" in block, "fix shape is ``if push_to_misp: return self._return_status(...); raise``"
-
-
-# ===========================================================================
-# Fix B3.2 — MITRE collector re-raises on push_to_misp=False
-# ===========================================================================
-
-
-class TestB3MitreCollectorReraises:
-    """``MitreCollector.collect``'s broad ``except Exception`` must re-raise
-    when ``push_to_misp=False`` instead of returning ``[]`` (which the
-    caller can't tell apart from "MITRE has no updates today")."""
-
-    def test_mitre_collect_handler_reraises(self):
-        src = (SRC / "collectors" / "mitre_collector.py").read_text()
-        anchor = "PR-N24 BLOCKER B3"
-        start = src.find(anchor)
-        assert start != -1, (
-            "mitre_collector.py must contain the PR-N24 BLOCKER B3 comment "
-            "block above the collect-path exception handler"
-        )
-        block = src[start : start + 1500]
-
-        # Strip comment content so ``# ... else []`` documentation doesn't
-        # trigger the negative pin — we want to match real code only.
-        code_only = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
-
-        # The pre-N24 silent-list pattern must NOT remain in actual code.
-        assert "else []" not in code_only, (
-            "mitre_collector must not return ``[]`` on the push_to_misp=False "
-            "branch — that's the silent-swallower shape PR-N24 closes."
-        )
-        # Must explicitly re-raise after the push_to_misp=True branch.
-        after_gate = code_only.split("if push_to_misp:")[-1]
-        assert "raise" in after_gate, "mitre_collector must ``raise`` after the ``if push_to_misp: return ...`` branch"
+    @pytest.mark.parametrize(
+        "key_line, verdict",
+        [
+            ("service_key: '<YOUR_PAGERDUTY_KEY>'", "fail"),
+            ('service_key: "${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}"', "fail"),
+            ("service_key: '${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}'", "fail"),
+            ("service_key: 'invented-key-0001'  # was '<YOUR_PAGERDUTY_KEY>'", "pass"),
+            (None, "warn"),
+        ],
+        ids=["placeholder", "unrendered variable", "unrendered variable, single quotes", "a key", "no file"],
+    )
+    def test_preflight_refuses_a_pager_key_that_is_none(self, tmp_path, key_line, verdict):
+        """The preflight check itself, run on a file: Alertmanager sends the text as it stands, so with a
+        placeholder no critical alert of the baseline reaches anyone."""
+        script = (SCRIPTS / "preflight_baseline.sh").read_text()
+        check = script[script.index('hdr "[7b]') : script.index("\n# ----", script.index('hdr "[7b]'))]
+        if key_line is not None:
+            (tmp_path / "prometheus").mkdir()
+            (tmp_path / "prometheus" / "alertmanager.yml").write_text(
+                f"receivers:\n  - name: critical\n    pagerduty_configs:\n      - {key_line}\n"
+            )
+        report = "hdr() { :; }\n" + "".join(f'{name}() {{ echo "{name}: $*"; }}\n' for name in ("pass", "warn", "fail"))
+        run = subprocess.run(["bash", "-c", report + check], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+        assert run.stdout.startswith(f"{verdict}: "), (run.stdout, run.stderr)
+        assert run.stdout.count("\n") == 1
 
 
 # ===========================================================================
@@ -378,12 +272,8 @@ class TestB3MitreCollectorReraises:
 
 
 class TestB3AstScanNoSilentSwallowers:
-    """Cross-collector AST scan: any ``collect`` method (or any function
-    that takes a ``push_to_misp`` parameter) with a broad exception
-    handler MUST re-raise inside that handler — no silent fallback.
-
-    Defensive scan to prevent the bug class returning when a NEW collector
-    is added without remembering the per-collector pin."""
+    """A collector that fails raises or reports a failure: each one is run through an outage in
+    ``test_outage_is_a_failure.py``. This scan forbids one form of the opposite in every collector, also in a new one."""
 
     # Some collectors are wrappers / utility modules; collect-method scans
     # don't apply.
@@ -392,93 +282,6 @@ class TestB3AstScanNoSilentSwallowers:
         for p in (SRC / "collectors").glob("*.py")
         if p.name not in {"__init__.py", "collector_utils.py", "misp_writer.py"}
     )
-
-    # PR-N24 scope decision: the AST scan found the same silent-swallower
-    # bug class in several collectors beyond the four PR-N24 closes
-    # (MISP/CISA/OTX/MITRE/NVD). Rather than balloon PR-N24 into a
-    # full bug-class sweep across every collector, these are tracked as
-    # follow-up in Issue #68 and will ship in PR-N25.
-    #
-    # The AST scan still enforces the invariant going forward — any NEW
-    # collector added with this pattern will fail the scan. The set below
-    # is a temporary MAX — it must shrink, never grow. PR-N25 removes
-    # entries as each collector is fixed. When empty, the allowlist
-    # short-circuit can be deleted entirely.
-    _KNOWN_OFFENDERS_BACKLOG = frozenset(
-        {
-            "global_feed_collector.py",
-        }
-    )
-
-    def _broad_handlers_in_function(self, fn: ast.FunctionDef) -> list[ast.ExceptHandler]:
-        broad: list[ast.ExceptHandler] = []
-        for node in ast.walk(fn):
-            if isinstance(node, ast.ExceptHandler) and _is_broad_handler(node):
-                broad.append(node)
-        return broad
-
-    def _functions_with_push_to_misp_param(self, tree: ast.Module) -> list[ast.FunctionDef]:
-        out: list[ast.FunctionDef] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
-                arg_names = {a.arg for a in node.args.args} | {a.arg for a in node.args.kwonlyargs}
-                if "push_to_misp" in arg_names:
-                    out.append(node)
-        return out
-
-    def test_no_collector_collect_method_silently_swallows(self):
-        """Every function in ``src/collectors/`` that takes ``push_to_misp``
-        must, in any broad ``except Exception`` handler, contain at least
-        one ``raise`` — not silently fall back to a status dict / list.
-
-        Collectors in ``_KNOWN_OFFENDERS_BACKLOG`` are exempt (tracked in
-        Issue #68, PR-N25 follow-up). The allowlist must shrink, never grow."""
-        offenders: list[str] = []
-        for path in self._COLLECTOR_FILES:
-            if path.name in self._KNOWN_OFFENDERS_BACKLOG:
-                continue
-            tree = ast.parse(path.read_text())
-            for fn in self._functions_with_push_to_misp_param(tree):
-                for handler in self._broad_handlers_in_function(fn):
-                    if not _has_bare_raise(handler):
-                        offenders.append(
-                            f"{path.relative_to(REPO_ROOT)}:{handler.lineno} "
-                            f"in function ``{fn.name}`` — broad except has no ``raise``"
-                        )
-        assert not offenders, (
-            "the following collector exception handlers silently swallow errors "
-            "(no ``raise`` in any broad ``except`` body of a ``push_to_misp``-aware "
-            "function) — this is the PR-N17 / PR-N23 / PR-N24 bug class:\n  "
-            + "\n  ".join(offenders)
-            + "\n\nFix: ``if push_to_misp: return self._return_status(...); raise``"
-        )
-
-    def test_known_offenders_allowlist_shrinks_over_time(self):
-        """Meta-pin: the PR-N25 follow-up allowlist must match only files
-        that still have the bug. Once a collector is fixed in PR-N25,
-        its entry must come out of ``_KNOWN_OFFENDERS_BACKLOG`` — the
-        scan re-enables on fixed files. Prevents the allowlist from
-        becoming a forever-silent escape hatch."""
-        for collector_name in self._KNOWN_OFFENDERS_BACKLOG:
-            path = SRC / "collectors" / collector_name
-            assert path.exists(), (
-                f"allowlist entry ``{collector_name}`` refers to a nonexistent file. "
-                "Either remove the entry or point it at the correct path."
-            )
-            tree = ast.parse(path.read_text())
-            still_broken = False
-            for fn in self._functions_with_push_to_misp_param(tree):
-                for handler in self._broad_handlers_in_function(fn):
-                    if not _has_bare_raise(handler):
-                        still_broken = True
-                        break
-                if still_broken:
-                    break
-            assert still_broken, (
-                f"allowlist entry ``{collector_name}`` no longer has the "
-                "silent-swallower bug — REMOVE it from _KNOWN_OFFENDERS_BACKLOG "
-                "so the AST scan can enforce the invariant on this file going forward."
-            )
 
     def test_no_return_empty_tuple_pattern(self):
         """The exact PR-N23 NVD-shape regression — ``return [], set()`` from
@@ -621,69 +424,6 @@ class TestH1IsProductionEnvCentralized:
         )
         # Positive: gate must reference _IS_PROD (or call is_production_env()).
         assert "_IS_PROD" in src, "query_api.py must store + use _IS_PROD for the API-key gate"
-
-
-# ===========================================================================
-# Fix H2 — baseline_postcheck trigger_rule allows partial-failure diagnostics
-# ===========================================================================
-
-
-class TestH2BaselinePostcheckTriggerRule:
-    """``baseline_postcheck_task`` evolution:
-
-    * PR-N24 H2 flipped ``ALL_SUCCESS`` → ``NONE_FAILED_MIN_ONE_SUCCESS``
-      to handle PARTIAL enrichment failures (some sibling task failed
-      but at least one upstream succeeded).
-    * PR-N27 (Bravo's 2026-04-23 post-mortem) flipped to ``ALL_DONE``
-      to also handle TOTAL upstream failure (sync crash → all downstream
-      upstream_failed → no upstream succeeded → postcheck silently
-      skipped under N24 H2 semantics). New sentinel inside the callable
-      detects the upstream-failed state and emits a clean diagnostic
-      without double-firing AirflowException.
-
-    The N24-H2 spirit is preserved (postcheck runs in more cases than
-    ALL_SUCCESS allowed), it just goes one step further to also cover
-    the total-failure case Bravo found in production."""
-
-    def test_postcheck_uses_all_done(self):
-        text = (DAGS / "edgeguard_pipeline.py").read_text()
-        # Find the baseline_postcheck_task definition + check trigger_rule.
-        idx = text.find("baseline_postcheck_task = PythonOperator")
-        assert idx != -1, "baseline_postcheck_task not found in edgeguard_pipeline.py"
-        # Scan forward ~3000 chars to find its trigger_rule kwarg.
-        block = text[idx : idx + 3000]
-        assert "TriggerRule.ALL_DONE" in block, (
-            "baseline_postcheck_task must use trigger_rule=ALL_DONE "
-            "(post-N27, Bravo's 2026-04-23 post-mortem). The callable's "
-            "PR-N27 sentinel handles upstream_failed state cleanly."
-        )
-
-    def test_postcheck_no_longer_uses_all_success(self):
-        text = (DAGS / "edgeguard_pipeline.py").read_text()
-        idx = text.find("baseline_postcheck_task = PythonOperator")
-        block = text[idx : idx + 3000]
-        # The pre-N24 shape must NOT remain on the postcheck task.
-        # (ALL_SUCCESS may still be the default for OTHER tasks — only
-        # check inside the baseline_postcheck_task definition window.)
-        assert "trigger_rule=TriggerRule.ALL_SUCCESS" not in block, (
-            "baseline_postcheck_task must not use ALL_SUCCESS trigger_rule"
-        )
-
-    def test_postcheck_callable_has_upstream_failed_sentinel(self):
-        """PR-N27: the callable must check upstream task states and
-        emit a clean ``[BASELINE-POSTCHECK-SKIPPED]`` log line when an
-        upstream task failed, instead of trying to run invariants on a
-        half-filled graph (which would trivially fire for the wrong reason)."""
-        text = (DAGS / "edgeguard_pipeline.py").read_text()
-        assert "BASELINE-POSTCHECK-SKIPPED" in text, (
-            "assert_baseline_postconditions must emit a [BASELINE-POSTCHECK-SKIPPED] "
-            "log line when upstream task(s) failed (PR-N27 sentinel for ALL_DONE)"
-        )
-        # Must check task_instance state for upstream tasks
-        assert "upstream_failed" in text and "get_dagrun" in text, (
-            "PR-N27 sentinel must inspect upstream task state via "
-            "context['task_instance'].get_dagrun().get_task_instance(task_id).state"
-        )
 
 
 # ===========================================================================

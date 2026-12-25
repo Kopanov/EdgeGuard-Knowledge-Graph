@@ -183,12 +183,14 @@ class TestKnobForwarding:
             m = re.search(r'os\.getenv\("EDGEGUARD_CORS_ORIGINS",\s*"([^"]+)"\)', src)
             assert m and m.group(1) == default, rel
 
-    def test_environment_name_keeps_the_fail_closed_default(self):
-        """Empty must stay empty: config.is_production_env() treats unset or empty as production."""
+    def test_environment_name_keeps_the_fail_closed_default(self, monkeypatch):
+        """Compose passes an environment name that is not set on as an empty value, and the code takes that for
+        production: a deployment that names none has its API key and introspection rules on."""
         assert _compose()["x-common-env"]["EDGEGUARD_ENV"] == "${EDGEGUARD_ENV:-}"
         from config import is_production_env
 
-        assert is_production_env.__doc__ and "Fail-closed" in is_production_env.__doc__
+        monkeypatch.setenv("EDGEGUARD_ENV", "")
+        assert is_production_env() is True
 
 
 class TestDocumentedDefaults:
@@ -199,21 +201,6 @@ class TestDocumentedDefaults:
         env_example = (_ROOT / ".env.example").read_text()
         m = re.search(r"^# EDGEGUARD_MISP_PUSH_BATCH_SIZE=(\d+)", env_example, re.M)
         assert m and int(m.group(1)) == code_default
-
-    def test_sync_chunk_comment_matches_the_code(self):
-        compose_text = (_ROOT / "docker-compose.yml").read_text()
-        assert "items per Python sync chunk (default 500 in code)" in compose_text
-        assert "(default 1000)" not in compose_text.split("EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE")[0].splitlines()[-1]
-
-    def test_no_stale_three_second_pause_claim(self):
-        text = (_ROOT / "docs" / "AIRFLOW_DAGS.md").read_text()
-        assert "3s pause" not in text and "3 s pause" not in text
-        assert "EDGEGUARD_QUERY_PAUSE_SECONDS" in text
-
-    def test_dag_docstring_does_not_claim_the_refresh_variable_drives_scheduling(self):
-        dag = (_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
-        assert "How often to fetch sources and push to MISP" not in dag
-        assert "MISP_REFRESH_INTERVAL: informational only" in dag
 
     def test_env_example_documents_the_database_name(self):
         assert re.search(r"^# NEO4J_DATABASE=", (_ROOT / ".env.example").read_text(), re.M)

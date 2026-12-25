@@ -27,7 +27,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-# Neo4j 5 and later name the type NODE_PROPERTY_UNIQUENESS; 4.x names it UNIQUENESS.
+# SHOW CONSTRAINTS names the type NODE_PROPERTY_UNIQUENESS in Cypher 25 and UNIQUENESS in Cypher 5 and Neo4j 4.x:
+# the spelling follows the database's default Cypher version, not the server version.
 UNIQUENESS_TYPES: Tuple[str, ...] = ("NODE_PROPERTY_UNIQUENESS", "UNIQUENESS")
 
 # name -> the (label, properties) shapes EdgeGuard declared under that name and no longer declares. The history of

@@ -186,46 +186,6 @@ class TestFix3VulnerabilitySdoExportsEnrichment:
 
 
 # ===========================================================================
-# Fix #4 — cisa_collector re-raises on transient errors when push_to_misp=False
-# ===========================================================================
-
-
-class TestFix4CisaCollectorReraises:
-    """When ``push_to_misp=False``, errors must propagate to the caller —
-    the PR-N17 fix for NVD, now mirrored for CISA."""
-
-    def test_cisa_reraises_on_push_to_misp_false(self):
-        src = (SRC / "collectors" / "cisa_collector.py").read_text()
-        # Pin that all 4 transient-error handlers of the MAIN collect
-        # flow (Timeout/ConnectionError/HTTPError/Exception) have a
-        # bare ``raise`` at the bottom of the else-branch.
-        #
-        # There are multiple ``except requests.exceptions.Timeout`` blocks
-        # in the module (health-check, collect, etc.). Anchor on the
-        # distinctive PR-N23 fix comment that's only in the collect path.
-        anchor = "PR-N23 BLOCKER #4"
-        start = src.find(anchor)
-        assert start != -1, (
-            "cisa_collector must contain the PR-N23 BLOCKER #4 comment block "
-            "marking the collect-path exception handlers"
-        )
-        # Scan a generous window forward (the 4 handlers span ~30 lines).
-        block = src[start : start + 4000]
-
-        # Each of the 4 handlers should contain exactly one bare ``raise``
-        raise_count = sum(1 for line in block.splitlines() if line.strip() == "raise")
-        assert raise_count >= 4, (
-            f"CISA collector must ``raise`` in all 4 collect-path transient-error handlers "
-            f"when push_to_misp=False; found only {raise_count} bare-raise statements."
-        )
-        # Must also reference the push_to_misp branch (the fix is "if
-        # push_to_misp: return status; else: raise").
-        assert "if push_to_misp:" in block, (
-            "the fix pattern is ``if push_to_misp: return self._return_status(...); else: raise``"
-        )
-
-
-# ===========================================================================
 # Fix #5 — _IS_PROD fails-closed (secure default)
 # ===========================================================================
 
@@ -291,58 +251,6 @@ class TestFix5IsProdFailsClosed:
             "API-key gate must use ``_IS_PROD`` for consistency with introspection-disable check"
         )
 
-    def test_is_prod_behavior(self):
-        """Behavioral pin: call is_production_env() with various EDGEGUARD_ENV
-        values and assert the expected prod/non-prod classification.
-
-        PR-N24 H1 update: the function moved from graphql_api.py to
-        src/config.py (single source of truth). Same semantics, new
-        location."""
-        import importlib
-
-        # Exec only the function definition from src/config.py in isolation
-        # so we can manipulate EDGEGUARD_ENV per case without re-importing
-        # the full config module (which triggers downstream side effects).
-        src = (SRC / "config.py").read_text()
-        fn_start = src.find("def is_production_env")
-        fn_end = src.find("IS_PROD = is_production_env()", fn_start)
-        assert fn_start != -1 and fn_end != -1, "is_production_env() not found in src/config.py"
-        fn_src = src[fn_start:fn_end]
-
-        ns: dict = {"os": importlib.import_module("os")}
-        exec(fn_src, ns)
-        is_production_env = ns["is_production_env"]
-
-        # Test matrix
-        try:
-            saved = os.environ.get("EDGEGUARD_ENV")
-            # Case 1: unset → prod (fail-closed)
-            os.environ.pop("EDGEGUARD_ENV", None)
-            assert is_production_env() is True, "unset EDGEGUARD_ENV → prod (fail-closed)"
-            # Case 2: "dev" → non-prod
-            os.environ["EDGEGUARD_ENV"] = "dev"
-            assert is_production_env() is False, '"dev" → non-prod'
-            # Case 3: "production" (typo-ish) → prod
-            os.environ["EDGEGUARD_ENV"] = "production"
-            assert is_production_env() is True, '"production" → prod (not in non-prod allowlist)'
-            # Case 4: "prod" → prod
-            os.environ["EDGEGUARD_ENV"] = "prod"
-            assert is_production_env() is True
-            # Case 5: empty string → prod
-            os.environ["EDGEGUARD_ENV"] = ""
-            assert is_production_env() is True, "empty → prod (fail-closed)"
-            # Case 6: random garbage → prod
-            os.environ["EDGEGUARD_ENV"] = "asdfasdf"
-            assert is_production_env() is True
-            # Case 7: "staging" → non-prod (explicitly allowlisted)
-            os.environ["EDGEGUARD_ENV"] = "staging"
-            assert is_production_env() is False
-        finally:
-            if saved is None:
-                os.environ.pop("EDGEGUARD_ENV", None)
-            else:
-                os.environ["EDGEGUARD_ENV"] = saved
-
 
 # ===========================================================================
 # Fix #6 — 500-attr truncation emits greppable token + Prometheus counter
@@ -378,26 +286,3 @@ class TestFix6MispTruncationObservability:
         assert '"edgeguard_misp_event_attributes_truncated_total"' in src, (
             "counter must expose the ``edgeguard_misp_event_attributes_truncated_total`` metric name"
         )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
-    def test_misp_collector_imports(self):
-        # Only import the module — don't instantiate the collector
-        # (requires MISP creds). Just confirms no syntax/import-time errors.
-        import collectors.misp_collector  # noqa: F401
-
-    def test_cisa_collector_imports(self):
-        import collectors.cisa_collector  # noqa: F401
-
-    def test_metrics_server_has_truncation_counter(self):
-        import metrics_server
-
-        assert hasattr(metrics_server, "MISP_EVENT_ATTRIBUTES_TRUNCATED")

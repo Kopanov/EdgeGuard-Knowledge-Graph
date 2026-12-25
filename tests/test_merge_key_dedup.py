@@ -115,7 +115,7 @@ class TestMergeKeyProps:
 class TestIndicatorNoTag:
     """Indicator is keyed by (indicator_type, value) — no tag, like all other entities."""
 
-    def test_merge_indicator_no_tag_in_key(self):
+    def test_merge_indicators_batch_no_tag_in_key(self):
         client, session = _make_neo4j_mock()
         data = {
             "indicator_type": "ipv4",
@@ -123,8 +123,7 @@ class TestIndicatorNoTag:
             "tag": "alienvault_otx",
             "zone": ["global"],
         }
-        client.merge_indicator(data, source_id="alienvault_otx")
-        # 2026-11-28: ``merge_indicator`` sends the batch statement
+        client.merge_indicators_batch([data], source_id="alienvault_otx")
         merge_cypher = next(c[0][0] for c in session.run.call_args_list if c[0] and "MERGE (n:Indicator" in c[0][0])
         merge_line = [ln for ln in merge_cypher.split("\n") if "MERGE (n:Indicator" in ln][0]
         assert "tag:" not in merge_line, f"Indicator MERGE key should NOT have tag: {merge_line}"

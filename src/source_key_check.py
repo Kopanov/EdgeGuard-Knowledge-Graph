@@ -311,7 +311,7 @@ KEYED_SOURCES: Tuple[KeyedSource, ...] = (
     ),
     KeyedSource(
         "virustotal",
-        ("virustotal", "virustotal_enrich"),
+        ("virustotal",),
         _key_virustotal,
         _probe_virustotal,
         True,

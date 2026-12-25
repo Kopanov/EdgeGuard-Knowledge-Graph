@@ -198,6 +198,28 @@ def test_baseline_downstream_tasks_have_non_blocking_trigger_rules():
     )
 
 
+def test_the_baseline_reads_the_large_feeds_one_after_another():
+    """CISA, MITRE, OTX and NVD write to MISP in turn and the small feeds start after them: with the four at once,
+    MISP refused one NVD batch in seven. A feed that fails does not keep the later ones from running."""
+    with dag_module_import():
+        dag = _import_dag_module().baseline_dag
+        before = {task.task_id: set(task.upstream_task_ids) for task in dag.tasks}
+        rules = {task.task_id: task.trigger_rule for task in dag.tasks}
+
+    cisa, mitre, otx, nvd = (f"tier1_core.collect_{feed}" for feed in ("cisa", "mitre", "otx", "nvd"))
+    assert {task: before[task] for task in before if task.startswith("tier1_core.")} == {
+        cisa: {"baseline_start"},
+        mitre: {cisa},
+        otx: {mitre},
+        nvd: {otx},
+    }
+    small = {task: before[task] for task in before if task.startswith("tier2_feeds.")}
+    names = {task.split(".collect_")[1] for task in small}
+    assert names >= {"abuseipdb", "threatfox", "urlhaus", "feodo", "sslblacklist", "cisa_ics", "malwarebazaar"}
+    assert all(upstream == {nvd} for upstream in small.values()), small
+    assert {rules[task] for task in (cisa, mitre, otx, nvd, *small)} == {"all_done"}
+
+
 def test_run_collector_with_metrics_grace_path_returns_skipped_on_transient_error():
     """End-to-end behavioral test: ``run_collector_with_metrics`` with a
     collector that raises a transient error must:

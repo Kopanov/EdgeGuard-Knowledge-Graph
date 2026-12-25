@@ -132,49 +132,29 @@ class TestPRN31FallbackCounter:
             "not at module level (would shadow the real import)"
         )
 
-    def test_pymisp_branch_records_engaged(self):
-        """Source pin: the engaged metric must fire the moment the
-        fallback path is entered — not after the first successful
-        page. Operators want to know "fallback active" instantly,
-        not after a 60-second pagination loop succeeds."""
-        text = self.SYNC_FILE.read_text()
-        # The engaged record must appear BEFORE the PyMISP try block
-        record_idx = text.find('record_misp_fetch_fallback("pymisp", "engaged")')
-        try_idx = text.find("# Fallback: PyMISP restSearch")
-        assert record_idx != -1 and try_idx != -1, (
-            "PR-N31: pymisp/engaged record + PyMISP fallback try block must both exist"
-        )
-        assert record_idx < try_idx, (
-            "PR-N31: pymisp/engaged record must fire BEFORE entering the PyMISP loop "
-            "so operators see 'fallback active' immediately, not after first successful page"
-        )
+    def test_a_pymisp_listing_that_fails_is_counted_when_it_starts_and_when_it_ends(self, monkeypatch):
+        """The two alerts read these counts: the slower listing is in use, and it failed too. The failure also reaches
+        the sync, which would otherwise take a partial listing for all events."""
+        import pymisp
 
-    def test_pymisp_branch_records_hard_error_on_sentinel(self):
-        """Source pin: the inner `except _MispFallbackHardError:` clause
-        in the PyMISP branch must record `pymisp/hard_error` BEFORE
-        re-raising. Without this, hard errors would only show as
-        engaged — operators couldn't distinguish "fallback running fine"
-        from "fallback also failing."""
-        text = self.SYNC_FILE.read_text()
-        # Locate the inner PyMISP sentinel-catch. The first
-        # `except _MispFallbackHardError:` substring in the file is
-        # inside the sentinel class's own docstring (audit history);
-        # the actual code catch is the SECOND occurrence, inside
-        # ``fetch_edgeguard_events``.
-        fn_start = text.find("def fetch_edgeguard_events(")
-        assert fn_start != -1, "fetch_edgeguard_events function must exist"
-        idx = text.find("except _MispFallbackHardError:", fn_start)
-        assert idx != -1, "PyMISP inner sentinel-catch must exist inside fetch_edgeguard_events"
-        block = text[idx : idx + 1500]
-        assert 'record_misp_fetch_fallback("pymisp", "hard_error")' in block, (
-            "PR-N31: PyMISP inner sentinel-catch must record pymisp/hard_error before re-raising"
-        )
-        # And it MUST be followed by a bare `raise` — recording without
-        # re-raising would silently downgrade the failure.
-        record_pos = block.find('record_misp_fetch_fallback("pymisp", "hard_error")')
-        assert "raise" in block[record_pos : record_pos + 200], (
-            "PR-N31: pymisp/hard_error record must be followed by `raise` to propagate sentinel"
-        )
+        import run_misp_to_neo4j as rm
+
+        steps: list = []
+
+        class _MISP:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def search(self, **_kw):
+                steps.append("page asked for")
+                return {"errors": [500, "Internal error"]}
+
+        monkeypatch.setattr(pymisp, "PyMISP", _MISP)
+        monkeypatch.setattr(rm, "_fetch_edgeguard_events_via_requests_index", lambda *_a, **_kw: None)
+        monkeypatch.setattr(rm, "record_misp_fetch_fallback", lambda branch, outcome: steps.append((branch, outcome)))
+        with pytest.raises(rm._MispFallbackHardError):
+            rm.MISPToNeo4jSync(neo4j_client=object()).fetch_edgeguard_events()
+        assert steps == [("pymisp", "engaged"), "page asked for", ("pymisp", "hard_error")]
 
     def test_restsearch_branch_records_engaged_and_hard_error(self):
         """Source pin: symmetric with PyMISP — restSearch branch
@@ -494,15 +474,6 @@ class TestPRN31RunbookSection:
             "RUNBOOK must mention the search-substring env var (mode 1 remediation)"
         )
         assert "_FALLBACK_MAX_PAGES" in block, "RUNBOOK must mention the cap (mode 4 remediation)"
-
-    def test_section_links_to_alert_names(self):
-        """The RUNBOOK must reference the exact alert names so
-        on-call operators can grep from the alert email/page."""
-        text = self.RUNBOOK_FILE.read_text()
-        idx = text.find("### 8. MISP fetch fallback")
-        block = text[idx : idx + 6000]
-        assert "EdgeGuardMispFetchFallbackHardError" in block
-        assert "EdgeGuardMispFetchFallbackActive" in block
 
     def test_section_explains_no_auto_retry(self):
         """Critical operator detail: the baseline's ``full_neo4j_sync`` has

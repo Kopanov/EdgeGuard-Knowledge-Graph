@@ -1,11 +1,10 @@
 """Operations truthfulness and inbound alert validation (2026-10 production-readiness check).
 
-`edgeguard preflight` could never report MISP healthy (dict guard vs dataclass), `stats` read keys
-the summary never emits, `monitor` always exited 0 and invented breaker states, the fresh-baseline
-blast radius showed only EdgeGuard nodes while the wipe deletes every node, `clear misp` lacked the
-info-field guard baseline_clean applies, liveness probe failures were logged at DEBUG, the MISP
-alert rule paged on the optional workers check, and an alert without ``alert_id`` or with a
-non-object ``threat`` was processed (and answered ``enriched=true``) instead of being rejected.
+`edgeguard stats` read keys the summary never emits, `monitor` always exited 0 and invented breaker
+states, the fresh-baseline blast radius showed only EdgeGuard nodes while the wipe deletes every node,
+`clear misp` lacked the info-field guard baseline_clean applies, liveness probe failures were logged at
+DEBUG, the MISP alert rule paged on the optional workers check, and an alert without ``alert_id`` or with
+a non-object ``threat`` was processed (and answered ``enriched=true``) instead of being rejected.
 """
 
 from __future__ import annotations
@@ -36,25 +35,11 @@ import baseline_clean  # noqa: E402
 import edgeguard  # noqa: E402
 import metrics  # noqa: E402
 import parent_dag_liveness  # noqa: E402
-from misp_health import MISPHealthCheckResult  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestPreflightAndStats:
-    def test_preflight_accepts_the_dataclass_health_result(self):
-        src = inspect.getsource(edgeguard.cmd_preflight)
-        assert 'hasattr(misp_result, "get")' in src
-        assert "isinstance(misp_result, dict)" not in src
-        healthy = MISPHealthCheckResult(
-            healthy=True, status="healthy", checks={}, details={}, timestamp="t", healthy_for_collection=True
-        )
-        unhealthy = MISPHealthCheckResult(
-            healthy=False, status="down", checks={}, details={}, timestamp="t", healthy_for_collection=False
-        )
-        assert bool(healthy.get("healthy", False)) is True
-        assert bool(unhealthy.get("healthy", False)) is False
-
     def test_stats_reads_the_keys_the_summary_emits(self):
         src = inspect.getsource(edgeguard.cmd_stats)
         assert "success_rate_percent" in src and "average_duration_seconds" in src
@@ -478,13 +463,6 @@ class TestClearMispScriptIsComplete:
 
 
 class TestDestructiveFlows:
-    def test_clear_misp_applies_the_info_guard(self):
-        # The CLI and scripts/clear_misp.py share the clear of baseline_clean, which carries the guard.
-        assert "clear_misp_edgeguard_events(" in inspect.getsource(edgeguard.cmd_clear_misp)
-        assert "clear_misp_edgeguard_events(" in inspect.getsource(clear_misp.MISPClearer.clear_all)
-        src = inspect.getsource(baseline_clean.clear_misp_edgeguard_events)
-        assert '"EdgeGuard" not in _misp_index_row_info(ev)' in src and "continue" in src
-
     def test_clear_misp_skips_false_positives_and_terminates(self, monkeypatch, capsys):
         """Bugbot on #150: a skipped search hit used to stay in page 1 forever (loop to the page cap)
         and then count as a failed delete. Only the two EdgeGuard-named events are deleted, the
@@ -533,11 +511,15 @@ class TestDestructiveFlows:
 
 
 class TestOperatorVisibility:
-    def test_liveness_probe_failures_are_warnings(self):
-        src = inspect.getsource(parent_dag_liveness)
-        assert 'logger.warning("Liveness probe API error' in src
-        assert 'logger.warning("Liveness probe non-dict response' in src
-        assert 'logger.debug("Liveness probe API error' not in src
+    @pytest.mark.parametrize("answer", [{"error": "HTTP 401"}, ["not", "an", "object"]], ids=["error", "no-object"])
+    def test_a_liveness_probe_without_an_answer_is_a_warning(self, monkeypatch, caplog, answer):
+        """The collector goes on when Airflow does not say whether its run is alive; at the default log level that
+        gap in the safeguard must show."""
+        monkeypatch.setitem(sys.modules, "airflow_client", SimpleNamespace(_get=lambda path: answer))
+        with caplog.at_level("DEBUG", logger="parent_dag_liveness"):
+            parent_dag_liveness.make_liveness_callback("edgeguard_baseline", "manual__2026-12-25", throttle_sec=0)()
+        (record,) = [r for r in caplog.records if "Liveness probe" in r.getMessage()]
+        assert record.levelname == "WARNING"
 
     def test_misp_unhealthy_rule_ignores_the_optional_workers_check(self):
         rules = (_ROOT / "prometheus" / "alerts.yml").read_text()

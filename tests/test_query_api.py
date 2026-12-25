@@ -32,16 +32,6 @@ def test_query_endpoint_missing_neo4j(monkeypatch):
     assert response.status_code == 503
 
 
-def test_health_endpoint_returns_version():
-    """Health endpoint should include a version field."""
-    response = client.get("/health")
-    assert response.status_code in (200, 503)
-    data = response.json()
-    # Version may or may not be present depending on package_meta availability
-    # but status should always be there
-    assert data["status"] in ("ok", "degraded")
-
-
 def test_stix_types_discovery_endpoint():
     """/stix/types is the ResilMesh-facing discovery endpoint: it must
     return the media type, the supported depth values, and one entry

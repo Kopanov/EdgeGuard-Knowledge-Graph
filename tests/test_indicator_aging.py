@@ -20,7 +20,6 @@ import random
 import re
 import sys
 from datetime import datetime, timedelta, timezone
-from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -558,12 +557,12 @@ class TestWriters:
         assert ia.aging_set_clause("n") in query
 
     @pytest.mark.parametrize("source_id", ["stix_import", "virustotal"])
-    def test_a_single_write_without_a_report_records_none(self, source_id):
-        """A ``merge_indicator`` write without a MISP report applies the same rule with no report time
-        (a new node ages from first_imported_at); 2026-11-28: its one row of the batch statement."""
+    def test_a_write_without_a_report_records_none(self, source_id):
+        """A write without a MISP report applies the same rule with no report time (a new node ages from
+        first_imported_at)."""
         client, session = _capturing_client()
-        client.merge_indicator(
-            {"indicator_type": "ipv4", "value": "203.0.113.41", "zone": ["global"], "tag": source_id},
+        client.merge_indicators_batch(
+            [{"indicator_type": "ipv4", "value": "203.0.113.41", "zone": ["global"], "tag": source_id}],
             source_id=source_id,
         )
         merge = next(c for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0])
@@ -706,8 +705,8 @@ class TestTheDagPassesNoTime:
 class TestTheTimeNeverMovesBackwards:
     """2026-10-16: every evaluation applies the rule at the later of its time and the node's
     ``aging_evaluated_at`` and stores that time with the aging values; the job writes only nodes whose
-    values change. The Cypher runs on Neo4j in ``tests/test_indicator_aging_neo4j.py``; here, the
-    fragments and a Python model of the rule show why storing the time only with a change suffices."""
+    values change. The Cypher runs on Neo4j in ``tests/test_indicator_aging_neo4j.py``: older, equal and
+    overlapping evaluations in any order. Here, the fragments it is built of."""
 
     def test_the_evaluation_time_is_the_later_of_the_database_time_and_the_stored(self):
         assert ia.EVALUATED_AT == "aging_evaluated_at" and ia.DATABASE_TIME == "datetime()"
@@ -733,143 +732,13 @@ class TestTheTimeNeverMovesBackwards:
         assert ia.evaluated_at_expr("n", ia.DATABASE_TIME) in clause
         assert "$" not in clause, "no parameter in the rule of a write"
         source = (_SRC / "neo4j_client.py").read_text()
-        # the batch (2026-11-28: also merge_indicator's) and merge_node_with_source's Indicator branch
+        # the batch and merge_node_with_source's Indicator branch
         assert source.count('aging_set_clause("n")') == 2
         assert source.count('aging_set_clause("i")') == 1  # the alert path's second statement
         # No aging-time parameter reaches the writers (``as_of=``, ``$as_of``, ``as_of_time``, a positional
         # ``as_of``); the edge property ``values_as_of`` of the list-source facts is not one (2026-11-28).
         for writer in ("neo4j_client.py", "run_misp_to_neo4j.py"):
             assert not re.search(r"\bas_of", (_SRC / writer).read_text().lower()), writer
-
-    @staticmethod
-    def _state(policy: ia.AgingPolicy, age: int) -> tuple:
-        """The rule's values for one basis at an age (Python model of ``aging_map``)."""
-        tier = policy.tier(age)
-        retired = age >= policy.retire_days
-        since = policy.retire_days if retired else policy.tier_start(tier)
-        return (tier, policy.factor(tier), policy.confidence(0.8, age), since, not retired, retired)
-
-    def test_every_value_moves_one_way_as_the_time_grows(self):
-        """For one basis the values are a step function of the time that never steps back: the tier
-        and ``aging_since`` only grow, the factor and the confidence only fall, a retired node stays
-        retired. This is what lets an older time be lifted to the stored one."""
-        p = ia.AgingPolicy()
-        states = [self._state(p, age) for age in range(-5, 1200)]
-        for before, after in pairwise(states):
-            assert after[0] >= before[0] and after[3] >= before[3]
-            assert after[1] <= before[1] and after[2] <= before[2]
-            assert before[4] or not after[4]
-
-    def test_any_order_of_evaluations_ends_in_the_latest_state_and_never_steps_back(self):
-        """Model of the job: evaluate at ``max(time, stored)``, write the values and the time only when
-        a value changes. Over random times in random orders the node never steps back and ends in the
-        state of the latest time, although the time is stored only with a change."""
-        p = ia.AgingPolicy()
-        rng = random.Random(20261016)
-        for _ in range(500):
-            times = [rng.randrange(0, 1100) for _ in range(rng.randrange(1, 7))]
-            stored_state, stored_at = None, None
-            history = []
-            for t in times:
-                at = t if stored_at is None or t > stored_at else stored_at
-                state = self._state(p, at)
-                if state != stored_state:
-                    stored_state, stored_at = state, at
-                history.append(stored_state)
-            for before, after in pairwise(history):
-                assert after[0] >= before[0] and after[3] >= before[3] and (before[4] or not after[4])
-            assert stored_state == self._state(p, max(times)), times
-
-    def test_at_the_database_time_a_newer_report_is_evaluated_at_the_time_of_its_write(self):
-        """Model of the 2026-10-16 decision: every evaluation runs at the database's time when it runs
-        (real time, which only moves forward), lifted to the stored time; a write may bring a newer
-        report (a later basis) and always writes, the job writes only on a change. After every step the
-        node holds the state of its current basis at the latest time an evaluation ran at: a write of
-        a newer report after a job that changed nothing evaluates at the write's own, later time."""
-        p = ia.AgingPolicy()
-        rng = random.Random(20261017)
-        for _ in range(1000):
-            clock = rng.randrange(0, 900)
-            basis = clock - rng.randrange(0, 900)
-            stored_state, stored_at = None, None
-            for _step in range(rng.randrange(1, 9)):
-                clock += rng.randrange(0, 120)
-                at = clock if stored_at is None or clock > stored_at else stored_at
-                if rng.random() < 0.5:  # a write; with a newer report half of the time
-                    if rng.random() < 0.5:
-                        basis = rng.randrange(basis, clock + 1)
-                    stored_state, stored_at = self._state(p, at - basis), at
-                else:  # the job
-                    state = self._state(p, at - basis)
-                    if state != stored_state:
-                        stored_state, stored_at = state, at
-                assert stored_at <= clock
-                assert stored_state == self._state(p, clock - basis), (clock, basis, stored_at)
-
-    def test_a_write_started_before_a_job_that_changed_nothing_lags_until_the_next_evaluation(self):
-        """The one case the lift does not cover (``indicator_aging``, *The time of an evaluation*): the
-        database reads the time once per statement, when it starts, and a job that changes nothing on a
-        node neither locks it nor stores a time. A write whose statement started at ``t_w``, before such
-        a job at ``t_j``, commits a newer report after it: the report is evaluated at ``t_w``, where it
-        is 89 days old (no tier), although it is 90 days old (the first tier) at the job's time. The
-        node moved nothing backwards, and the next evaluation, at its own time, brings it to that time."""
-        p = ia.AgingPolicy()
-        t_w, t_j = 1000, 1001
-        old_basis, stored_at = t_j - 500, 999  # the old report: the third tier at the stored time and at t_j
-        stored_state = self._state(p, stored_at - old_basis)
-        at = max(t_j, stored_at)
-        assert self._state(p, at - old_basis) == stored_state, "the job at t_j changes nothing and stores no time"
-
-        new_basis = t_w - (p.tier_days[0] - 1)
-        at = max(t_w, stored_at)  # the write, committed after the job, at its statement's start
-        stored_state, stored_at = self._state(p, at - new_basis), at
-        assert (stored_at, stored_state[0]) == (t_w, 0) and stored_at < t_j
-        assert self._state(p, t_j - new_basis)[0] == 1, "at the job's time the new report is in the first tier"
-
-        later = t_j + 1  # the next job (or write), at its own time
-        at = max(later, stored_at)
-        state = self._state(p, at - new_basis)
-        assert state != stored_state
-        stored_state, stored_at = state, at
-        assert (stored_at, stored_state[0], stored_state[1]) == (later, 1, p.factor(1))
-
-    def test_overlapping_statements_never_step_back_and_a_later_evaluation_catches_up(self):
-        """Model with statement clocks: a write's statement may have started before evaluations that
-        committed before it (lock waits, a long batch). Whatever the order, the node holds the state of
-        its basis at its stored time, never later than the current time; for one basis it never steps
-        back; and after an evaluation that started after everything committed before it, the node
-        holds the state of that evaluation's own time."""
-        p = ia.AgingPolicy()
-        rng = random.Random(20261018)
-        lagged = 0
-        for _ in range(2000):
-            clock = rng.randrange(0, 900)
-            basis = clock - rng.randrange(0, 900)
-            stored_state, stored_at = None, None
-            for _step in range(rng.randrange(1, 9)):
-                clock += rng.randrange(0, 60)
-                write = rng.random() < 0.5
-                start = clock - (rng.randrange(0, 30) if write else 0)
-                at = start if stored_at is None or start > stored_at else stored_at
-                before_basis, before = basis, stored_state
-                if write:
-                    if rng.random() < 0.5:
-                        basis = rng.randrange(basis, start + 1)  # a newer report, recorded before the write
-                    stored_state, stored_at = self._state(p, at - basis), at
-                else:
-                    state = self._state(p, at - basis)
-                    if state != stored_state:
-                        stored_state, stored_at = state, at
-                assert stored_at <= clock
-                assert stored_state == self._state(p, stored_at - basis), (clock, basis, stored_at)
-                if before is not None and before_basis == basis:
-                    assert stored_state[0] >= before[0] and stored_state[3] >= before[3]
-                    assert before[4] or not stored_state[4], "no reactivation without a newer report"
-                if start == clock:
-                    assert stored_state == self._state(p, clock - basis), (clock, basis, stored_at)
-                elif stored_state != self._state(p, clock - basis):
-                    lagged += 1
-        assert lagged, "the model reaches the lagging case it describes"
 
 
 # ================================================================ the readers

@@ -168,7 +168,7 @@ monitoring: .env
 test:
 	NEO4J_URI=bolt://localhost:7687 NEO4J_USER=neo4j NEO4J_PASSWORD=test \
 	MISP_URL=https://misp.local MISP_API_KEY=test-key-12345678901234567890 \
-	$(PYTHON) -m pytest tests/ -v --cov=src --cov-report=term-missing --cov-fail-under=30
+	$(PYTHON) -m pytest tests/ -v --cov=src --cov-report=term-missing --cov-fail-under=88
 
 test-graphql:
 	NEO4J_URI=bolt://localhost:7687 NEO4J_USER=neo4j NEO4J_PASSWORD=test \

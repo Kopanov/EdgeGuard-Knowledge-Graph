@@ -383,6 +383,32 @@ class TestDagGate:
             _baseline_clean(dag_module, {"fresh_baseline": True})
         assert graph.node_ids() == before
 
+    @pytest.mark.parametrize("unreadable", ["neo4j", "misp", "checkpoint"])
+    def test_a_store_that_cannot_be_read_is_no_clean_install(
+        self, dag_module, real_baseline_clean, stores, monkeypatch, unreadable
+    ):
+        """A store that fails just when the gate reads it, and answers again afterwards: its count of 0 is no
+        reason to skip the backup, else a run started in the Airflow UI deletes what it could not see."""
+
+        def fails_once(failure, answer):
+            answers = iter([failure])
+            return lambda *a, **kw: next(answers, answer)
+
+        graph = stores(_Graph())
+        if unreadable == "neo4j":
+            client = neo4j_client.Neo4jClient()
+            client.connect = fails_once(False, True)  # type: ignore[method-assign]
+            monkeypatch.setattr(neo4j_client, "Neo4jClient", lambda *a, **kw: client)
+        elif unreadable == "misp":
+            monkeypatch.setattr(baseline_clean, "_probe_misp", fails_once((0, "ConnectionError: refused"), (0, None)))
+        else:
+            monkeypatch.setattr(baseline_clean, "_probe_checkpoint", fails_once((0, "PermissionError"), (0, None)))
+        wiped: List[str] = []
+        monkeypatch.setattr(baseline_clean, "_wipe_misp_events", lambda *a, **kw: wiped.append("misp") or 0)
+        with pytest.raises(Exception, match="BASELINE_CLEAN refused"):
+            _baseline_clean(dag_module, {"fresh_baseline": True})
+        assert wiped == [] and not any("DELETE" in q for q in graph.statements)
+
     def test_edgeguard_scope_on_partner_nodes_only_skips_and_keeps_them(self, dag_module, real_baseline_clean, stores):
         graph = stores(_partner_only())
         before = graph.node_ids()

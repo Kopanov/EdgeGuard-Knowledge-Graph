@@ -340,135 +340,6 @@ class TestInheritedRestricted:
         assert "restricted_refs" not in rp.aggregated_prov_set("r", "(a)<-[_at:ATTRIBUTED_TO]-(:Malware)", "_at")
 
 
-# --------------------------------------------------------------------------- L1-T15: every template's SET
-# The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
-# for them.
-_COMPILED_ROWS = (
-    [
-        {
-            "rel_type": "ATTRIBUTED_TO",
-            "from_type": "Malware",
-            "from_key": {"name": "m"},
-            "to_type": "ThreatActor",
-            "to_key": {"name": "a"},
-        },
-        {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "x", "indicator_type": "domain"},
-            "to_type": "Malware",
-            "to_key": {"name": "m"},
-        },
-        {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "x", "indicator_type": "domain"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        {
-            "rel_type": "IN_TACTIC",
-            "from_type": "Technique",
-            "from_key": {"mitre_id": "T1"},
-            "to_type": "Tactic",
-            "to_key": {"mitre_id": "TA0001"},
-        },
-        {
-            "rel_type": "SUBTECHNIQUE_OF",
-            "from_type": "Technique",
-            "from_key": {"mitre_id": "T1.001"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1"},
-        },
-        {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "a"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1"},
-        },
-        {
-            "rel_type": "IMPLEMENTS_TECHNIQUE",
-            "from_type": "Malware",
-            "from_key": {"name": "m"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1"},
-        },
-        {
-            "rel_type": "IMPLEMENTS_TECHNIQUE",
-            "from_type": "Tool",
-            "from_key": {"mitre_id": "S1"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1"},
-        },
-        {
-            "rel_type": "USES_TECHNIQUE",
-            "from_type": "Indicator",
-            "from_key": {"value": "x", "indicator_type": "domain"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1"},
-        },
-        {
-            "rel_type": "USES_MALWARE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "a"},
-            "to_type": "Malware",
-            "to_key": {"name": "m"},
-        },
-        {
-            "rel_type": "USES_TOOL",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "a"},
-            "to_type": "Tool",
-            "to_key": {"mitre_id": "S1"},
-        },
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "a"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "Malware",
-            "from_key": {"name": "m"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "x", "indicator_type": "domain"},
-            "to_type": "Vulnerability",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "x", "indicator_type": "domain"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-    ]
-    + [
-        {"rel_type": rel_type, "from_type": start, "from_key": key, "to_type": "Sector", "to_key": {"name": "energy"}}
-        for rel_type, start, key in (
-            ("TARGETS", "Indicator", {"value": "x", "indicator_type": "domain"}),
-            ("TARGETS", "ThreatActor", {"name": "a"}),
-            ("TARGETS", "Malware", {"name": "m"}),
-            ("AFFECTS", "CVE", {"cve_id": "CVE-2024-0001"}),
-            ("AFFECTS", "Vulnerability", {"cve_id": "CVE-2024-0001"}),
-        )
-    ]
-    + [
-        {"rel_type": "REFERS_TO", "from_type": start, "from_key": key, "to_type": end, "to_key": key}
-        for start, end in (("Vulnerability", "CVE"), ("CVE", "Vulnerability"))
-        for key in ({"cve_id": "CVE-2024-0001"},)
-    ]
-)
-
-
 # --------------------------------------------------------------------------- L1-4: the sync's row levels
 def _sync():
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
@@ -688,8 +559,7 @@ class TestSettlerStatements:
         assert "r.attribute_tlp =" not in write and "r.claim_tlps =" not in write
         assert "r.match_type" not in write and "r.updated_at" not in write
 
-    def test_one_periodic_iterate_per_type_in_batches_of_5000(self):
-        # L1-6.3: one ``apoc.periodic.iterate`` per type, batch 5,000.
+    def test_a_settle_batch_holds_5000_links(self):
         assert rp.SETTLE_BATCH_SIZE == 5000
 
     def test_the_visit_reads_restricted_r_entries_and_the_visit_refs(self):
@@ -799,30 +669,8 @@ class TestSettlerStatements:
     def test_the_settler_leaves_the_compiled_kinds_to_the_link_compiler(self):
         """2026-12-19 (S2c, build spec S2-8): L1's settler visits no link of ``link_tlp.COMPILED_KINDS``, pinned by
         the start and end labels; it keeps the other kinds of the same types (a campaign's ATTRIBUTED_TO)."""
-        assert link_tlp.COMPILED_KINDS == (
-            ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
-            ("INDICATES", "Indicator", "Malware"),
-            ("INDICATES", "Indicator", "CVE"),
-            ("IN_TACTIC", "Technique", "Tactic"),
-            ("SUBTECHNIQUE_OF", "Technique", "Technique"),
-            ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
-            ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
-            ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
-            ("USES_TECHNIQUE", "Indicator", "Technique"),
-            ("USES_MALWARE", "ThreatActor", "Malware"),
-            ("USES_TOOL", "ThreatActor", "Tool"),
-            ("EXPLOITS", "ThreatActor", "CVE"),
-            ("EXPLOITS", "Malware", "CVE"),
-            ("EXPLOITS", "Indicator", "Vulnerability"),
-            ("EXPLOITS", "Indicator", "CVE"),
-            ("TARGETS", "Indicator", "Sector"),
-            ("TARGETS", "ThreatActor", "Sector"),
-            ("TARGETS", "Malware", "Sector"),
-            ("AFFECTS", "CVE", "Sector"),
-            ("AFFECTS", "Vulnerability", "Sector"),
-            ("REFERS_TO", "Vulnerability", "CVE"),
-            ("REFERS_TO", "CVE", "Vulnerability"),
-        )
+        for rel_type, start, end in link_tlp.COMPILED_KINDS:
+            assert f"(s:{start} AND t:{end})" in rp.settle_skips_compiled(rel_type)
         for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
             assert "AND NOT (" in read and rp.settle_skips_compiled(rel_type) in read
@@ -1252,79 +1100,25 @@ class TestLinkLevelChecks:
         assert link_tlp.check_link_levels_params(no_ics, ())["settle_feeds"] == ["alienvault_otx"]
 
 
-# --------------------------------------------------------------------------- L1-11 and the L1 docs
+# --------------------------------------------------------------------------- the names in the docs
 def _main_text(path):
     """The current-state text of a document: everything before its History section."""
     return (TESTS.parent / path).read_text(encoding="utf-8").split("\n## History", 1)[0]
 
 
-class TestTheDocsAndTheReviewRule:
-    def test_the_review_rule_names_what_to_flag(self):
-        # L1-11: the BUGBOT rule beside the gate's rule.
-        text = _main_text(".cursor/BUGBOT.md")
-        heading = "### Feed links keep open and restricted records apart"
-        assert heading in text
-        rule = text.split(heading, 1)[1].split("\n### ", 1)[0]
-        for term in (
-            "`sources`, `source_refs` or `misp_event_ids`",  # a non-open record's ref or event in the open lists
-            "the sync states facts and writes no link",  # a writer beside the compiler, the campaign job and the settler
-            "a second table of TLP ranks or of open levels",
-            "a title, a description, a stated value or the name of a node whose `tlp` is not open",
-        ):
-            assert term in rule, term
-
-    def test_the_docs_name_the_properties_the_logs_and_the_checks(self):
-        # L1 docs: the relationship properties and the report node key (KNOWLEDGE_GRAPH, TECHNICAL_SPEC), the
-        # settler's logs (RUNBOOK) and the checks (BASELINE_LAUNCH_CHECKLIST), in the current-state text.
-        props = ("restricted_refs", "restricted_event_ids", "claim_tlps", "attribute_tlp", "link_tlp_settled")
-        for path in ("docs/KNOWLEDGE_GRAPH.md", "docs/TECHNICAL_SPEC.md"):
-            text = _main_text(path)
-            for prop in props:
-                assert prop in text, (path, prop)
-        graph = _main_text("docs/KNOWLEDGE_GRAPH.md")
-        assert "**Levels of a link.**" in graph
-        # L1-8.5: the merge text names the level rule of a collapsed link, and the links that never collapse.
-        merges = " ".join(graph.split())
-        assert "the rule every writer follows, and the most restrictive `tlp`" in merges
-        assert "EdgeGuard's own links of the compiled kinds never collapse" in merges
-        runbook = _main_text("docs/RUNBOOK.md")
-        for line in ("[LINK-TLP] settled", "[LINK-TLP-FAILED] stage=", "[LINK-TLP-NO-REPORT-NODES]"):
-            assert line in runbook, line
-        checklist = _main_text("docs/BASELINE_LAUNCH_CHECKLIST.md")
-        for name in _vfb().LINK_LEVEL_CHECKS + ("relationships_name_their_source", "provenance_lists_are_lists"):
-            assert name in checklist, name
-
-    def test_the_api_docs_state_which_links_carry_a_level(self):
-        # The API gate's docs read a link's `tlp`: they state the level of a link the link compiler writes (the least
-        # level of its assertions) and the merge rule of a collapsed link built from records, not a curated claim's
-        # level on the link.
-        for path in ("docs/TECHNICAL_SPEC.md", "docs/RESILMESH_INTEROPERABILITY.md"):
-            text = " ".join(_main_text(path).split())
-            stated = "a link the link compiler writes from feed records carries the least level of its assertions"
-            assert stated in text.lower(), path
-            # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; no build step writes a link
-            # without a level any more.
-            assert "remaining links the relationship build derives" not in text, path
-            (compiled,) = re.findall(r"Its kinds are (`ATTRIBUTED_TO` from a Malware, .*?)\. ", text)
-            for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
-                assert f"`{rel_type}`" in compiled, (path, rel_type)
-            assert "build steps 5, 5b, 6 and 6b" not in text, path
-        interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
-        assert (
-            "a report or campaign link the merges collapse takes the most restrictive `r.tlp` of the links it replaces"
-            in interop
-        )
-        for path in (
-            ".cursor/BUGBOT.md",
-            "docs/GRAPH_EXPLORER.md",
-            "docs/DEMO.md",
-            "docs/TECHNICAL_SPEC.md",
-            "docs/RESILMESH_INTEROPERABILITY.md",
-        ):
-            text = " ".join(_main_text(path).split())
-            for stale in (
-                "carries its level on the link",
-                "a link built from feed records carries the least level",
-                "a collapsed relationship the most restrictive `r.tlp`",
-            ):
-                assert stale not in text, (path, stale)
+def test_the_docs_name_what_the_code_names():
+    """An operator looks up a link's property, a log mark or a check by its name: a new or renamed one reaches the docs."""
+    (settled,) = {m for q in link_tlp.STAMP_QUERIES.values() for m in re.findall(r"SET n\.(\w+) =", q)}
+    for path in ("docs/KNOWLEDGE_GRAPH.md", "docs/TECHNICAL_SPEC.md"):
+        text = _main_text(path)
+        for name in (*link_tlp.CLOSED_FORM_FIELDS, settled, *(kind[0] for kind in link_tlp.COMPILED_KINDS)):
+            assert re.search(rf"\b{name}\b", text), (path, name)
+    marks = set()
+    for module in ("link_compiler", "run_misp_to_neo4j", "build_relationships"):
+        source = (TESTS.parent / "src" / f"{module}.py").read_text(encoding="utf-8")
+        marks |= set(re.findall(r"f?\"(\[(?:LINK-TLP|LINK-COMPILE|OTX-NODE)[A-Z-]*\])", source))
+    runbook = _main_text("docs/RUNBOOK.md")
+    assert len(marks) > 5 and sorted(mark for mark in marks if mark not in runbook) == []
+    checklist = _main_text("docs/BASELINE_LAUNCH_CHECKLIST.md")
+    checks = _vfb().LINK_LEVEL_CHECKS + ("relationships_name_their_source", "provenance_lists_are_lists")
+    assert [name for name in checks if name not in checklist] == []

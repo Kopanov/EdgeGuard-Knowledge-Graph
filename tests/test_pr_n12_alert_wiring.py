@@ -41,15 +41,11 @@ Fix: denominator = ``rate(collected) + rate(failed)`` (total attempts),
 ``rate(failed) > 0`` guard so a collector doing nothing at all doesn't
 trigger a meaningless alert (covered by EdgeGuardNoIndicatorsCollected).
 
-## Fix #4 — Collector staleness coverage audit (regression pin only)
+## Fix #4 — Collector staleness coverage
 
-The audit claimed ``edgeguard_last_success_timestamp`` was set for only
-3 of 11 collectors. The claim was WRONG — the central dispatcher at
-``dags/edgeguard_pipeline.py:755`` calls
-``set_last_success_timestamp(collector_name)`` on every successful
-collection, covering ALL registered collectors. This test pins the
-dispatcher wiring so a future refactor that drops the call surfaces
-immediately (preventing the audit's hypothetical from becoming real).
+The central dispatcher ``run_collector_with_metrics`` stamps
+``edgeguard_last_success_timestamp`` for every collector; the alert must
+read that gauge.
 
 ## Fix #5 — ``EdgeGuardNoIndicatorsCollected`` label mismatch + hard-coded allow-list
 
@@ -109,23 +105,6 @@ class TestFix1NeoSyncStale:
         assert '"edgeguard_neo4j_sync_last_success_timestamp"' in src, "prometheus metric name missing"
         # Must be a Gauge — not a Counter (Counters don't support .set)
         assert "NEO4J_SYNC_LAST_SUCCESS = Gauge(" in src
-
-    def test_record_neo4j_sync_stamps_gauge(self):
-        """On every successful sync, ``record_neo4j_sync`` must stamp
-        the gauge with current wall-clock. Pin via AST so a refactor
-        that drops the call surfaces."""
-        import ast
-
-        src = (SRC / "metrics_server.py").read_text()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "record_neo4j_sync":
-                body_src = ast.unparse(node)
-                assert "NEO4J_SYNC_LAST_SUCCESS.set(" in body_src, (
-                    "record_neo4j_sync must stamp NEO4J_SYNC_LAST_SUCCESS"
-                )
-                return
-        raise AssertionError("record_neo4j_sync function not found")
 
     def test_alert_uses_new_gauge_not_histogram_count(self):
         """Regression pin: the prior expr subtracted
@@ -226,46 +205,8 @@ class TestFix3CollectionHighFailureRateDenominator:
 
 
 class TestFix4DispatcherCoversAllCollectors:
-    """The central dispatcher at ``dags/edgeguard_pipeline.py``
-    ``run_collector_with_metrics`` calls ``set_last_success_timestamp``
-    on every successful collection. This writes the
-    ``edgeguard_last_success_timestamp`` gauge the
-    ``EdgeGuardCollectionStale`` alert depends on. Pin the wiring."""
-
-    def test_dispatcher_calls_set_last_success_timestamp(self):
-        """AST pin: `set_last_success_timestamp(collector_name)` must
-        appear inside `run_collector_with_metrics` (the central
-        dispatcher)."""
-        import ast
-
-        src = (REPO_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "run_collector_with_metrics":
-                body_src = ast.unparse(node)
-                assert "set_last_success_timestamp(" in body_src, (
-                    "central dispatcher must stamp the last-success gauge on "
-                    "every successful collector run — regression would break "
-                    "EdgeGuardCollectionStale alert for all collectors"
-                )
-                return
-        raise AssertionError("run_collector_with_metrics not found in dags/edgeguard_pipeline.py")
-
-    def test_set_last_success_timestamp_writes_the_expected_gauge(self):
-        """The function must write to the ``LAST_SUCCESS`` gauge
-        (exported as ``edgeguard_last_success_timestamp``) — the same
-        gauge the ``EdgeGuardCollectionStale`` alert watches."""
-        import ast
-
-        src = (REPO_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "set_last_success_timestamp":
-                body_src = ast.unparse(node)
-                assert "LAST_SUCCESS.labels" in body_src, "must write to the LAST_SUCCESS gauge"
-                assert ".set(time.time())" in body_src, "must stamp wall-clock seconds"
-                return
-        raise AssertionError("set_last_success_timestamp not found")
+    """``EdgeGuardCollectionStale`` depends on the ``edgeguard_last_success_timestamp`` gauge; which runs stamp it is
+    tested in ``test_monitoring_signals.py::TestCollectorOutcomes``."""
 
     def test_collection_stale_alert_watches_the_same_metric(self):
         """Close the loop: the alert reads the metric the dispatcher

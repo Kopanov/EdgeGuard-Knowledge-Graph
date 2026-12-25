@@ -7,8 +7,8 @@ writer (the sync no longer writes them). ``canonical_threat_actors.REPORT_ACTORS
 every level and the pulses on the actors' OTX ``SOURCED_FROM`` edges.
 
 Here: the statement contract of step 1c, its place in the build and its failure rules, the contract of
-``REPORT_ACTORS_QUERY`` (L4-T2), check 19c (L4-T3), the one writer of the lists in the code, the actor export of
-``scripts/build_canonical_threat_actors.py`` (L4-4) and the docs. The behaviour on a real Neo4j (L4-T4 to L4-T10) is in
+``REPORT_ACTORS_QUERY`` (L4-T2), check 19c (L4-T3), the one writer of the lists in the code and the actor export of
+``scripts/build_canonical_threat_actors.py`` (L4-4). The behaviour on a real Neo4j (L4-T4 to L4-T10) is in
 ``tests/test_otx_node_lists_neo4j.py``; the sync's writers (L4-T1) are pinned in
 ``tests/test_fresh_baseline_provenance.py``.
 """
@@ -35,8 +35,10 @@ os.environ.setdefault("MISP_API_KEY", "test-key-otx-node-lists")
 
 import build_relationships as br  # noqa: E402
 import canonical_threat_actors as cta  # noqa: E402
+import link_compiler  # noqa: E402
 import link_records  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 
 LABELS = ("ThreatActor", "Malware")
 OPEN_LEVELS = "[" + ", ".join(f'"{lvl}"' for lvl in sorted(link_tlp.PUBLIC_TLP)) + "]"
@@ -195,6 +197,29 @@ class _Client:
         return [{"count": 0, "c": 0, "reports": [], "pulses": 0, "indicators": 0, "pairs": 0, "restricted": 0}]
 
 
+class _StrictClient(_Client):
+    """The client with strict reads: one node per label to compile; the batch of *failing_label* fails every time."""
+
+    def __init__(self, failing_label: Optional[str] = None) -> None:
+        super().__init__()
+        self.failing_label = failing_label
+
+    def run_strict(self, query, params=None):
+        for label in node_view.NODE_LABELS:
+            if query == node_view.outer_statement(label):
+                return [{"id": f"{label}-1"}]
+            if query == node_view.compile_statement(label):
+                assert params["nv_ids"] == [f"{label}-1"]
+                self.events.append(("nodes", label))
+                if label == self.failing_label:
+                    raise RuntimeError("down")
+                return [{"nodes": 1, "written": 1, "restricted": 0}]
+            if query == node_view.close_statement(label):
+                self.events.append(("closed", label))
+                return [{"closed": 1}]
+        return []
+
+
 def _run_build(monkeypatch, client: _Client, failing: Tuple[str, ...] = ()) -> Tuple[Any, List[Dict[str, Any]]]:
     sent: List[Dict[str, Any]] = []
 
@@ -303,6 +328,28 @@ class TestTheStep:
             ok, _sent = _run_build(monkeypatch, client, failing=(br._NODE_LIST_STEP["ThreatActor"],))
         assert ok is False
         assert " node_lists=failed " in _summary(caplog)
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["ok", "failed"])
+    def test_every_nodes_fields_are_compiled_before_the_link_kinds(self, monkeypatch, caplog, fails):
+        """The build compiles the fields of the nodes of every label from their open records. A batch that fails twice
+        closes its nodes; the link kinds still run, but the build is no success: those nodes show no values."""
+        client = _StrictClient(failing_label="Tool" if fails else None)
+
+        def compile_kind(_client, spec, params, **_kw):
+            client.events.append(("kind", spec.label))
+            return link_compiler.CompileResult(kind=spec.label, pass_name="build")
+
+        monkeypatch.setattr(link_compiler, "compile_kind", compile_kind)
+        with caplog.at_level(logging.INFO):
+            ok, _sent = _run_build(monkeypatch, client)
+        assert ok is not fails
+        assert f" node_view={'failed' if fails else 'ok'} " in _summary(caplog) and " failures=0/22 " in caplog.text
+        steps = [event for event in client.events if event[0] in ("nodes", "closed", "kind")]
+        compiled = [("nodes", label) for label in node_view.NODE_LABELS]
+        if fails:
+            compiled[-1:] = [("nodes", "Tool")] * 2 + [("closed", "Tool")]
+        assert node_view.NODE_LABELS[-1] == "Tool"
+        assert steps == compiled + [("kind", link_tlp.kind_label(kind)) for kind in link_tlp.COMPILED_KINDS]
 
 
 # --------------------------------------------------------------------------- L4-T2: REPORT_ACTORS_QUERY
@@ -616,151 +663,3 @@ class TestTheReaders:
         assert "source_refs" not in export, "the edge refs name restricted pulses too"
         # 2026-12-24 (S5): a white or clear link has no ``tlp``
         assert export.count("AND (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green']) | m.name]") == 2
-
-
-# --------------------------------------------------------------------------- the docs (build spec "L4 docs")
-
-
-class TestTheDocs:
-    """Each document of "L4 docs" (and the runbook, the cloud-sync guide and the review rules, which name the step's
-    lines, its effect on a copy and its single writer) states the current rule, a ``_Last updated`` not older than
-    2026-11-30 and one History bullet of 2026-11-30 on the topic, without a PR number. The old rule is gone from the
-    current text."""
-
-    L4_DOCS = {
-        "docs/KNOWLEDGE_GRAPH.md": (
-            ("`n.pulse_ids[]` on `Malware` / `ThreatActor` nodes: the ids of the open OTX pulses (white, clear or "
-             "green) whose report names the node through its EdgeGuard report link",
-             "never a tactic id or an invalid one",
-             # 2026-12-19 (S2c, follow-up e): no link writer reads the node lists; the link compiler reads the records
-             "`build_relationships` step 1c writes them from the report links; the sync no longer writes them, and no "
-             "link writer reads them (the link compiler reads the OTX records)",
-             "A pulse that is not open adds nothing: a node never names a restricted pulse or the techniques it states",
-             "Check 19c (`otx_node_report_lists`)",
-             "step 2d takes as naming several actors both the pulses whose report links name several actors and the "
-             "pulses marked there",
-             "A pulse's actors are those its OTX report links with an EdgeGuard `REPORTS_ACTOR`, at any level",
-             "A pair without a pulse id is dropped only when every pulse both nodes' OTX records cite names several "
-             "actors",
-             "the open pulses whose reports name it are in `n.pulse_ids[]` (build step 1c, from the report links)",
-             # review findings 3 and 4: every node's lists follow the report links
-             "Step 1c writes every such node, also one whose OTX edge names a pulse without a report node",
-             "So a pulse whose record was deleted in MISP, or that turned amber, leaves the lists in the next build",
-             # review finding 5: step 2d reads a pulse's actors from their OTX edges too
-             "and the pulses on the actor's OTX `SOURCED_FROM` edge",
-             # review finding 2: the stated spelling, and a revoked id without a node under its successor's id
-             "The node properties `attack_ids` and `uses_techniques` keep the ids as the source gave them",
-             "a revoked id whose successor has no technique node shows there as the successor's id",
-             # fix review, finding 2 (O-7): no list is written while the OTX feed has no report node
-             "While the OTX feed has no report node, step 1c writes no list and every node keeps the lists it has"),
-            "OTX node lists: `n.pulse_ids[]` and `n.reported_techniques[]`",
-        ),
-        "docs/COLLECTORS.md": (
-            ("`rt` stays in MISP; the graph takes a pulse's techniques from its report record",
-             "The node's `reported_techniques` and `pulse_ids` come from the report links too (build step 1c",
-             "the open pulses whose reports name it are in `n.pulse_ids[]`"),
-            "OTX node lists: a node's `pulse_ids[]`",
-        ),
-        "docs/RESILMESH_INTEROPERABILITY.md": (
-            ("`reported_techniques[]` (OTX pulse-level: the technique ids stated by the open OTX reports that name the "
-             "actor, sorted, without tactic ids",
-             "`pulse_ids[]` (the ids of the open OTX pulses, white, clear or green, whose report names the actor; a "
-             "pulse that is not open is never listed",
-             "`reported_techniques[]` and `pulse_ids[]` (as on `ThreatActor`, for the reports that name the malware)"),
-            "Node lists (§3.1, a contract change)",
-        ),
-        "docs/ARCHITECTURE.md": (
-            ("The node's own `reported_techniques` and `pulse_ids` come from the report links as well (step 1c)",
-             "open OTX reports that name them (step 1c),"),
-            "OTX node lists: a node's `reported_techniques` and `pulse_ids`",
-        ),
-        "docs/BASELINE_LAUNCH_CHECKLIST.md": (
-            ("| OTX node lists (`otx_node_report_lists`; `otx_node_lists_kept` is **informational**) |",
-             "19c judges every node step 1c judges and writes",
-             "While the OTX feed has no report node, step 1c keeps every node's lists",
-             "`otx_node_lists_kept` warns with their count (`lists_kept`)",
-             "those on the OTX `SOURCED_FROM` edges of two or more such actors",
-             "It reads the statement step 1c counts with, so the check and the writer judge the same lists",
-             "is shown as `order_only`, no defect",
-             "The pulses are step 2d's (`REPORT_ACTORS_QUERY`): those whose OTX report links two or more actor nodes "
-             "that are several actors (EdgeGuard `REPORTS_ACTOR`, at any level)"),
-            "OTX node lists: new row for 19c",
-        ),
-        "docs/RUNBOOK.md": (
-            ("## OTX node lists (build step 1c)",
-             "INFO `[OTX-NODE-LISTS] <label>: <n> node(s) judged; <s> take new lists from the report links`",
-             "and from the actors' OTX `SOURCED_FROM` edges (the pulses MISP stored each actor from)",
-             "`[OTX-NODE-LISTS] <label>: lists not judged (<error type>): the stored lists stay`",
-             "`[OTX-NODE-LISTS] <label>: <k> node(s) keep their lists: the OTX feed has no report node: <uuids>`",
-             "While the OTX feed has no report node, the step writes no list",
-             "`node_lists=ok|failed`"),
-            "OTX node lists: new section",
-        ),
-        "docs/CLOUD_SYNC.md": (
-            ("when `build_relationships` step 1c sets a node's `pulse_ids` or `reported_techniques` to none",),
-            "Recipe 1, node deltas",
-        ),
-        ".cursor/BUGBOT.md": (
-            ("### OTX node lists have one writer", "`link_tlp.otx_node_lists_query`",
-             "keeps a node's stored lists while the OTX feed has a report node",
-             "flag a step 1c that writes lists then"),
-            "New rule \"OTX node lists have one writer\"",
-        ),
-    }  # fmt: skip
-    STALE = (
-        "the OTX pulse whose attribute created the entity in MISP",
-        "the pulse that first named it",
-        "`reported_techniques[]` (OTX pulse-level), `pulse_ids[]`,",
-        "both the pulses whose actor nodes are several actors",
-        "a known limit to be closed by a per-pulse MISP record",
-        "Actor/Malware → Technique from OTX pulse ids",
-        "The pulses are step 2d's: those recorded on two or more actor nodes",
-        # 2026-12-19 (S2c, follow-up e): the bare-pair rule and step 2d read the OTX records, not the node lists
-        "before step 2d reads `pulse_ids`",
-        "both nodes' `pulse_ids[]` share",
-        # the rules the review of 2026-11-30 replaced (findings 2 to 5)
-        "Node properties keep the ids as the source gave them (`attack_ids`, `reported_techniques`, `uses_techniques`)",
-        "keeps its stored lists",
-        "held (lists kept)",
-        "cannot recompute",
-        "whose stored lists step 1c keeps",
-        "uncovered",
-        # 2026-12-23 (S3-11): no node is held apart
-        "otx_node_covered",
-        "otx_node_lists_on_held_nodes",
-        "held (written too)",
-    )
-
-    @pytest.mark.parametrize("path", sorted(L4_DOCS))
-    def test_every_l4_doc_states_the_rule_and_its_history(self, path):
-        terms, topic = self.L4_DOCS[path]
-        text = (TESTS.parent / path).read_text(encoding="utf-8")
-        main, _sep, history = text.partition("\n## History")
-        flat = " ".join(main.split())
-        for term in terms:
-            assert " ".join(term.split()) in flat, (path, term)
-        for stale in self.STALE:
-            assert stale not in flat, (path, stale)
-        (updated,) = re.findall(r"_Last updated: (\d{4}-\d{2}-\d{2})_", main)
-        assert updated >= "2026-11-30", (path, updated)
-        bullets = [b for b in re.split(r"\n(?=- \d{4}-\d{2}-\d{2} — )", history) if b.startswith("- 2026-11-30 — ")]
-        on_topic = [b for b in bullets if topic in b]
-        assert len(on_topic) == 1, (path, topic, len(on_topic))
-        assert not re.search(r"#\d{2,}", on_topic[0]), "no PR numbers"
-
-    def test_the_build_comment_of_step_1c_states_its_rule(self):
-        """Fix review, findings 1 and 3: the comment at step 1c's call in ``build_relationships()`` states the current
-        rule (every node it judges; none while the OTX feed has no report node)."""
-        source = inspect.getsource(br.build_relationships)
-        start = source.index("# 1c. The OTX node lists")
-        end = source.index("node_lists_status = _otx_node_lists_step(", start)
-        comment = " ".join(line.strip().lstrip("#").strip() for line in source[start:end].splitlines())
-        assert "of every Malware and ThreatActor node it judges, from the report links" in comment
-        assert "none while the OTX feed has no report node" in comment
-        assert "covered" not in comment and "held" not in comment
-
-    def test_the_runbook_names_the_lines_the_step_logs(self):
-        source = inspect.getsource(br._otx_node_lists_step)
-        assert '"[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links"' in source
-        assert '"[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay"' in source
-        assert '"[OTX-NODE-LISTS] %s: %d node(s) keep their lists: the OTX feed has no report node: %s"' in source

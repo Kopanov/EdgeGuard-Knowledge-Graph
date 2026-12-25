@@ -50,7 +50,6 @@ specific SET-clause shape this PR introduces.
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -236,79 +235,6 @@ class TestBaselineCompleteTriggerRule:
         # And the callable must have the upstream-state sentinel
         assert "BASELINE-POSTCHECK-SKIPPED" in dag_src, (
             "PR-N27 callable sentinel ([BASELINE-POSTCHECK-SKIPPED] log token) is missing"
-        )
-
-
-class TestPRN28PlaceholderRejectionsNotErrors:
-    """PR-N28 (Bravo's 2026-04-23 post-mortem): in
-    ``src/run_misp_to_neo4j.py::_sync_to_neo4j_chunk``, PR-N10
-    placeholder-name rejections (Malware/ThreatActor name == "unknown"/N/A/etc)
-    must NOT increment the ``errors`` counter. They're tracked separately
-    in ``self.stats["placeholder_rejections"]`` and surfaced in the sync
-    summary log so 4 defensive rejections don't fail the entire baseline."""
-
-    SRC_FILE = REPO_ROOT / "src" / "run_misp_to_neo4j.py"
-
-    def test_imports_is_placeholder_name(self):
-        text = self.SRC_FILE.read_text()
-        assert re.search(r"^from node_identity import .*\bis_placeholder_name\b", text, re.MULTILINE), (
-            "run_misp_to_neo4j.py must import is_placeholder_name to pre-check placeholder rejections (PR-N28)"
-        )
-
-    def test_malware_loop_uses_placeholder_pre_check(self):
-        text = self.SRC_FILE.read_text()
-        # The malware sync loop must call is_placeholder_name(raw_name)
-        # before incrementing errors. Anchor on the [MERGE-PLACEHOLDER-REJECTED]
-        # log token introduced by PR-N28.
-        assert "[MERGE-PLACEHOLDER-REJECTED] Malware" in text, (
-            "PR-N28 malware loop must emit [MERGE-PLACEHOLDER-REJECTED] log token "
-            "for placeholder names (instead of [MERGE-RETURNED-FALSE] which incremented errors)"
-        )
-
-    def test_actor_loop_uses_placeholder_pre_check(self):
-        text = self.SRC_FILE.read_text()
-        assert "[MERGE-PLACEHOLDER-REJECTED] ThreatActor" in text, (
-            "PR-N28 actor loop must emit [MERGE-PLACEHOLDER-REJECTED] log token for placeholder names"
-        )
-
-    def test_placeholder_rejections_tracked_in_stats(self):
-        text = self.SRC_FILE.read_text()
-        assert 'self.stats["placeholder_rejections"]' in text, (
-            "PR-N28 must track placeholder rejections in self.stats so they can "
-            "be surfaced in the sync summary log without conflating with errors"
-        )
-
-    def test_sync_summary_logs_placeholder_rejections(self):
-        text = self.SRC_FILE.read_text()
-        # The sync summary log must mention placeholder rejections separately
-        # so operators can see them without grepping per-event logs.
-        assert "Placeholder-name rejections" in text, (
-            "sync summary log must surface placeholder_rejections count separately "
-            "from total_errors so the operator can distinguish defensive rejects "
-            "from real failures"
-        )
-
-    def test_placeholder_rejections_do_not_increment_errors(self):
-        """Behavioural pin via AST inspection: in the malware/actor branches,
-        the ``[MERGE-PLACEHOLDER-REJECTED]`` block must use ``continue`` (skip
-        the rest of the loop body) rather than fall through to ``errors += 1``.
-
-        PR-N26 audit round 2 follow-up: window widened to 2000 chars because
-        the Bug Hunter H-2 fix added the metric-fail try/except wrap, which
-        pushes the ``continue`` further down the block."""
-        text = self.SRC_FILE.read_text()
-        # Find the malware placeholder rejected block
-        idx = text.find("[MERGE-PLACEHOLDER-REJECTED] Malware")
-        assert idx != -1
-        # Within ~2000 chars after the log line, we expect:
-        #   - increment placeholder_rejections
-        #   - try/except wrap on merge_malware (H-2 fix, metric-fail guard)
-        #   - continue (skip the rest of the loop)
-        block = text[idx : idx + 2000]
-        assert "continue" in block, (
-            "PR-N28 placeholder block must use ``continue`` to skip the rest of "
-            "the loop iteration — otherwise it falls through to the merge-returned-False "
-            "branch which increments ``errors`` (the very bug PR-N28 closes)"
         )
 
 

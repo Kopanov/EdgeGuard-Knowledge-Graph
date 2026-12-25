@@ -19,8 +19,8 @@ catch by manual solo-deep verification:
 * **PR-N34 #6:** `HAS_CVSS_v*` edge name slipped to `HAS_CVSSv*` (no underscore)
 * **PR-N35 #1:** container name `edgeguard-airflow-worker` referenced
   in 15+ places — the actual container is `edgeguard_airflow` (underscore)
-* **PR-N35 #2:** `python -m edgeguard baseline --days 730` referenced
-  as if real — no `baseline` subcommand exists in `src/edgeguard.py`
+* **PR-N35 #2:** a baseline command referenced as if real while
+  `src/edgeguard.py` had no such subcommand
 * **PR-N35 #3:** `python -m src.neo4j_client …` invocation form fails
   (no `src/__init__.py`); should be `python src/neo4j_client.py …`
 
@@ -35,12 +35,14 @@ on without needing manual verification.
 Four pin classes:
 
 1. **Env vars** — every `EDGEGUARD_*` env var referenced in docs must
-   exist somewhere in `src/`, `dags/`, `scripts/`, `tests/`, or
-   `.env.example`. Allowlist for planned-future + historical-narrative.
-2. **Removed command forms** — no doc may give `python -m edgeguard
-   baseline|fresh-baseline` or `python -m src.neo4j_client` as current
-   (lines that describe them as removed or wrong are skipped). Other
-   `edgeguard X` subcommand references are not checked.
+   exist somewhere in `src/`, `dags/`, `scripts/`, `install.sh`, the
+   compose files or `.env.example`. Tests do not count: a name that only
+   a test knows does nothing. Allowlist for historical narrative.
+2. **Commands** — every `edgeguard X` command in a code span or a code
+   block of a doc must exist in the real argument parser, with its
+   nested command and its options. No doc may give `python -m
+   src.neo4j_client` as current (lines that describe it as wrong are
+   skipped).
 3. **Container names** — every `edgeguard_X` / `edgeguard-X`
    reference in a `docker logs|exec|stats|inspect` context must match
    a `container_name:` in `docker-compose.yml`. Catches the
@@ -67,19 +69,26 @@ intentionally doesn't exist in code.
 
 from __future__ import annotations
 
+import argparse
 import re
+import sys
 from pathlib import Path
+
+import edgeguard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 DAGS = REPO_ROOT / "dags"
 SCRIPTS = REPO_ROOT / "scripts"
-TESTS = REPO_ROOT / "tests"
 DOCS = REPO_ROOT / "docs"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
-COMPOSE = REPO_ROOT / "docker-compose.yml"
+INSTALL_SH = REPO_ROOT / "install.sh"
 README = REPO_ROOT / "README.md"
 CONTRIBUTING = REPO_ROOT / "CONTRIBUTING.md"
+_COMPOSE_FILES = (
+    REPO_ROOT / "docker-compose.yml",
+    REPO_ROOT / "docker-compose.monitoring.yml",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -102,12 +111,14 @@ def _read_all_docs() -> dict[Path, str]:
 
 
 def _read_all_code_text() -> str:
-    """All non-doc text in the repo we care about for symbol verification.
+    """All text of the repo that gives a symbol an effect.
 
-    Includes: src/, dags/, scripts/, tests/, .env.example. Excludes
-    docs/ (we're checking doc-against-code, not doc-against-doc)."""
+    Includes: src/, dags/, scripts/, install.sh, the compose files and
+    .env.example. Excludes docs/ (we're checking doc-against-code, not
+    doc-against-doc) and tests/ (this file names every allowlisted
+    variable itself)."""
     chunks: list[str] = []
-    for root in (SRC, DAGS, SCRIPTS, TESTS):
+    for root in (SRC, DAGS, SCRIPTS):
         if not root.exists():
             continue
         for p in root.rglob("*"):
@@ -118,8 +129,7 @@ def _read_all_code_text() -> str:
                 chunks.append(p.read_text())
             except (UnicodeDecodeError, IsADirectoryError, OSError):
                 continue
-    if ENV_EXAMPLE.exists():
-        chunks.append(ENV_EXAMPLE.read_text())
+    chunks.extend(f.read_text() for f in (INSTALL_SH, ENV_EXAMPLE, *_COMPOSE_FILES))
     return "\n".join(chunks)
 
 
@@ -140,6 +150,15 @@ _ENV_VAR_DOC_ONLY_ALLOWLIST: dict[str, str] = {
     # A setting that is gone: the History sections name it, so an operator who still sets it learns that it has no
     # effect.
     "EDGEGUARD_REL_BATCH_SIZE": "History sections — gone with the sync's own link writer (2026-12-24)",
+    "EDGEGUARD_NAMESPACE": (
+        "Findings list of DOCUMENTATION_AUDIT.md — the wrong name of EDGEGUARD_NODE_UUID_NAMESPACE, quoted as such"
+    ),
+    "EDGEGUARD_DETERMINISTIC_BUNDLE": "History section of RESILMESH_QUICKSTART_STIX.md — the switch is gone",
+    "EDGEGUARD_RESPECT_CALIBRATOR": "History sections of RUNBOOK.md and BASELINE_LAUNCH_CHECKLIST.md — gone",
+    # Settings of the test suite itself: CONTRIBUTING.md tells a contributor how to point the live tests at a Neo4j.
+    "EDGEGUARD_IT_NEO4J_URI": "Read by the live Neo4j tests (tests/*_neo4j.py)",
+    "EDGEGUARD_IT_NEO4J_USER": "Read by the live Neo4j tests (tests/*_neo4j.py)",
+    "EDGEGUARD_IT_NEO4J_PASSWORD": "Read by the live Neo4j tests (tests/*_neo4j.py)",
     # Pedagogical code example in RESILIENCE_CONFIG.md showing how to add
     # env-var-driven circuit breaker tuning IN YOUR FORK. Not a current
     # EdgeGuard env var.
@@ -180,8 +199,8 @@ def _env_vars_referenced_in_docs() -> dict[str, list[Path]]:
 
 
 def _env_vars_in_code() -> set[str]:
-    """All EDGEGUARD_* env vars that appear anywhere in the codebase
-    (excluding docs/)."""
+    """All EDGEGUARD_* env vars that appear in the code and the
+    configuration files (see ``_read_all_code_text``)."""
     pattern = re.compile(r"EDGEGUARD_[A-Z][A-Z0-9_]*[A-Z0-9]")
     code = _read_all_code_text()
     return set(pattern.findall(code))
@@ -189,7 +208,8 @@ def _env_vars_in_code() -> set[str]:
 
 class TestEnvVarsReferencedInDocsExistInCode:
     """Every EDGEGUARD_* env var referenced in any markdown doc must
-    exist in src/, dags/, scripts/, tests/, or .env.example. Catches the
+    exist in src/, dags/, scripts/, install.sh, the compose files or
+    .env.example: an operator who sets any other name changes nothing. Catches the
     class of drift where docs reference stale, renamed, or imagined env
     vars (PR-N35 caught `EDGEGUARD_NAMESPACE` → `EDGEGUARD_NODE_UUID_NAMESPACE`
     by manual verification)."""
@@ -207,7 +227,7 @@ class TestEnvVarsReferencedInDocsExistInCode:
             missing.append((var, docs_referencing))
 
         if missing:
-            lines = ["Env vars referenced in docs but NOT found in src/, dags/, scripts/, tests/, .env.example:"]
+            lines = ["Env vars referenced in docs but NOT found in the code or the configuration files:"]
             for var, paths in missing:
                 doc_list = ", ".join(p.name for p in paths[:3])
                 if len(paths) > 3:
@@ -259,50 +279,67 @@ def _is_audit_history_line(line: str) -> bool:
     return bool(_AUDIT_HISTORY_LINE_RE.search(line))
 
 
-def _edgeguard_cli_subcommands() -> set[str]:
-    """All `subparsers.add_parser("X", ...)` names in src/edgeguard.py.
-    These are the only valid `edgeguard X` / `python -m edgeguard X`
-    subcommand values."""
-    text = (SRC / "edgeguard.py").read_text()
-    return set(re.findall(r'subparsers\.add_parser\(\s*"([^"]+)"', text))
+def _command_line(monkeypatch, words: list[str]) -> tuple[argparse.ArgumentParser, list[str]]:
+    """The parser ``edgeguard`` builds and the words it hands to it, for this command line. No command runs:
+    ``parse_args`` never returns."""
+    reached: list[tuple[argparse.ArgumentParser, list[str]]] = []
+
+    def stop(self, *_a, **_kw):
+        reached.append((self, sys.argv[1:]))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", stop)
+    monkeypatch.setattr(sys, "argv", ["edgeguard", *words])
+    try:
+        edgeguard.main()
+    except SystemExit:
+        pass
+    return reached[0]
 
 
-# Subcommand strings that appear in docs but are NOT real edgeguard
-# subcommands. Most should be empty — if you find yourself adding here,
-# the doc is probably wrong.
-_CLI_SUBCOMMAND_DOC_ONLY_ALLOWLIST: dict[str, str] = {
-    # `edgeguard version` is a CLI flag (`--version`) on the top-level
-    # parser, not a subparser. VERSIONING.md references "edgeguard version"
-    # as a way to print the version. Verified at edgeguard.py top-level.
-    "version": "Top-level `--version` flag, not a subparser (see edgeguard.py)",
-    # `edgeguard update` exists as a subparser (line 3027). Add to verify.
-    # Actually let me check — see test below.
-}
+def _commands_in_docs() -> list[tuple[Path, str]]:
+    """Every ``edgeguard ...`` command line in a code span or a fenced code block, from ``edgeguard`` on. The dated
+    lines of the History sections are left out: they name what used to be."""
+    command = re.compile(r"(?:^|[;&|(]|\s-m|\sedgeguard_airflow)\s*(?:\$ )?(edgeguard +[^;&|)#`]+)")
+    found: list[tuple[Path, str]] = []
+    for path, text in _read_all_docs().items():
+        fenced = False
+        for line in text.splitlines():
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+                continue
+            if re.match(r"\s*- 20\d\d-\d\d-\d\d ", line):
+                continue
+            for code in [line] if fenced else re.findall(r"`([^`]+)`", line):
+                found.extend((path, m.strip()) for m in command.findall(code))
+    return found
+
+
+def _unknown_part(parser: argparse.ArgumentParser, words: list[str]) -> str | None:
+    """The first word of a command that the parser does not know, or None."""
+    for word in words:
+        nested = next((a for a in parser._actions if a.choices and not a.option_strings), None)
+        if word.startswith("--"):
+            if word.split("=")[0] not in parser._option_string_actions:
+                return word
+        elif nested is not None and re.fullmatch(r"[a-z][a-z0-9-]*", word):
+            if word not in nested.choices:
+                return word
+            if isinstance(nested.choices, dict):
+                parser = nested.choices[word]
+    return None
 
 
 class TestCLISubcommandsReferencedInDocsExist:
-    """No doc may give the removed forms `python -m edgeguard
-    baseline|fresh-baseline` or `python -m src.neo4j_client` as current.
-    Other `edgeguard X` subcommand references are not checked."""
+    """An operator copies commands from the docs: each must exist as written."""
 
-    def test_no_doc_references_python_dash_m_edgeguard_baseline(self):
-        """Specific regression pin for the PR-N35 finding. Multiple docs
-        wrongly directed operators to `python -m edgeguard baseline …` —
-        no such subcommand exists. Baseline launch is DAG-only.
-
-        Skips audit-history / drift-explanation lines via
-        ``_is_audit_history_line``."""
-        for path, text in _read_all_docs().items():
-            for line in text.splitlines():
-                if not re.search(r"\bpython\s+-m\s+edgeguard\s+(baseline|fresh-baseline)\b", line):
-                    continue
-                if _is_audit_history_line(line):
-                    continue
-                raise AssertionError(
-                    f"{path.name}: doc references `python -m edgeguard baseline|fresh-baseline` "
-                    f"as if real — no such subcommand exists at HEAD. Fix to `airflow dags trigger "
-                    f"edgeguard_baseline`. Offending line:\n  {line.strip()}"
-                )
+    def test_every_edgeguard_command_in_the_docs_exists(self, monkeypatch):
+        """The command, its nested command and its options are the ones of the real argument parser."""
+        commands = _commands_in_docs()
+        assert {"baseline", "clear", "dag", "doctor"} <= {command.split()[1] for _, command in commands}
+        unknown = {c: _unknown_part(*_command_line(monkeypatch, c.split()[1:])) for c in {c for _, c in commands}}
+        problems = [f"{path.name}: `{c}` — {unknown[c]!r} is unknown" for path, c in commands if unknown[c]]
+        assert not problems, "Commands in the docs that `edgeguard` does not have:\n" + "\n".join(problems)
 
     def test_no_doc_references_python_dash_m_src_neo4j_client(self):
         """Specific regression pin for the other PR-N35 finding.
@@ -327,12 +364,6 @@ class TestCLISubcommandsReferencedInDocsExist:
 # ---------------------------------------------------------------------------
 # Pin class 3: container names in docker logs|exec|stats commands must match compose
 # ---------------------------------------------------------------------------
-
-
-_COMPOSE_FILES = (
-    REPO_ROOT / "docker-compose.yml",
-    REPO_ROOT / "docker-compose.monitoring.yml",
-)
 
 
 def _compose_container_names() -> set[str]:

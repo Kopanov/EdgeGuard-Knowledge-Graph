@@ -412,13 +412,18 @@ _ZERO = dict.fromkeys(lc._BATCH_COUNTS, 0)
 
 class FakeClient:
     """Answers the compiler's statements: the outer rows, the own count, the plan per batch and the compile per
-    batch. ``fail``: a callable (mode, batch, attempt) -> exception or None."""
+    batch. ``lost`` and ``yielded``: a list holds the count of each plan batch, a number that of the first one;
+    ``cites`` likewise, a count per report feed. ``fail``: a callable (mode, batch, attempt) -> exception or None."""
 
     def __init__(
-        self, ids: List[str], own: int = 0, lost: int = 0, yielded: int = 0, cites: Optional[List[int]] = None
+        self, ids: List[str], own: int = 0, lost: Any = 0, yielded: Any = 0, cites: Optional[List[Any]] = None
     ):
-        self.ids, self.own, self.lost, self.yielded = ids, own, lost, yielded
-        self.cites = cites if cites is not None else [0]
+        self.ids, self.own = ids, own
+        self.lost = lost if isinstance(lost, list) else [lost]
+        self.yielded = yielded if isinstance(yielded, list) else [yielded]
+        cites = cites if cites is not None else [0]
+        self.cites: List[List[int]] = cites if isinstance(cites[0], list) else [cites]
+        self.planned: List[tuple] = []
         self.calls: List[tuple] = []
         self.fail: Any = lambda mode, batch, attempt: None
         self.attempts: Dict[tuple, int] = {}
@@ -444,15 +449,17 @@ class FakeClient:
         batch = tuple(params["lc_ids"])
         if query == lc.plan_statement(spec):
             self.calls.append(("plan", batch))
-            first = batch[0] == self.ids[0]
+            if batch not in self.planned:
+                self.planned.append(batch)
+            nth = self.planned.index(batch)
             return [
                 {
                     "nodes": len(batch),
                     "pairs": 0,
                     "partner": 0,
-                    "lost": self.lost if first else 0,
-                    "yielded": self.yielded if first else 0,
-                    "cites": self.cites if first else [0] * len(self.cites),
+                    "lost": self.lost[nth] if nth < len(self.lost) else 0,
+                    "yielded": self.yielded[nth] if nth < len(self.yielded) else 0,
+                    "cites": self.cites[nth] if nth < len(self.cites) else [0] * len(self.cites[0]),
                 }
             ]
         if query == lc.close_statement(spec):
@@ -743,6 +750,37 @@ def test_a_refusal_closes_the_lost_links_fails_and_counts(kind, caplog, monkeypa
         f"[LINK-COMPILE-REFUSED] {LABEL}: 10 of 100 links lost every record (above max(0.05 × own, 0)): "
         "closed, not deleted"
     )
+
+
+@pytest.mark.parametrize("lost", [[20, 20, 20], [40, 20, 0]], ids=["in every batch", "none in the last batch"])
+def test_the_removal_guard_judges_the_lost_links_of_every_batch_together(kind, lost):
+    """No batch alone passes the bound of 50 links, their sum does: judged by one batch, a mass loss of inputs would
+    delete the links instead of closing them."""
+    client = FakeClient([f"id{i}" for i in range(7)], own=1000, lost=lost)
+    result = _compile(client)
+    assert not result.ok and result.failed == ["refused"] and result.stats["lost"] == 60
+    compiles = [c[2] for c in client.calls if c[0] == "compile"]
+    assert [p["lc_close_lost"] for p in compiles] == [True, True, True], "closed in every batch, deleted in none"
+
+
+@pytest.mark.parametrize("cites", [[[2], [0], [0]], [[0], [2], [0]], [[0], [0], [2]]], ids=["first", "second", "last"])
+def test_a_lost_link_of_any_batch_that_cites_an_unhealthy_feed_closes_that_feeds_links(kind, cites):
+    """The report phase of the feed failed: its links are closed whichever batch names it, not deleted."""
+    client = FakeClient([f"id{i}" for i in range(7)], own=1000, lost=[2, 2, 2], cites=cites)
+    client.phase = {"alienvault_otx": True, "cisa_ics": False}
+    result = _compile(client)
+    assert not result.ok and result.failed == ["refused"]
+    compiles = [c[2] for c in client.calls if c[0] == "compile"]
+    assert [p["lc_close_prefixes"] for p in compiles] == [["alienvault_otx:"]] * 3
+    assert not any(p["lc_close_lost"] for p in compiles), "the other links are below the bound"
+
+
+def test_the_links_yielded_to_a_partner_are_counted_over_every_batch(kind, caplog):
+    client = FakeClient([f"id{i}" for i in range(7)], own=1000, yielded=[25, 25, 10])
+    with caplog.at_level(logging.INFO, logger="link_compiler"):
+        assert _compile(client).ok
+    (line,) = _lines(caplog, "LINK-COMPILE-YIELD")
+    assert "60 of 1000 links" in line.getMessage()
 
 
 def test_the_old_refusal_metric_counts_the_otx_technique_kinds(monkeypatch):
@@ -1055,4 +1093,5 @@ def test_every_live_test_file_runs_in_ci():
     """A live file skips without a database, so one that the integration job does not name never runs."""
     runs = " ".join(str(s.get("run", "")) for s in _workflow("ci.yml")["jobs"]["neo4j-integration"]["steps"]).split()
     live = {f"tests/{path.name}" for path in Path(__file__).parent.glob("test_*_neo4j.py")}
+    live.add("tests/test_cypher_query_catalog.py")  # the one live file with another name
     assert len(live) > 50 and live - set(runs) == set()

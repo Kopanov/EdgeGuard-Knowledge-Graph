@@ -377,8 +377,8 @@ OTX_RETRY_STATE_KEY = "otx_retry_pulses"
 # 17a: schema
 # --------------------------------------------------------------------------- #
 
-# name -> (type, labels, properties). The constraints' own indexes carry the constraints' names. Neo4j 5 and later
-# name the constraint type NODE_PROPERTY_UNIQUENESS (4.x: UNIQUENESS, also accepted).
+# name -> (type, labels, properties). The constraints' own indexes carry the constraints' names. Cypher 25 names the
+# constraint type NODE_PROPERTY_UNIQUENESS (Cypher 5 and Neo4j 4.x: UNIQUENESS, also accepted).
 REPORT_SCHEMA_CONSTRAINTS: Dict[str, Tuple[str, Tuple[str, ...], Tuple[str, ...]]] = {
     "threatreport_key": ("NODE_PROPERTY_UNIQUENESS", (THREAT_REPORT,), ("record_ref",)),
     "vulnerabilityadvisory_key": ("NODE_PROPERTY_UNIQUENESS", (VULNERABILITY_ADVISORY,), ("record_ref",)),

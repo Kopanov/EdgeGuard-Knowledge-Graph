@@ -6,6 +6,8 @@ answers HTTP 200 and silently drops a ``sha256`` attribute whose value is 32 or 
 so every OTX MD5 and SHA1 was lost (31,029 absent attributes in 202 ``[UNCONFIRMED]`` batches).
 """
 
+import pytest
+
 from collectors import misp_writer as mw
 
 
@@ -40,3 +42,24 @@ def test_explicit_hash_types_are_untouched():
     w = _writer()
     assert w.map_indicator_type("md5", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == "md5"
     assert w.map_indicator_type("sha256", "d41d8cd98f00b204e9800998ecf8427e") == "sha256"
+
+
+@pytest.mark.parametrize(
+    "value, misp_type",
+    [
+        ("192.0.2.10", "ip-dst"),
+        ("192.0.2.300", "domain"),
+        ("ab" * 16, "md5"),
+        ("ab" * 20, "sha1"),
+        ("ab" * 32, "sha256"),
+        ("ab" * 64, "sha512"),
+        ("CVE-2099-10001", "vulnerability"),
+        ("https://example.com/a", "url"),
+        ("someone@example.com", "email-src"),
+        ("c2.example.com", "domain"),
+        ("something else", "text"),
+    ],
+)
+def test_a_type_the_map_does_not_hold_is_read_from_the_value(value, misp_type):
+    """An address or a hash of a type the writer does not know is still stored as one, not as free text."""
+    assert _writer().map_indicator_type("a type of tomorrow", value) == misp_type

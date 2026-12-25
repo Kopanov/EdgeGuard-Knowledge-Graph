@@ -35,10 +35,16 @@ What these tests pin
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, "src")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 
 
 # ---------------------------------------------------------------------------
@@ -47,25 +53,25 @@ sys.path.insert(0, "src")
 
 
 class TestEnvFlag:
-    def test_flag_defaults_to_true(self, monkeypatch):
-        """Safe default — operators get protection out-of-the-box.
-        Operators on huge MISP installs can opt out."""
-        # Re-import config so we read the env at module level
-        monkeypatch.delenv("EDGEGUARD_MISP_CROSS_EVENT_DEDUP", raising=False)
-        # Read directly via the same env-bool helper config uses
-        import config
-
-        # Re-evaluate the module-level constant by re-running the env read.
-        raw = "true"  # default
-        assert raw.strip().lower() in ("1", "true", "yes", "on")
-        # Sanity: the constant exists
-        assert hasattr(config, "MISP_CROSS_EVENT_DEDUP"), (
-            "config must expose MISP_CROSS_EVENT_DEDUP for the helper to gate on"
+    @pytest.mark.parametrize("setting, on", [(None, True), ("false", False), ("true", True)])
+    def test_dedup_is_on_unless_switched_off(self, setting, on):
+        """``config`` reads the setting at import, so a fresh process reads it. Off by default, a second run on
+        another day would push every CVE of a baseline into MISP again."""
+        env = {k: v for k, v in os.environ.items() if k != "EDGEGUARD_MISP_CROSS_EVENT_DEDUP"}
+        if setting is not None:
+            env["EDGEGUARD_MISP_CROSS_EVENT_DEDUP"] = setting
+        run = subprocess.run(
+            [sys.executable, "-c", "import config; print('dedup', config.MISP_CROSS_EVENT_DEDUP)"],
+            cwd=ROOT / "src",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
+        assert f"dedup {on}" in run.stdout, run.stderr
 
     def test_config_constant_is_documented_in_env_example(self):
-        with open(".env.example") as fh:
-            content = fh.read()
+        content = (ROOT / ".env.example").read_text()
         assert "EDGEGUARD_MISP_CROSS_EVENT_DEDUP" in content, ".env.example must document the new flag"
         # Bravo's incident motivation must be discoverable
         assert "72,479" in content or "Issue #61" in content or "PR-F7" in content
@@ -387,7 +393,7 @@ class TestCrossEventPrefetchHelper:
         companion ``test_preserves_partial_keyset_on_mid_pagination_*``
         tests for the ``break`` / partial-preservation contract.
         """
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         helper_idx = src.find("def _get_existing_source_attribute_keys(")
         assert helper_idx > 0
@@ -469,7 +475,7 @@ class TestPushItemsIntegration:
     can't quietly remove the wiring and silently regress to per-event-only."""
 
     def test_push_items_calls_cross_event_helper(self):
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -483,7 +489,7 @@ class TestPushItemsIntegration:
         filter`` to ``two sequential filters`` so per-event and
         cross-event skip counts are attributable exactly — but the
         contract that BOTH keysets are applied remains."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -504,7 +510,7 @@ class TestPushItemsIntegration:
         log lines. Pin that ``per_event_skipped + cross_event_skipped
         == skipped_ct`` is a provable relation (from the source
         structure, not an approximation)."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -522,7 +528,7 @@ class TestPushItemsIntegration:
         entries for the same source. The cross-event prefetch is
         expensive (~30-40s on 92K attrs) — must be cached per-source
         so it runs once per source per call."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -542,7 +548,7 @@ class TestPushItemsIntegration:
         Fix: cache MUST key by the resolved ``source_tag`` string so
         aliases collapse to one cache entry. Source-pin it so a future
         refactor can't silently revert."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -565,7 +571,7 @@ class TestPushItemsIntegration:
         single source of truth from src/source_registry.py), not a
         hardcoded prefix — so adding a new source in the registry
         automatically wires up cross-event dedup."""
-        with open("src/collectors/misp_writer.py") as fh:
+        with open(ROOT / "src/collectors/misp_writer.py") as fh:
             src = fh.read()
         idx = src.find("def push_items(")
         assert idx > 0
@@ -574,16 +580,6 @@ class TestPushItemsIntegration:
         assert "self.SOURCE_TAGS.get(source" in body, (
             "push_items must resolve source tag via self.SOURCE_TAGS (source registry SSoT)"
         )
-
-    def test_helper_method_exists_on_class(self):
-        """Sanity: the new method must actually be on the class (not
-        a free function or accidentally indented under another def)."""
-        from collectors.misp_writer import MISPWriter
-
-        assert hasattr(MISPWriter, "_get_existing_source_attribute_keys"), (
-            "MISPWriter must expose _get_existing_source_attribute_keys as a method"
-        )
-        assert callable(MISPWriter._get_existing_source_attribute_keys)
 
 
 # ---------------------------------------------------------------------------

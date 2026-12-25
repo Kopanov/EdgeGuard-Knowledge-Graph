@@ -75,9 +75,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n15")
 
 
 class TestFix1RetryableClassifier:
-    def test_classifier_exists(self):
-        from neo4j_client import _is_retryable_neo4j_error  # noqa: F401
-
     def test_transient_error_is_retryable(self):
         from neo4j import exceptions as neo4j_exc
 
@@ -180,12 +177,13 @@ class TestFix1RunReRaisesRetryableDbError:
         c.driver = driver
         return c
 
-    def test_run_raises_retryable_database_error_through_decorator(self):
+    def test_run_raises_retryable_database_error_through_decorator(self, monkeypatch):
         """When session.run raises a DatabaseError with a retryable
         code, ``.run()`` must re-raise so the ``@retry_with_backoff``
         decorator retries. Pre-PR-N15 it returned ``[]`` (silent)."""
         from neo4j import exceptions as neo4j_exc
 
+        monkeypatch.setattr("neo4j_client.time.sleep", lambda _seconds: None)
         # Session.run raises a retryable-coded DatabaseError on every call.
         exc = neo4j_exc.DatabaseError("deadlock")
         exc.code = "Neo.TransientError.Transaction.DeadlockDetected"
@@ -227,12 +225,6 @@ class TestFix1RunReRaisesRetryableDbError:
 
 
 class TestFix2_3BatchRetryHelper:
-    def test_helper_exists(self):
-        from neo4j_client import (
-            _emit_batch_permanent_failure,  # noqa: F401
-            _execute_batch_with_retry,  # noqa: F401
-        )
-
     def test_success_path_returns_ok_and_runs_counter_inspection(self):
         """Happy path: session.run succeeds on first try, returns
         (True, batch_len), and _record_batch_counters is invoked."""
@@ -486,20 +478,3 @@ class TestPermanentFailureCounterDeclared:
         src = (SRC / "neo4j_client.py").read_text()
         assert "NEO4J_BATCH_PERMANENT_FAILURES as _NEO4J_BATCH_PERMANENT_FAILURES" in src
         assert "_NEO4J_BATCH_PERMANENT_FAILURES = None" in src  # fallback
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports_and_exports(self):
-        from neo4j_client import (  # noqa: F401
-            _emit_batch_permanent_failure,
-            _execute_batch_with_retry,
-            _is_retryable_neo4j_error,
-        )
-
-    def test_metrics_server_imports(self):
-        from metrics_server import NEO4J_BATCH_PERMANENT_FAILURES  # noqa: F401

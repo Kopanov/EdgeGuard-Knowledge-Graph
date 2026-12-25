@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
-from neo4j.exceptions import ServiceUnavailable
+from neo4j.exceptions import Neo4jError, ServiceUnavailable, SessionExpired
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "src"))
@@ -63,6 +63,9 @@ _OLD_CVE_QUERY = """
 """
 
 _INDICATOR = "198.51.100.7"
+
+# What the Neo4j driver says of a server it cannot reach: the address and port of the deployment.
+_DRIVER_TEXT = "Couldn't connect to graph.example.com:7687 (resolved to ('192.0.2.10:7687',))"
 
 # The CVE statement's link conditions (2026-10-18): EXPLOITS to either node of a CVE id, INDICATES to the
 # CVE node; 2026-11-29: an open link only (``campaign_evidence.open_tlp``).
@@ -113,8 +116,10 @@ class _Graph:
         self.params: List[Dict[str, Any]] = []
         self.session_kwargs: List[Dict[str, Any]] = []
         self.fail_selection = False
-        self.fail_enrichment = False
+        self.enrichment_error: Optional[Exception] = None  # raised by the enrichment statements ...
+        self.fails_at = ""  # ... that hold this text (every one by default)
         self.same_report = False
+        self.stored_zone: Any = ["energy"]
         self.selection_rows = [
             {"value": _INDICATOR, "indicator_type": "ipv4", "zone": ["global", "energy"]},
             {"value": "evil.example", "indicator_type": "domain", "zone": ["global"]},
@@ -128,8 +133,8 @@ class _Graph:
             zone = params["zone"]
             rows = [r for r in self.selection_rows if zone is None or zone in (r.get("zone") or [])]
             return _Result(rows[: params["limit"]])
-        if self.fail_enrichment:
-            raise ServiceUnavailable("connection lost")
+        if self.enrichment_error is not None and self.fails_at in query:
+            raise self.enrichment_error
         flat = " ".join(query.split())
         known = params.get("indicator") == _INDICATOR
         if "RETURN i {" in query:
@@ -138,7 +143,7 @@ class _Graph:
             return _Result(
                 [
                     {
-                        "indicator": {"value": _INDICATOR, "zone": ["energy"], "confidence_score": 0.6},
+                        "indicator": {"value": _INDICATOR, "zone": self.stored_zone, "confidence_score": 0.6},
                         "first_seen": "2026-09-01T00:00:00+00:00",
                         "last_seen": "2026-10-01T00:00:00+00:00",
                     }
@@ -180,7 +185,7 @@ class _Graph:
             # No Alert node (the demo alert was never recorded): one aggregate row of empty lists.
             return _Result([{"assets": [], "users": []}])
         if "RETURN i.zone as zone" in query:
-            return _Result([{"zone": ["energy"]}] if known else [])
+            return _Result([{"zone": self.stored_zone}] if known else [])
         raise AssertionError(f"unexpected statement: {query}")
 
 
@@ -253,6 +258,24 @@ def _connected_processor(graph: _Graph) -> AlertProcessor:
     client = _Client(graph)
     client.connect()
     return AlertProcessor(neo4j_client=client)
+
+
+def _answer(graph: _Graph, path: str, alert: Optional[Dict[str, Any]] = None):
+    """The answer of ``process_alert`` or of its read-only twin for one alert, and what ``process_alert`` stored for
+    the alert as ``(alert id, enriched, enrichment data)``."""
+    alert = alert or _alert()
+    client = _Client(graph)
+    client.connect()
+    stored: List[Any] = []
+    if path == "read only":
+        return AlertProcessor(neo4j_client=client).enrich_alert_read_only(alert), stored
+    client.process_complete_resilmesh_alert = lambda alert_data: None
+
+    def store(*, alert_id, enrichment_data, latency_ms, enriched):
+        stored.append((alert_id, enriched, enrichment_data))
+
+    client.update_alert_enrichment_status = store
+    return AlertProcessor(neo4j_client=client).process_alert(alert), stored
 
 
 # ---------------------------------------------------------------------------
@@ -433,24 +456,92 @@ class TestEnrichAlertReadOnly:
         ]
         assert "Deploy signatures for TrickBot" in response.enrichment["recommendations"]
 
-    def test_a_failed_query_is_not_reported_as_enriched(self):
-        """2026-10: the defaults left by a failed query (nothing found, confidence 0.0) must not
-        read as an answer from the graph."""
+    @pytest.mark.parametrize("path", ["read only", "process_alert"])
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            (ServiceUnavailable(_DRIVER_TEXT), "Graph database unavailable"),
+            (SessionExpired(_DRIVER_TEXT), "Graph database unavailable"),
+            (ConnectionRefusedError(_DRIVER_TEXT), "Graph database unavailable"),
+            (
+                Neo4jError._hydrate_neo4j(
+                    code="Neo.ClientError.Transaction.TransactionTimedOut",
+                    message=f"{_DRIVER_TEXT} MATCH (i:Indicator)",
+                ),
+                "Enrichment query failed (Neo.ClientError.Transaction.TransactionTimedOut)",
+            ),
+            (RuntimeError(_DRIVER_TEXT), "Enrichment query failed"),
+        ],
+        ids=["unavailable", "session expired", "refused", "timed out", "other"],
+    )
+    def test_a_failed_query_is_not_reported_as_enriched(self, caplog, path, error, reason):
+        """The defaults a failed query leaves (nothing found, confidence 0.0) must not read as an answer of the
+        graph. The answer and what is stored for the alert say ``enriched`` false with a reason, and the reason
+        names no address: the driver's text stays in the log."""
         graph = _Graph()
-        graph.fail_enrichment = True
-        response = _connected_processor(graph).enrich_alert_read_only(_alert())
+        graph.enrichment_error = error
+        response, stored = _answer(graph, path)
         assert response.enriched is False
-        assert response.query_metadata["error"] == "connection lost"
+        assert response.query_metadata["error"] == reason
         assert response.query_metadata["indicator_found"] is False and response.enrichment["confidence"] == 0.0
+        assert not [
+            part for part in ("graph.example.com", "192.0.2.10", "7687") if part in json.dumps(response.to_dict())
+        ]
+        assert "graph.example.com:7687" in caplog.text
+        if path == "process_alert":
+            ((alert_id, enriched, data),) = stored
+            assert (alert_id, enriched) == ("a-1", False)
+            assert data["metadata"]["error"] == reason
 
-    def test_process_alert_keeps_its_answer_to_a_failed_query(self):
+    @pytest.mark.parametrize("path", ["read only", "process_alert"])
+    @pytest.mark.parametrize(
+        "fails_at", ["RETURN i {", "as malware_list", "as actors", "as cves", "as assets", "RETURN i.zone as zone"]
+    )
+    def test_one_failed_query_is_enough(self, path, fails_at):
+        """An answer with one part unread is not an enriched one, whichever of the queries failed."""
         graph = _Graph()
-        graph.fail_enrichment = True
-        client = _Client(graph)
-        client.process_complete_resilmesh_alert = lambda alert_data: None
-        client.update_alert_enrichment_status = lambda **kwargs: None
-        response = AlertProcessor(neo4j_client=client).process_alert(_alert())
-        assert response.enriched is True and response.query_metadata["error"] == "connection lost"
+        graph.enrichment_error, graph.fails_at = ServiceUnavailable(_DRIVER_TEXT), fails_at
+        response, stored = _answer(graph, path)
+        assert response.enriched is False and response.query_metadata["error"] == "Graph database unavailable"
+        assert [enriched for _alert_id, enriched, _data in stored] == ([False] if path == "process_alert" else [])
+
+    def test_an_answered_enrichment_is_stored_as_enriched(self):
+        response, ((alert_id, enriched, data),) = _answer(_Graph(), "process_alert")
+        assert response.enriched is True and "error" not in response.query_metadata
+        assert (alert_id, enriched) == ("a-1", True)
+        assert data == {"metadata": response.query_metadata, "enrichment": response.enrichment}
+
+    def test_a_zone_stored_as_text_is_one_sector(self):
+        """A text zone, as another writer of the graph may store it, must not be read letter by letter: the alert
+        would list six one-letter sectors and count as a cross-zone threat."""
+        graph = _Graph()
+        graph.stored_zone = "energy"
+        response = _connected_processor(graph).enrich_alert_read_only(_alert())
+        assert response.enrichment["sectors_affected"] == ["energy"]
+        assert response.enrichment["cross_zone_detected"] is False
+        assert not [text for text in response.enrichment["recommendations"] if "Cross-zone" in text]
+
+    @pytest.mark.parametrize("path", ["read only", "process_alert"])
+    def test_an_alert_with_a_list_of_zones(self, path):
+        """The Alert node takes a list as well (``_normalise_zone_list``); the answer adds its zones one by one."""
+        alert = {**_alert(), "zone": ["energy", "finance"], "tags": ["healthcare"]}
+        response, _stored = _answer(_Graph(), path, alert)
+        assert response.enriched is True
+        assert response.enrichment["sectors_affected"] == ["energy", "healthcare"]
+        graph = _Graph()
+        graph.enrichment_error = ServiceUnavailable(_DRIVER_TEXT)
+        response, _stored = _answer(graph, path, alert)
+        assert response.enrichment["sectors_affected"] == ["energy", "finance"]
+
+    def test_the_sectors_stay_names_when_a_later_query_fails(self):
+        """The indicator's zones are a list. The last query sets the whole answer again, so only an answer that ends
+        earlier shows how they were added."""
+        graph = _Graph()
+        graph.stored_zone = ["energy", "finance"]
+        graph.enrichment_error, graph.fails_at = ServiceUnavailable(_DRIVER_TEXT), "as malware_list"
+        response, _stored = _answer(graph, "process_alert")
+        assert response.enriched is False
+        assert response.enrichment["sectors_affected"] == ["energy", "finance"]
 
     def test_the_callers_payload_is_not_modified(self):
         payload = _alert("198[.]51.100.7")
@@ -604,11 +695,11 @@ class TestDemoRun:
 
     def test_a_failed_enrichment_query_ends_the_run_as_a_failure(self, capsys):
         graph = _Graph()
-        graph.fail_enrichment = True
+        graph.enrichment_error = ServiceUnavailable(_DRIVER_TEXT)
         code, out, err, _graph, clients = self._run(["--from-graph", "1"], graph=graph, capsys=capsys)
         assert code == demo.EXIT_NEO4J
         (response,) = json.loads(out)
-        assert response["enriched"] is False and response["query_metadata"]["error"] == "connection lost"
+        assert response["enriched"] is False and response["query_metadata"]["error"] == "Graph database unavailable"
         assert "An enrichment query failed for alert(s) 'demo-graph-1'" in err
         assert clients[0].closed
 

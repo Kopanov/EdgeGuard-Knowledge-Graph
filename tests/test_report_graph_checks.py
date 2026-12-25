@@ -350,7 +350,7 @@ def test_schema_verdict():
     shuffled = [dict(r, labels=list(reversed(r["labels"]))) for r in indexes]
     assert rgc.schema_verdict(shuffled, constraints)[0] is True
     assert rgc.schema_verdict(indexes, [])[0] is False
-    # Neo4j 4.x named the constraint type UNIQUENESS; any other type is not the key constraint
+    # Cypher 5 and Neo4j 4.x name the constraint type UNIQUENESS; any other type is not the key constraint
     older = [dict(r, type="UNIQUENESS") for r in constraints]
     assert rgc.schema_verdict(indexes, older)[0] is True
     assert rgc.schema_verdict(indexes, [dict(r, type="NODE_KEY") for r in constraints])[0] is False

@@ -38,6 +38,7 @@ from test_api_restricted_links_gate_neo4j import _api_modules  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 import report_links  # noqa: E402
+import text_search  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -67,6 +68,7 @@ IDLE_GATES: Dict[str, str] = {
     r"^c .*\(c:Campaign\) WHERE \(\(c\.\S+ = true OR \S+ = true\) AND$|^n \[MATCH \(n:Campaign\)": "the campaign's own level is asked beside it (``campaign_evidence.open_tlp``)",
     r"^c \[MATCH \(c:CVE \{cve_id: \$cve_id\}\)": "the advisories of a CVE the STIX export has already found",
     r"^t \[MATCH \(c:CVE \{cve_id: \$cve_id\}\).*r:ThreatReport": "an advisory has no link of a pulse's kinds",
+    r"^t \[MATCH \(r\) WHERE .* END AS (techniques|cve_links), COUNT \{ MATCH \(r\)-\[:REPORTS_INDICATOR\]": "GraphQL shows no count of a report's indicators",
     r"^n \[MATCH \(n:Indicator\)-\[r\]-\(related\)": "the indicator the gated lookup has just found",
     r"^n \[UNWIND \$rows": "the item edges of a held node are restricted themselves",
     r"^t \[MATCH \(r:\w+\) WHERE r.record_ref = .*(RETURN|_nodes,) COLLECT": "an object not among the report's refs is dropped",
@@ -188,6 +190,14 @@ class Surfaces:
         assert result.errors is None, result.errors
         return json.dumps(result.data, sort_keys=True)
 
+    def search(self, text: str) -> str:
+        """The hits of the full-text search: the rest of its answer repeats the words asked for."""
+        response = self.rest.get("/search", params={"q": text})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["unavailable"] == [], body
+        return json.dumps(_scrub([body["entities"], body["reports"]]), sort_keys=True)
+
     def alert(self, value: str) -> str:
         from alert_processor import AlertProcessor
 
@@ -227,6 +237,8 @@ _NODE_LISTS = {
     "tactics": "tacticId name",
     "campaigns": "name",
 }
+_PULSE_FIELDS = "recordRef title malware malwareTotal actors actorsTotal cves cvesTotal techniques techniquesTotal"
+_ADVISORY_FIELDS = "recordRef title cvesTotal cves { cveId summary }"
 READERS: Dict[str, Callable[[Surfaces], str]] = {
     **{
         f"query: {text}": lambda s, text=text: s.post("/query", query=text, limit=100)
@@ -273,6 +285,14 @@ READERS: Dict[str, Callable[[Surfaces], str]] = {
         for field in _NODE_LISTS
         for managed in ("true", "false")
     },
+    "graphql threatReports": lambda s: s.graphql(f"{{ threatReports {{ {_PULSE_FIELDS} }} }}"),
+    "graphql vulnerabilityAdvisories": lambda s: s.graphql(f"{{ vulnerabilityAdvisories {{ {_ADVISORY_FIELDS} }} }}"),
+    "graphql threatReport": lambda s: s.graphql(f'{{ threatReport(recordRef: "{PULSE}") {{ {_PULSE_FIELDS} }} }}'),
+    "graphql vulnerabilityAdvisory": lambda s: s.graphql(
+        f'{{ vulnerabilityAdvisory(recordRef: "{ADVISORY}") {{ {_ADVISORY_FIELDS} }} }}'
+    ),
+    # a word of the open and of the held entity of a label
+    **{f"text search {word}": lambda s, word=word: s.search(word) for word in ("malware", "technique", "report")},
     "alert on an open indicator": lambda s: s.alert("open.example"),
 }
 # A request for a held node, by its key: the answer is the one for a value the graph does not hold.
@@ -289,13 +309,25 @@ LOOKUPS: Dict[str, Callable[[Surfaces, str], str]] = {
     "reports of a CVE|CVE-2099-6666": lambda s, v: s.get(f"/reports?cve={v}"),
     "reports of an actor|heldback actor": lambda s, v: s.get(f"/reports?actor={v}"),
     "reports of a malware|heldback malware": lambda s, v: s.get(f"/reports?malware={v}"),
-    "text search|heldback malware": lambda s, v: s.get(f"/search?q={v}&kind=entities"),
+    "text search|heldback malware": lambda s, v: s.search(v),
+    "text search|heldback actor": lambda s, v: s.search(v),
 }
 
 
 @pytest.fixture(scope="module")
 def raw_driver():
-    yield from open_test_database()
+    """The test database with the two full-text indexes: without them ``/search`` answers 503 to everything."""
+    for driver in open_test_database():
+        with driver.session() as session:
+            names = "SHOW INDEXES YIELD name RETURN collect(name)"
+            before = set(session.run(names).single(strict=True).value())
+            for definition in text_search.FULLTEXT_INDEX_DEFINITIONS.values():
+                session.run(definition).consume()
+            session.run("CALL db.awaitIndexes(120)").consume()
+        yield driver
+        with driver.session() as session:
+            for name in set(text_search.FULLTEXT_INDEX_DEFINITIONS) - before:
+                session.run(f"DROP INDEX {name} IF EXISTS").consume()
 
 
 @pytest.fixture
@@ -438,6 +470,9 @@ def _on_a_sector(statement: str, n: int) -> bool:
     return bool(bound) and [b for b in bound if b][-1:] == [":Sector"]
 
 
+_REPORT_READERS = ("reports", "graphql threatReport", "graphql vulnerabilityAdvisor")
+
+
 def test_every_gate_changes_an_answer(surfaces, monkeypatch):
     """Over every reader and every lookup: a gate no answer needs is listed in ``IDLE_GATES`` with its reason."""
     sent = _Sent(monkeypatch)
@@ -448,8 +483,9 @@ def test_every_gate_changes_an_answer(surfaces, monkeypatch):
         for (statement, n), matters in sent.matters(ask).items():
             if _on_a_sector(statement, n):
                 continue
-            # the report list has one statement per filter: a gate of its columns is one gate over all of them
-            one = ("a report list", "COLLECT {" in statement) if name.startswith("reports") else statement
+            # REST and GraphQL read reports with one statement per filter or lookup, built of the same columns: a gate
+            # of a column is one gate over all of them
+            one = ("a report list", "COLLECT {" in statement) if name.startswith(_REPORT_READERS) else statement
             gate = (one, n if one is statement else 0, _described(statement, n))
             needed[gate] = needed.get(gate, False) or matters
     idle = sorted(gate[2] for gate, matters in needed.items() if not matters)

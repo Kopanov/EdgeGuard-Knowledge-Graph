@@ -57,9 +57,12 @@ investigation found THREE distinct bugs at three layers:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -142,70 +145,32 @@ class TestFix1QuoteEscapeBugEliminated:
 
 
 class TestFix1bModuleLoadRegressionGuard:
-    """The ``_assert_no_unsafe_empty_string_literal_in_outer_queries``
-    guard must fire at import time if any ``_outer``/``_inner`` string
-    contains the dangerous pattern."""
+    """``build_relationships`` refuses to load when one of its ``*_outer`` / ``*_inner`` queries holds a
+    single-quoted empty string. APOC gets the query inside single quotes, so such a query fails and its step
+    writes no link at all."""
 
-    def test_guard_function_exists(self):
-        src = (SRC / "build_relationships.py").read_text()
-        assert "def _assert_no_unsafe_empty_string_literal_in_outer_queries" in src, (
-            "PR-N7 guard function must be defined in build_relationships.py"
-        )
+    @pytest.mark.parametrize(
+        "added, refused",
+        [
+            ("", False),
+            ("""_q99_outer = "MATCH (i:Indicator) WHERE size(i.value) > 0 RETURN i"\n""", False),
+            ("""_q99_outer = "MATCH (i:Indicator) WHERE i.value <> '' RETURN i"\n""", True),
+            ("""_q99_inner = ("WITH $i AS i ", "WHERE i.value <> '' RETURN i")\n""", True),
+        ],
+        ids=["as it is", "a safe query", "outer query", "inner query in parts"],
+    )
+    def test_the_module_does_not_load_with_an_unsafe_query(self, tmp_path, added, refused):
+        # The module reads its own file, so the query goes into a copy of it.
+        copy = tmp_path / "build_relationships_copy.py"
+        copy.write_text((SRC / "build_relationships.py").read_text() + "\n" + added)
+        spec = importlib.util.spec_from_file_location("build_relationships_copy", copy)
+        module = importlib.util.module_from_spec(spec)
 
-    def test_guard_called_at_module_load(self):
-        """The guard must actually be INVOKED at module top-level,
-        not just defined. Otherwise it's a dead function."""
-        src = (SRC / "build_relationships.py").read_text()
-        # Find an invocation of the guard function that's NOT inside
-        # another def (i.e. at module top level).
-        import ast
-
-        tree = ast.parse(src)
-        found_top_level_call = False
-        for node in tree.body:
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
-                if (
-                    isinstance(node.value.func, ast.Name)
-                    and node.value.func.id == "_assert_no_unsafe_empty_string_literal_in_outer_queries"
-                ):
-                    found_top_level_call = True
-                    break
-        assert found_top_level_call, (
-            "PR-N7: guard function must be CALLED at module top level, "
-            "not just defined. Otherwise regressions won't trip CI."
-        )
-
-    def test_guard_raises_on_synthetic_bad_pattern(self, monkeypatch, tmp_path):
-        """Behavioural: synthesize a mini module with the bad pattern
-        in an outer/inner variable and verify the guard logic raises.
-
-        We can't easily monkey-patch the real module's source (it's
-        already imported cleanly), so we replicate the AST-walking logic
-        inline to prove the detection is correct."""
-        import ast
-
-        bad_src = """
-_q_outer = "MATCH (i) WHERE i.x <> '' RETURN i"
-_q_inner = "WITH $i AS i RETURN i"
-"""
-        tree = ast.parse(bad_src)
-        findings: list = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                target_names = [
-                    t.id
-                    for t in node.targets
-                    if isinstance(t, ast.Name) and ("outer" in t.id.lower() or "inner" in t.id.lower())
-                ]
-                if not target_names:
-                    continue
-                for const_node in ast.walk(node.value):
-                    if isinstance(const_node, ast.Constant) and isinstance(const_node.value, str):
-                        if "<> ''" in const_node.value:
-                            findings.append(target_names[0])
-
-        assert "_q_outer" in findings, "guard logic must detect <> '' in an _outer string literal"
-        assert "_q_inner" not in findings, "_q_inner without the pattern must not be flagged"
+        if refused:
+            with pytest.raises(RuntimeError, match="_q99_"):
+                spec.loader.exec_module(module)
+        else:
+            spec.loader.exec_module(module)
 
 
 # ===========================================================================
@@ -335,24 +300,3 @@ class TestFix3ProgressLogging:
             f"(OK / PARTIAL / 0-matches) + the FAIL branch; "
             f"got {occurrences} occurrences"
         )
-
-
-# ===========================================================================
-# Cross-cutting — module imports cleanly with all 4 fixes applied
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    """The module must import without the regression guard firing."""
-
-    def test_module_imports_without_error(self):
-        """If the guard finds any lingering `<> ''`, import raises."""
-        # If import succeeds, the guard passed on current source.
-        import build_relationships  # noqa: F401
-
-    def test_build_relationships_function_exists(self):
-        """Sanity: top-level API is still present."""
-        import build_relationships
-
-        assert hasattr(build_relationships, "build_relationships")
-        assert callable(build_relationships.build_relationships)

@@ -32,8 +32,13 @@ Each fix is pinned here against future regression.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+from unittest.mock import MagicMock
 
-sys.path.insert(0, "src")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
 
 
 # ===========================================================================
@@ -42,33 +47,20 @@ sys.path.insert(0, "src")
 
 
 class TestGraphQLToolsLimitCap:
-    """The ``tools`` resolver MUST apply the same ``_MAX_GRAPHQL_LIMIT``
-    cap every other resolver uses. Red Team audit found this as a
-    trivial DoS on the public GraphQL surface."""
+    """The ``tools`` query of the public GraphQL API reads at most 500 rows, like the other lists. Without the cap one
+    request for 100 million tools takes the database's memory."""
 
-    def test_tools_resolver_uses_max_graphql_limit_cap(self):
-        """Source-pin: the ``tools`` resolver's ``params`` dict MUST
-        build ``limit`` via ``min(..., _MAX_GRAPHQL_LIMIT)`` — matching
-        the pattern used by vulnerabilities / malwares / actors."""
-        with open("src/graphql_api.py") as fh:
-            src = fh.read()
-        # Find the tools resolver body
-        idx = src.find("def tools(")
-        assert idx > 0
-        # Function body ends at the next ``@strawberry.field`` or ``def`` block
-        end = src.find("\n    @strawberry.field", idx + 1)
-        if end < 0:
-            end = src.find("\n    def ", idx + 1)
-        body = src[idx:end]
+    @pytest.mark.parametrize("asked, read", [(100_000_000, 500), (500, 500), (20, 20), (-5, 1)])
+    def test_the_tools_list_is_capped(self, asked, read, monkeypatch):
+        import graphql_api
 
-        # Must clamp the limit via _MAX_GRAPHQL_LIMIT (same pattern as
-        # siblings at graphql_api.py:271, 328, 400)
-        assert "_MAX_GRAPHQL_LIMIT" in body, (
-            "tools resolver must reference _MAX_GRAPHQL_LIMIT (Red Team HIGH: trivial DoS)"
-        )
-        assert "min(" in body and "limit" in body, (
-            "tools resolver must clamp the limit via ``min(..., _MAX_GRAPHQL_LIMIT)``"
-        )
+        client = MagicMock()
+        session = client.driver.session.return_value.__enter__.return_value
+        session.run.return_value = []
+        monkeypatch.setattr(graphql_api, "_get_client", lambda: client)
+
+        assert graphql_api.Query().tools(limit=asked) == []
+        assert session.run.call_args.kwargs["limit"] == read
 
 
 # ===========================================================================
@@ -81,7 +73,7 @@ class TestBackupGateDocstring:
     actual default (240h / 10 days since PR-F2 round-3)."""
 
     def test_docstring_says_240h_not_24h(self):
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def _check_recent_backup_timestamp(")
         assert idx > 0
@@ -102,7 +94,7 @@ class TestBackupGateDocstring:
         """The comment block in ``cmd_fresh_baseline`` that explains the
         backup gate must also reference the current default, not the
         pre-F2 value."""
-        with open("src/edgeguard.py") as fh:
+        with open(ROOT / "src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def cmd_fresh_baseline(")
         assert idx > 0
@@ -125,7 +117,7 @@ class TestAirflowDagsUniqueConstraintTable:
     edge, NOT in the node key."""
 
     def test_table_does_not_claim_source_is_part_of_unique_key(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         # Grab the Deduplication section (up to the next ## header)
         dedup_idx = content.find("### Deduplication")
@@ -151,7 +143,7 @@ class TestAirflowDagsUniqueConstraintTable:
             )
 
     def test_table_describes_natural_key_only_dedup(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         dedup_idx = content.find("### Deduplication")
         assert dedup_idx > 0
@@ -168,14 +160,14 @@ class TestAirflowDagsUniqueConstraintTable:
         which the doc presents as taken from that method."""
         import re
 
-        with open("src/neo4j_client.py", encoding="utf-8") as fh:
+        with open(ROOT / "src/neo4j_client.py", encoding="utf-8") as fh:
             code = fh.read()
         created = re.findall(
             r"CREATE CONSTRAINT \w+ IF NOT EXISTS FOR \(\w+:(\w+)\) REQUIRE \(([^)]*)\) IS UNIQUE", code
         )
         # 2026-11-28: 20 (none on Vulnerability, the ResilMesh finding label)
         assert len(created) >= 20, created
-        with open("docs/AIRFLOW_DAGS.md", encoding="utf-8") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md", encoding="utf-8") as fh:
             content = fh.read()
         dedup_idx = content.find("### Deduplication")
         section = content[dedup_idx : content.find("\n## ", dedup_idx + 1)]
@@ -199,7 +191,7 @@ class TestDeadPlaceholdersRemoved:
     PythonOperator task, and were never imported elsewhere."""
 
     def test_placeholder_functions_removed(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         assert "def run_energy_placeholder(" not in src, (
             "run_energy_placeholder was deleted in PR-F9 — no-op stub with no callers"
@@ -224,7 +216,7 @@ class TestCurlCredentialFileReplacement:
     """
 
     def test_dag_quality_check_does_not_shell_out(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("check_neo4j_quality_task =")
         assert idx > 0
@@ -244,16 +236,8 @@ class TestAirflowRunDocsReflectv3:
     Airflow-2.x ``airflow webserver -p 8080`` command (removed in
     Airflow 3.x, replaced with ``airflow standalone`` / ``api-server``)."""
 
-    def test_no_airflow_2x_webserver_command_in_docs(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
-            content = fh.read()
-        assert "airflow webserver -p 8080" not in content, (
-            "AIRFLOW_DAGS.md must not reference ``airflow webserver`` — that subcommand "
-            "was removed in Airflow 3.x. Use ``airflow standalone`` or ``docker compose up -d airflow``."
-        )
-
     def test_manual_run_section_uses_docker_compose(self):
-        with open("docs/AIRFLOW_DAGS.md") as fh:
+        with open(ROOT / "docs/AIRFLOW_DAGS.md") as fh:
             content = fh.read()
         idx = content.find("### Manual Run")
         assert idx > 0, "Manual Run section missing"
@@ -268,7 +252,7 @@ class TestGitignoreCacheHygiene:
     and should never be committed. Pin that they're gitignored."""
 
     def test_mypy_and_ruff_caches_ignored(self):
-        with open(".gitignore") as fh:
+        with open(ROOT / ".gitignore") as fh:
             content = fh.read()
         assert ".mypy_cache/" in content, ".mypy_cache/ must be gitignored"
         assert ".ruff_cache/" in content, ".ruff_cache/ must be gitignored"

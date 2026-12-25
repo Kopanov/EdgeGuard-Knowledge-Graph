@@ -1,81 +1,104 @@
-"""Cypher-template assertions for MISP event-id array semantics.
-
-PR #33 round 10 dropped the legacy scalar ``misp_event_id`` (and
-``misp_attribute_id``). All MISP provenance now lives in the array fields
-``misp_event_ids[]`` / ``misp_attribute_ids[]``. These tests read the
-Cypher templates and pin that the readers use array-only predicates —
-guarding against regressions where a future refactor accidentally
-re-introduces the scalar.
-"""
+"""What a build of the links may write: a link of a compiled type comes from the link compiler only, and never from
+a shared MISP event. A source's day event holds everything it reported that day, so two items in one event are not
+linked by anybody's word."""
 
 from __future__ import annotations
 
-# ---------------------------------------------------------------------------
-# mark_inactive_nodes — removed 2026-10-16
-# ---------------------------------------------------------------------------
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+import build_relationships as br  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_tlp  # noqa: E402
+from neo4j_client import Neo4jClient  # noqa: E402
+
+SPECS = [lc.get_kind(kind) for kind in link_tlp.COMPILED_KINDS]
+# The one statement per kind that may write its links.
+COMPILER_WRITES = {lc.compile_statement(spec) for spec in SPECS}
+
+# A relationship written by a statement, with its type: ``MERGE (a)-[r:TYPE ...]`` or the procedures of APOC.
+WRITTEN = re.compile(r"\b(?:MERGE|CREATE)\s*\([^()]*\)\s*<?-\s*\[\s*\w*\s*:\s*`?(\w+)")
+APOC_WRITTEN = re.compile(r"apoc\.(?:create|merge)\.relationship\b")
+# A row per event id, or a test whether an id is among another node's: the two ways to join through an event.
+EVENT_JOIN = re.compile(
+    r"\bUNWIND\s+(?:coalesce\(\s*)?\w+\.misp_event_id|\bIN\s+(?:coalesce\(\s*)?\w+\.misp_event_ids\b"
+)
+# The former single id: an item is in many events, so a read of it misses all but one.
+SCALAR = re.compile(r"\bmisp_event_id\b")
 
 
-def test_mark_inactive_nodes_is_removed():
-    """2026-10-16 (``indicator_aging``): ``mark_inactive_nodes`` (no caller) set ``active`` from
-    whether a node's MISP events were listed, on Indicator and Vulnerability alike: a rule beside
-    the one aging rule, and a lifecycle write on a label that does not age. It is gone."""
-    from neo4j_client import Neo4jClient
+class _Row(dict):
+    """A row that answers every column: the ones the build counts with a number, any other with null."""
 
-    assert not hasattr(Neo4jClient, "mark_inactive_nodes")
+    def __missing__(self, key: str) -> None:
+        return None
 
 
-# ---------------------------------------------------------------------------
-# build_relationships INDICATES co-occurrence — array-only on both ends
-# ---------------------------------------------------------------------------
+class _Graph(Neo4jClient):
+    """A client of a graph that gives every read one row, so that every step of the build has work to do. It keeps
+    the statements it is sent."""
+
+    sent: List[str] = []
+
+    def __init__(self) -> None:
+        self.driver = None
+        counts = ("c", "count", "own", "malformed", "lost", "yielded", *lc._BATCH_COUNTS, *br._NODE_LIST_COUNT_KEYS)
+        self.row = {**dict.fromkeys(counts, 0), "stale": 1, "id": "4:graph:1"}
+        self.cites = {lc.plan_statement(spec): [0] * len(spec.report_feeds) for spec in SPECS}
+
+    def connect(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        pass
+
+    def read_link_levels(self) -> Any:
+        return link_tlp.EMPTY_LINK_LEVELS
+
+    def run(self, query: str, parameters: Any = None, **_kwargs: Any) -> List[Dict[str, Any]]:
+        self.sent.append(query)
+        return [_Row(self.row, cites=self.cites.get(query))]
+
+    def _strict_rows(self, query: str, params: Any = None, **_kwargs: Any) -> List[Dict[str, Any]]:
+        return self.run(query, params)
 
 
-def test_build_relationships_indicates_cooccurrence_is_gone_and_no_scalar_leg_remains():
-    """PR #33 round 10 + PR-N7 pinned the INDICATES co-occurrence query
-    (#4) as array-only on both sides. 2026-10 (fresh-baseline PR, ResilMesh
-    conformance finding F1) removed that query outright — a shared
-    per-source, per-day MISP event id never meant the source asserted a
-    link. The invariant this test now pins is twofold:
+@pytest.fixture(scope="module")
+def sent() -> List[str]:
+    """Every statement one whole build sends, each step finished."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(br, "Neo4jClient", _Graph)
+        patch.setattr(br, "query_pause", lambda: None)
+        patch.setattr(_Graph, "sent", [])
+        assert br.build_relationships() is True
+        statements = list(dict.fromkeys(_Graph.sent))
+    assert COMPILER_WRITES <= set(statements), "the build compiled every kind"
+    return statements
 
-    * the co-occurrence block (and any event-id join between Indicator and
-      Malware) is absent, and
-    * no inner query anywhere in build_relationships.py reintroduces a
-      scalar ``misp_event_id`` leg — the array-only contract from PR #33
-      still holds for the queries that remain (Q3a/Q3b/Q7a/Q7b/Q9 all
-      propagate ``misp_event_ids[]``)."""
-    import ast
 
-    import build_relationships
-
-    src_path = build_relationships.__file__
-    with open(src_path) as fh:
-        source = fh.read()
-
-    assert "4. Indicator → Malware (INDICATES)" not in source, "the INDICATES co-occurrence block must stay removed"
-    assert "eid IN i.misp_event_ids" not in source, "no event-id co-occurrence join may remain"
-    assert "eid IN m.misp_event_ids" not in source, "no event-id co-occurrence join may remain"
-
-    # Array-only contract on every remaining inner query: no scalar leg, and
-    # no query may stamp misp_cooccurrence any more (report-scoped edges
-    # use otx_pulse and are written by the MISP→Neo4j sync).
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign):
+def test_only_the_link_compiler_writes_a_link_of_a_compiled_type(sent):
+    """A second writer would add links without assertions, levels or an owner, which no later build takes back."""
+    compiled = {spec.rel_type for spec in SPECS}
+    for statement in COMPILER_WRITES:
+        assert set(WRITTEN.findall(statement)) & compiled, "the check reads the compiler's own writes"
+    for statement in sent:
+        if statement in COMPILER_WRITES:
             continue
-        for target in node.targets:
-            if not (isinstance(target, ast.Name) and target.id.endswith("_inner")):
-                continue
-            value = "".join(
-                sub.value
-                for sub in ast.walk(node.value)
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-            )
-            assert "misp_cooccurrence" not in value, f"{target.id} re-introduces the misp_cooccurrence stamp"
-            for scalar_leg in (
-                "i.misp_event_id IS NOT NULL",
-                "i.misp_event_id <> ",
-                "m.misp_event_id IS NOT NULL",
-                "m.misp_event_id <> ",
-                "i.misp_event_id = eid",
-                "MATCH (i:Indicator {misp_event_id: eid})",
-            ):
-                assert scalar_leg not in value, f"{target.id} re-introduces a scalar misp_event_id leg: {scalar_leg}"
+        assert not set(WRITTEN.findall(statement)) & compiled, statement[:400]
+        assert not APOC_WRITTEN.search(statement), statement[:400]
+
+
+def test_no_step_joins_two_nodes_through_a_misp_event(sent):
+    assert any("misp_event_ids" in statement for statement in sent), "the links do state their events"
+    for statement in sent:
+        for wrong in (EVENT_JOIN, SCALAR):
+            found = wrong.search(statement)
+            assert not found, statement[max(0, found.start() - 200) : found.end() + 200]

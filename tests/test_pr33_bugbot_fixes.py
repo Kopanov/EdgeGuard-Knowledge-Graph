@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -115,23 +116,20 @@ def test_uuid_unchanged_after_consolidation():
 # ---------------------------------------------------------------------------
 
 
-def test_cve_graphql_resolver_passes_uuid_through():
-    """Every other node-type resolver in graphql_api.py was updated to
-    ``uuid=n.get("uuid")`` when the GraphQL schema gained the field. The CVE
-    resolver was the one miss — bugbot caught it on PR #33 round 2. Without
-    this pass-through, GraphQL CVE queries always returned ``uuid: null``
-    even when the underlying Neo4j CVE node had a populated uuid."""
+def test_a_cve_from_graphql_carries_its_uuid():
+    """The uuid ties a CVE to its STIX object. Returned as null, a client cannot follow the CVE from one interface to
+    the other."""
     import graphql_api
 
-    with open(graphql_api.__file__) as fh:
-        source = fh.read()
-
-    # Locate the CVE(...) constructor (near line 151 historically).
-    idx = source.find("return CVE(")
-    assert idx > 0, "CVE constructor not found in graphql_api"
-    # Look at the next ~1500 chars (the constructor's keyword args).
-    chunk = source[idx : idx + 1500]
-    assert "uuid=c.get(" in chunk, "CVE resolver must pass uuid=c.get('uuid') — bugbot finding on PR #33 round 2"
+    uuid = "11111111-2222-5333-8444-555555555555"
+    client = MagicMock()
+    session = client.driver.session.return_value.__enter__.return_value
+    session.run.return_value.single.return_value = {
+        "c": {"cve_id": "CVE-2099-0001", "uuid": uuid},
+        **dict.fromkeys(("cv40", "cv31", "cv30", "cv2")),
+    }
+    cve = graphql_api._resolve_cve(client, "CVE-2099-0001")
+    assert (cve.cve_id, cve.uuid) == ("CVE-2099-0001", uuid)
 
 
 # ---------------------------------------------------------------------------
@@ -255,22 +253,6 @@ def test_cve_and_vulnerability_share_uuid_intentionally():
         "design — see docs/CLOUD_SYNC.md). Cloud-sync consumers must use "
         "label-scoped MATCH to disambiguate."
     )
-
-
-def test_node_identity_documents_twin_node_design():
-    """The intentional CVE/Vulnerability uuid sharing is documented inline in
-    NEO4J_TO_STIX_TYPE so a future maintainer doesn't accidentally 'fix' it
-    without understanding why (2026-11-28: with the label-scoped MATCH rule)."""
-    import node_identity
-
-    with open(node_identity.__file__) as fh:
-        source = fh.read()
-
-    # Must reference the twin-node design and the label-scoped MATCH workaround.
-    assert 'BOTH map to STIX type "vulnerability"' in source and "scopes\n    # MATCH-by-uuid to the label" in source, (
-        "node_identity.py must document the intentional CVE/Vulnerability uuid sharing inline at NEO4J_TO_STIX_TYPE"
-    )
-    assert "CLOUD_SYNC.md" in source, "node_identity.py must reference docs/CLOUD_SYNC.md for the recipe"
 
 
 def test_cloud_sync_recipe_uses_label_scoped_match():
@@ -416,200 +398,38 @@ def test_lowercase_label_uuid_matches_pinned_anchor():
 
 
 # ---------------------------------------------------------------------------
-# Round-7 audit follow-up — close the topology UUID gap
-# ---------------------------------------------------------------------------
-#
-# Multi-agent audit on 2026-04-17 found that the 8 ResilMesh topology mergers
-# (merge_ip / merge_host / merge_device / merge_subnet / merge_networkservice /
-# merge_softwareversion / merge_application / merge_role) and the standalone
-# merge_resilmesh_cve / merge_resilmesh_vulnerability did NOT stamp n.uuid,
-# even though their labels appear in _NATURAL_KEYS. Their relationship helpers
-# also did not stamp r.src_uuid / r.trg_uuid. Round 7 closes that gap.
-
-
-_TOPOLOGY_LABELS = (
-    "IP",
-    "Host",
-    "Device",
-    "Subnet",
-    "NetworkService",
-    "SoftwareVersion",
-    "Application",
-    "Role",
-)
-
-
-def test_all_topology_labels_have_uuid_index(monkeypatch):
-    """Each of the 8 topology labels must have a CREATE INDEX on n.uuid in
-    create_indexes — same as the MISP-derived labels. Without an index per
-    label, MERGE-by-uuid in delta sync degrades to a label scan."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-    src = inspect.getsource(neo4j_client.Neo4jClient.create_indexes)
-    for label in _TOPOLOGY_LABELS:
-        # Either lowercase- or label-cased index name; both are acceptable —
-        # the test only requires that the UUID index targets that label.
-        assert (
-            f"FOR (i:{label}) ON (i.uuid)" in src
-            or f"FOR (h:{label}) ON (h.uuid)" in src
-            or (f":{label})" in src and "ON (" in src and "uuid" in src)
-        ), f"create_indexes is missing a uuid index for {label}"
-
-
-def test_all_topology_mergers_compute_node_uuid(monkeypatch):
-    """Each of the 8 topology merge_* functions must call compute_node_uuid
-    and pass it as a Cypher parameter. Without this, n.uuid stays NULL and
-    delta-sync / self-describing-edge consumers see a silent gap."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    fn_to_label = {
-        "merge_ip": "IP",
-        "merge_host": "Host",
-        "merge_device": "Device",
-        "merge_subnet": "Subnet",
-        "merge_networkservice": "NetworkService",
-        "merge_softwareversion": "SoftwareVersion",
-        "merge_application": "Application",
-        "merge_role": "Role",
-    }
-    for fn_name, label in fn_to_label.items():
-        fn = getattr(neo4j_client.Neo4jClient, fn_name)
-        src = inspect.getsource(fn)
-        assert f'compute_node_uuid("{label}"' in src, (
-            f"{fn_name} does not call compute_node_uuid({label!r}, ...) — silent NULL uuid path"
-        )
-        assert "ON CREATE SET" in src and ".uuid =" in src, f"{fn_name} does not stamp n.uuid in the MERGE Cypher"
-        assert "coalesce(" in src and ".uuid," in src, (
-            f"{fn_name} does not idempotently coalesce n.uuid — pre-existing nodes won't pick up the uuid"
-        )
-
-
-def test_resilmesh_cve_and_vulnerability_paths_stamp_uuid(monkeypatch):
-    """The duplicate ResilMesh-native CVE and Vulnerability mergers must
-    produce the SAME n.uuid as the canonical MISP path (both keyed on
-    cve_id). Without this, a node MERGEd via the ResilMesh path would have
-    NULL uuid and a node MERGEd via the MISP path for the same cve_id
-    would have a populated uuid — inconsistent identity."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    src_cve = inspect.getsource(neo4j_client.Neo4jClient.merge_resilmesh_cve)
-    assert 'compute_node_uuid("CVE"' in src_cve, "merge_resilmesh_cve does not compute the canonical CVE uuid"
-    assert "c.uuid = $cve_uuid" in src_cve, "merge_resilmesh_cve does not stamp c.uuid"
-
-
-def test_topology_relationship_helpers_stamp_endpoint_uuids(monkeypatch):
-    """The 11 topology relationship helpers whose endpoints are both in
-    _NATURAL_KEYS must stamp r.src_uuid and r.trg_uuid via the bound endpoint
-    .uuid (Mechanism B). Other helpers (involving User/Node/Component/etc.)
-    are left uuid-less because those labels are not in the natural-key map."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    helpers_to_check = (
-        "create_softwareversion_on_host",
-        "create_role_to_device",
-        "create_device_to_role",
-        "create_device_has_identity_host",
-        "create_host_has_identity_device",
-        "create_host_on_softwareversion",
-        "create_ip_part_of_subnet",
-        "create_subnet_part_of_ip",
-        "create_subnet_part_of_subnet",
-        "create_networkservice_on_host",
-        "create_host_on_networkservice",
-    )
-    for helper_name in helpers_to_check:
-        helper = getattr(neo4j_client.Neo4jClient, helper_name)
-        src = inspect.getsource(helper)
-        # Must stamp both src_uuid and trg_uuid in ON CREATE SET (and idempotent SET).
-        assert "src_uuid =" in src and "trg_uuid =" in src, f"{helper_name} does not stamp r.src_uuid/r.trg_uuid"
-        assert "coalesce(" in src and "src_uuid" in src and "trg_uuid" in src, (
-            f"{helper_name} does not coalesce src_uuid/trg_uuid (idempotent SET) — re-runs would NOT repair NULLs"
-        )
-
-
-# (Removed) test_backfill_includes_topology_edges — pinned EDGES_TO_BACKFILL
-# in scripts/backfill_node_uuids.py, deleted in the PR #41 cleanup pass.
-# The write-time guarantee (every topology relationship helper stamps
-# r.src_uuid / r.trg_uuid) is pinned by
-# test_topology_relationship_helpers_stamp_endpoint_uuids above.
-
-
-def test_topology_uuid_matches_compute_node_uuid_contract():
-    """End-to-end pin: a topology label's uuid via the helper must equal
-    the canonical compute_node_uuid output for the same key. Anchors that
-    the merge_* function and any consumer (delta sync, RAG, STIX) agree on
-    the same identity."""
-    from node_identity import compute_node_uuid
-
-    cases = [
-        ("IP", {"address": "192.0.2.1"}),
-        ("Host", {"hostname": "edge-01.example.com"}),
-        ("Device", {"device_id": "dev-001"}),
-        ("Subnet", {"range": "10.0.0.0/24"}),
-        ("NetworkService", {"port": 443, "protocol": "tcp"}),
-        ("SoftwareVersion", {"version": "OpenSSL 3.0.7"}),
-        ("Application", {"name": "nginx"}),
-        ("Role", {"permission": "admin"}),
-    ]
-    for label, key in cases:
-        # Determinism check — same input must produce same uuid.
-        u1 = compute_node_uuid(label, key)
-        u2 = compute_node_uuid(label, key)
-        assert u1 == u2, f"compute_node_uuid({label!r}, {key!r}) is non-deterministic"
-        # Sanity: uuid is a 36-char string (canonical UUID form).
-        assert len(u1) == 36 and u1.count("-") == 4, f"uuid for {label} is not a canonical UUID string: {u1!r}"
-
-
-# ---------------------------------------------------------------------------
 # Round 8 — bugbot findings on commit ac26dee
 # ---------------------------------------------------------------------------
 
 
-def test_merge_cvss_node_params_spread_filtered_first(monkeypatch):
-    """Bugbot (round 8, MED): in ``_merge_cvss_node`` the params dict spreads
-    ``filtered_cvss`` AFTER explicit ``cve_uuid``/``cvss_uuid`` keys, so a
-    cvss_data entry named ``cve_uuid`` or ``cvss_uuid`` would silently
-    overwrite the deterministic uuid. Fix: spread ``**filtered_cvss`` FIRST
-    and put the explicit uuid keys last so they always win."""
-    import importlib
-    import inspect
+def test_a_cvss_payload_cannot_replace_the_node_ids():
+    """A CVSS payload is source data. A property of it named like one of the statement's own parameters must not take
+    that parameter's place: the score would go to another CVE, or the node would get a foreign uuid."""
+    from neo4j_client import Neo4jClient, compute_node_uuid
 
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
+    client = Neo4jClient.__new__(Neo4jClient)
+    client.driver = MagicMock()
+    session = client.driver.session.return_value.__enter__.return_value
+    names = ("cve_id", "tag", "cve_uuid", "cvss_uuid")
 
-    src = inspect.getsource(neo4j_client.Neo4jClient._merge_cvss_node)
-    # Find the params dict literal block.
-    import re
-
-    m = re.search(r"params\s*=\s*\{(.*?)\}", src, re.DOTALL)
-    assert m, "could not locate params dict in _merge_cvss_node"
-    body = m.group(1)
-    # Position of the spread vs the explicit cve_uuid/cvss_uuid.
-    spread_pos = body.find("**filtered_cvss")
-    cve_pos = body.find('"cve_uuid"')
-    cvss_pos = body.find('"cvss_uuid"')
-    assert spread_pos >= 0 and cve_pos >= 0 and cvss_pos >= 0, (
-        "expected **filtered_cvss + cve_uuid/cvss_uuid keys all present in params dict"
+    client._merge_cvss_node(
+        "CVE-2099-0001",
+        "nvd",
+        "CVSSv31",
+        "HAS_CVSS_v31",
+        {"base_score": 9.8, **dict.fromkeys(names, "from the payload")},
     )
-    assert spread_pos < cve_pos and spread_pos < cvss_pos, (
-        "**filtered_cvss must come BEFORE cve_uuid / cvss_uuid in the params dict so the "
-        "explicit deterministic uuids can't be overwritten by attribute data"
-    )
+
+    (call,) = [c for c in session.run.call_args_list if "HAS_CVSS_v31" in c.args[0]]
+    sent = {**(call.args[1] if len(call.args) > 1 else {}), **call.kwargs}
+    key = {"cve_id": "CVE-2099-0001"}
+    assert sent["base_score"] == 9.8
+    assert [sent[name] for name in names] == [
+        "CVE-2099-0001",
+        "nvd",
+        compute_node_uuid("CVE", key),
+        compute_node_uuid("CVSSv31", key),
+    ]
 
 
 # (Removed) test_backfill_validates_labels_before_interpolation
@@ -1030,32 +850,6 @@ def test_indicates_cooccurrence_query_sets_updated_at(monkeypatch):
         assert "updated_at: datetime()" in statement or "ELSE datetime() END" in statement, (
             f"{kind}: every write must set r.updated_at — without it, the delta-sync cloud filter excludes these edges"
         )
-
-
-def test_alert_processor_zone_type_guard_present(monkeypatch):
-    """Bugbot (round 14, LOW): the round-12 cleanup removed the
-    ``isinstance(zone, list)`` guard in alert_processor.py. ``zone`` comes
-    from Neo4j via a Cypher read; if any node has a scalar string value
-    (out-of-band write, schema drift, legacy DB), ``len(zone)`` would count
-    characters and the later ``.append(tag)`` would crash with
-    AttributeError. Round 14 re-adds the defensive guard."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "alert_processor")
-    try:
-        alert_processor = importlib.import_module("alert_processor")
-    except Exception:
-        import pytest
-
-        pytest.skip("alert_processor cannot be imported in this test environment")
-        return
-
-    src = inspect.getsource(alert_processor)
-    assert "isinstance(zone, list)" in src, (
-        "alert_processor must guard zone with isinstance check — "
-        "round-12 removed it, round-14 restores it (defensive against scalar string from Neo4j read)"
-    )
 
 
 def test_edge_endpoint_uuids_is_still_used_in_neo4j_client(monkeypatch):

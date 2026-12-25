@@ -31,12 +31,12 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
-sys.path.insert(0, "src")
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
 
 
 # ===========================================================================
@@ -109,38 +109,11 @@ class TestNoneTypeSlicingInErrorHandlers:
 
 
 class TestNvdCheckpointPageMath:
-    """NVD baseline MUST NOT use the stale ``wi * 5000`` hard-coded
-    multiplier for ``page`` — it produced nonsense page numbers when
-    ``batch_size = 2000`` (Bug Hunter HIGH)."""
+    """The page number in the NVD checkpoint of a baseline."""
 
     @pytest.fixture(scope="class")
     def source(self) -> str:
         return (REPO_ROOT / "src" / "collectors" / "nvd_collector.py").read_text()
-
-    def test_old_broken_page_formula_is_gone(self, source: str) -> None:
-        """Neither of the two old broken ``page=`` expressions may
-        appear as a live kwarg — only in the explanatory comment that
-        documents what the audit found. We strip comment lines before
-        checking to avoid a false-positive from our own prose."""
-        code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-        assert "wi * 5000 + (idx // batch_size) + 1" not in code, (
-            "the old wi*5000-based page kwarg must not reappear in code"
-        )
-        assert "page=len(windows) * 5000" not in code, (
-            "the old final-page expression ``page=len(windows) * 5000`` must not reappear in code"
-        )
-
-    def test_total_batches_counter_exists_and_is_used(self, source: str) -> None:
-        """The replacement is a monotonic per-API-call counter called
-        ``total_batches_done``. It MUST be defined once (seeded from
-        checkpoint), incremented per successful batch, and used as the
-        ``page`` kwarg in BOTH update_source_checkpoint call sites in
-        the baseline block."""
-        assert "total_batches_done" in source
-        assert "total_batches_done += 1" in source
-        assert "page=total_batches_done" in source
-        # Two call sites must use the new formula (inner + final).
-        assert source.count("page=total_batches_done") >= 2
 
     def test_counter_seeds_from_current_page_not_page(self, source: str) -> None:
         """Bugbot round-1 catch: ``update_source_checkpoint`` persists
@@ -160,54 +133,42 @@ class TestNvdCheckpointPageMath:
             "``current_page`` — Bugbot caught this; don't let it regress"
         )
 
-    def test_counter_resets_to_zero_on_completed_checkpoint(self, source: str) -> None:
-        """Bugbot round-2 catch: a fresh baseline run AFTER a previously
-        completed one MUST start the counter at 0, not at the prior
-        run's final value.  The seed expression reads ``current_page``
-        unconditionally, and the resume-detection block only runs when
-        ``completed=False``, so the reset for completed checkpoints has
-        to be explicit.
+    @pytest.mark.parametrize("earlier", [None, "interrupted", "completed"])
+    def test_the_page_shown_counts_the_requests_of_this_attempt(self, earlier, monkeypatch) -> None:
+        """``edgeguard baseline status`` shows the page. Every attempt reads all windows again, so the count starts
+        again as well; carried over from an earlier attempt or computed from the window number, it tells the
+        operator nothing about how far the run is."""
+        from nvd_pages import one_page
 
-        Source-pin: verify the explicit guard is present."""
-        assert 'if checkpoint.get("completed"):' in source
-        # And the guard's body must reset to 0 (not to the seeded value).
-        # Find the completed-branch and assert the reset is there.
-        idx = source.find('if checkpoint.get("completed"):')
-        assert idx > 0
-        branch = source[idx : idx + 200]
-        assert "total_batches_done = 0" in branch, (
-            "completed-checkpoint branch must explicitly reset the counter to 0 for fresh baseline runs"
-        )
-
-    def test_seed_recovers_persisted_page_end_to_end(self, _baseline_checkpoint_outside_the_repo) -> None:
-        """End-to-end: persist a fake NVD checkpoint via the real
-        ``update_source_checkpoint`` API, then read back the value the
-        nvd_collector seed expression would read.  This proves the
-        seed + writer key agree, closing the class of bug Bugbot
-        caught at the source level (writer persists under
-        ``current_page`` but seed was reading ``page``).
-
-        The checkpoint is written to the test's own empty directory outside
-        the checkout (``_baseline_checkpoint_outside_the_repo`` in
-        ``tests/conftest.py``), which also restores the module's paths."""
         import baseline_checkpoint
+        from collectors import nvd_collector as nc
 
-        assert baseline_checkpoint.CHECKPOINT_FILE.parent == _baseline_checkpoint_outside_the_repo
-        assert not baseline_checkpoint.CHECKPOINT_FILE.is_relative_to(REPO_ROOT)
-        assert not baseline_checkpoint.CHECKPOINT_FILE.exists()
+        if earlier:
+            baseline_checkpoint.update_source_checkpoint(
+                "nvd",
+                page=42,
+                items_collected=84000,
+                completed=earlier == "completed",
+                extra={"nvd_window_idx": 3, "nvd_start_index": 4000},
+            )
+        shown = []
 
-        # Simulate what the NVD collector writes on each batch.
-        baseline_checkpoint.update_source_checkpoint(
-            "nvd",
-            page=42,
-            items_collected=84000,
-            extra={"nvd_window_idx": 3, "nvd_start_index": 4000},
-        )
+        def record(_self, start, _end, _index, _limit, _extra):
+            shown.append(baseline_checkpoint.get_source_checkpoint("nvd").get("current_page"))
+            return [{"cve": {"id": f"CVE-2099-{len(shown):04d}", "published": start[:-1], "lastModified": start[:-1]}}]
 
-        # Now read back and apply the nvd_collector's seed expression.
-        ckpt = baseline_checkpoint.get_source_checkpoint("nvd")
-        seeded = int(ckpt.get("current_page") or (max(ckpt.get("pages") or [0]) if ckpt.get("pages") else 0) or 0)
-        assert seeded == 42, (
-            f"seed expression must recover the persisted ``page`` value; got {seeded}. "
-            f"checkpoint keys present: {sorted(ckpt.keys())}"
-        )
+        monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
+        monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+        monkeypatch.setattr(nc.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(nc.NVDCollector, "_fetch_cves_page", one_page(record))
+        monkeypatch.setattr(nc.NVDCollector, "check_service_available", lambda _self: True)
+        writer = MagicMock()
+        writer.push_items.side_effect = lambda items, **_kw: (len(items), 0)
+
+        status = nc.NVDCollector(misp_writer=writer).collect(baseline=True, baseline_days=365)
+
+        assert status["success"] is True
+        assert len(shown) >= 3, "one request per publication window"
+        assert shown[1:] == list(range(1, len(shown)))
+        checkpoint = baseline_checkpoint.get_source_checkpoint("nvd")
+        assert (checkpoint["current_page"], checkpoint["completed"]) == (len(shown), True)

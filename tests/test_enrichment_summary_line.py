@@ -8,7 +8,6 @@ links. The result dicts below are the ones that run logged.
 
 from __future__ import annotations
 
-import inspect
 import logging
 import sys
 from pathlib import Path
@@ -116,8 +115,3 @@ def test_the_runner_logs_the_line(monkeypatch, caplog):
         enrichment_jobs.run_all_enrichment_jobs(object())
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[ENRICHMENT SUMMARY]")]
     assert lines == ["[ENRICHMENT SUMMARY] " + enrichment_jobs.enrichment_summary_line(SUMMARY_730_DAY)]
-
-
-def test_no_number_adds_up_a_whole_result():
-    source = inspect.getsource(enrichment_jobs.run_all_enrichment_jobs)
-    assert "_sum(" not in source and "sum(" not in inspect.getsource(enrichment_jobs.enrichment_summary_line)

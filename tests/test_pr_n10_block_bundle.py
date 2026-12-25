@@ -41,18 +41,6 @@ writer of `r.calibrated_at`. The 7 sites were (all gone by 2026-12-24: the link 
   - create_indicator_sector_relationship (0.5)
   - create_vulnerability_sector_relationship (0.5)
   - create_misp_relationships_batch._set_clause (row.confidence param)
-
-## Fix #3 — OTX_META carries malware_family + attributed_to
-
-Logic Tracker B1: walked one OTX indicator end-to-end and found
-`misp_writer.py:974-985` OTX_META dict omits `malware_family` and
-`attributed_to`. Only TF_META's `malware_family` survived the MISP
-round-trip. Net: `i.malware_family` is NULL for every OTX-sourced
-Indicator → Q9 INDICATES edges never fire for OTX (the biggest source).
-
-Fix: add both fields to OTX_META serialization; add `attributed_to`
-to TF_META for parity; rehydrate both in `run_misp_to_neo4j.py`
-read-back path.
 """
 
 from __future__ import annotations
@@ -218,64 +206,6 @@ class TestFix2CalibratorGuardRemoved:
 
 
 # ===========================================================================
-# Fix #3 — OTX_META completion
-# ===========================================================================
-
-
-class TestFix3OtxMetaCompletion:
-    """OTX_META (serialize) and run_misp_to_neo4j read-back carry
-    malware_family + attributed_to."""
-
-    def test_otx_meta_includes_malware_family_and_attributed_to(self):
-        src = (SRC / "collectors" / "misp_writer.py").read_text()
-        # Find the OTX_META dict. Use a wide scan window because the
-        # breadcrumb comment block eats ~600 chars.
-        idx = src.find('"attack_ids": indicator.get("attack_ids"')
-        assert idx != -1, "OTX_META dict not found"
-        block = src[idx : idx + 3000]
-        assert '"malware_family": indicator.get("malware_family"' in block, (
-            "OTX_META must include malware_family (Fix #3)"
-        )
-        assert '"attributed_to": indicator.get("attributed_to"' in block, "OTX_META must include attributed_to (Fix #3)"
-
-    def test_tf_meta_includes_attributed_to(self):
-        """TF_META already had malware_family; Fix #3 adds attributed_to
-        for parity with OTX_META."""
-        src = (SRC / "collectors" / "misp_writer.py").read_text()
-        idx = src.find('"malware_malpedia": indicator.get("malware_malpedia"')
-        assert idx != -1
-        block = src[idx : idx + 3000]
-        assert '"attributed_to": indicator.get("attributed_to"' in block, "TF_META must include attributed_to (Fix #3)"
-
-    def test_run_misp_to_neo4j_rehydrates_otx_malware_family(self):
-        """run_misp_to_neo4j's OTX-meta read-back must populate
-        item['malware_family'] and item['attributed_to']."""
-        src = (SRC / "run_misp_to_neo4j.py").read_text()
-        # 2026-10: list-valued OTX_META keys are read through ``_meta_list`` (lists only).
-        idx = src.find('item["attack_ids"] = _meta_list(otx_meta, "attack_ids")')
-        assert idx != -1, "OTX-meta rehydration block not found"
-        # Wider window because the new breadcrumb comment block is ~500 chars
-        block = src[idx : idx + 2500]
-        assert 'item["malware_family"] = otx_meta.get("malware_family"' in block, (
-            "Fix #3: OTX rehydrate must populate malware_family"
-        )
-        assert 'item["attributed_to"] = otx_meta.get("attributed_to"' in block, (
-            "Fix #3: OTX rehydrate must populate attributed_to"
-        )
-
-    def test_run_misp_to_neo4j_rehydrates_tf_attributed_to(self):
-        """TF read-back now also pulls attributed_to (already had
-        malware_family)."""
-        src = (SRC / "run_misp_to_neo4j.py").read_text()
-        idx = src.find('item["malware_malpedia"] = tf_meta.get("malware_malpedia"')
-        assert idx != -1
-        block = src[idx : idx + 2500]
-        assert 'item["attributed_to"] = tf_meta.get("attributed_to"' in block, (
-            "Fix #3: TF rehydrate must populate attributed_to"
-        )
-
-
-# ===========================================================================
 # PR-N10 follow-up — cursor-bugbot 2026-04-21 findings
 # ===========================================================================
 
@@ -347,12 +277,6 @@ class TestQ2InnerAttributedToFilter:
 
 
 class TestModuleImportsCleanly:
-    def test_build_relationships_imports(self):
-        import build_relationships  # noqa: F401
-
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
     def test_node_identity_exports(self):
         from node_identity import (
             _REJECTED_PLACEHOLDER_NAMES,

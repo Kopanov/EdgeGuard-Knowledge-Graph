@@ -349,16 +349,6 @@ class TestFinding4OtxIndustryMapUnification:
         for alias in ("pharmaceutical", "utilities", "oil", "gas", "insurance"):
             assert f'"{alias}"' in src, f"PR-N6 #4: alias {alias!r} must be preserved"
 
-    def test_otx_collector_imports_shared_const(self):
-        src = (SRC / "collectors" / "otx_collector.py").read_text()
-        assert "OTX_INDUSTRY_ZONE_ALIASES" in src, "otx_collector must import the shared const"
-        # Old inline dict must be gone
-        assert "local_industry_map = {" not in src  # historical variant
-        # The distinctive inline literal should no longer appear in executable code
-        assert "_industry_map = {" not in src, (
-            "PR-N6 #4 regression: inline _industry_map must be removed; use config.OTX_INDUSTRY_ZONE_ALIASES"
-        )
-
     def test_module_load_asserts_otx_targets_are_valid_zones(self):
         """Every OTX alias target must be a canonical EdgeGuard zone.
         Pre-fix nothing caught a future ``{"transport": "transport"}``

@@ -1257,33 +1257,12 @@ class TestDocumentation:
         assert rows["EMPLOYS_TECHNIQUE"] == ["ThreatActor → Technique"]
         assert "USES" not in rows
         assert "— Indicator → Malware</span>" not in demo
-        # 2026-12-19 (S2c): the link compiler's kinds, in these directions (2026-12-23: with ATT&CK's own three).
         import link_tlp
 
-        assert link_tlp.COMPILED_KINDS == (
-            ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
-            ("INDICATES", "Indicator", "Malware"),
-            ("INDICATES", "Indicator", "CVE"),
-            ("IN_TACTIC", "Technique", "Tactic"),
-            ("SUBTECHNIQUE_OF", "Technique", "Technique"),
-            ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
-            ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
-            ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
-            ("USES_TECHNIQUE", "Indicator", "Technique"),
-            ("USES_MALWARE", "ThreatActor", "Malware"),
-            ("USES_TOOL", "ThreatActor", "Tool"),
-            ("EXPLOITS", "ThreatActor", "CVE"),
-            ("EXPLOITS", "Malware", "CVE"),
-            ("EXPLOITS", "Indicator", "Vulnerability"),
-            ("EXPLOITS", "Indicator", "CVE"),
-            ("TARGETS", "Indicator", "Sector"),
-            ("TARGETS", "ThreatActor", "Sector"),
-            ("TARGETS", "Malware", "Sector"),
-            ("AFFECTS", "CVE", "Sector"),
-            ("AFFECTS", "Vulnerability", "Sector"),
-            ("REFERS_TO", "Vulnerability", "CVE"),
-            ("REFERS_TO", "CVE", "Vulnerability"),
-        )
+        for rel, directions in rows.items():
+            for start, ends in (direction.split(" (")[0].split(" → ") for direction in directions):
+                for end in ends.split(" / "):
+                    assert (rel, start, end) in link_tlp.COMPILED_KINDS or rel == "RESOLVES_TO"
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):
         """The route's OpenAPI description and ``/stix/types`` describe the same neighbourhoods."""

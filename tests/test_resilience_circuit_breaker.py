@@ -1,8 +1,11 @@
 """Tests for resilience.CircuitBreaker registry (shared with collectors)."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from resilience import CircuitState, get_circuit_breaker, reset_circuit_breaker
+import resilience
+from resilience import CircuitBreaker, CircuitState, get_circuit_breaker, reset_circuit_breaker
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +37,31 @@ def test_record_success_resets_failures():
     cb.record_failure()
     cb.record_success()
     assert cb.get_status()["failure_count"] == 0
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_an_open_breaker_lets_the_source_try_again_after_the_recovery_time(monkeypatch, recovered):
+    """Without the new try a source would stay blocked until the process ends."""
+    now = [5000.0]
+    monkeypatch.setattr(resilience, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    cb = CircuitBreaker("pytest_cb_recovery", failure_threshold=3, recovery_timeout=600)
+    for _ in range(3):
+        cb.record_failure()
+    now[0] += 599
+    assert not cb.can_execute() and cb.state == CircuitState.OPEN
+    now[0] += 1
+    assert cb.can_execute() and cb.state == CircuitState.HALF_OPEN
+
+    if recovered:
+        cb.record_success()
+        assert cb.state == CircuitState.CLOSED and cb.can_execute()
+        cb.record_failure()
+        assert cb.state == CircuitState.CLOSED, "the failures before the recovery no longer count"
+    else:
+        cb.record_failure()  # one failure is enough now
+        assert cb.state == CircuitState.OPEN and not cb.can_execute()
+        now[0] += 600
+        assert cb.can_execute(), "the recovery time starts again with the new failure"
 
 
 def test_can_execute_when_closed():

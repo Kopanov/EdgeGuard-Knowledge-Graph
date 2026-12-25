@@ -97,8 +97,7 @@ An indicator ages from `min(T, coalesce(L, T))`: T is the MISP timestamp of the 
 | URLhaus | `last_online` (empty while the URL is online: then T) | no |
 | Feodo Tracker | `last_online` (day resolution; the first-seen time on the first-seen day; none when empty or earlier, `feodo_last_seen`) | no |
 | AbuseIPDB | `lastReportedAt` | no |
-| VirusTotal (`vt_collector`, scheduled) | `last_submission_date` | no |
-| VirusTotal (`virustotal_collector`, command line) | `last_analysis_date`, else `last_modification_date` | no |
+| VirusTotal | `last_submission_date` | no |
 | SSL Blacklist | none (the listing date is `first_seen`): T | — |
 | MalwareBazaar | none (`first_seen_utc` is `first_seen`): T | — |
 
@@ -151,7 +150,7 @@ All collectors return items with these common fields:
 
 **Note:** The `zone` property is always an array; items carry no `zones` property.
 
-**`last_updated` on collector items.** The NVD, OTX, MITRE, CISA ICS, MalwareBazaar and VirusTotal (`vt_collector`) items carry no `last_updated` key. The CISA KEV, AbuseIPDB, ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist and `virustotal_collector` items carry it (wall-clock time). MISPWriter never reads it, so it reaches neither MISP nor the graph: Cypher MERGE sets `n.last_updated = datetime()` server-side. Concepts 3 (`first_imported_at`) and 4 (`last_updated`) are EdgeGuard-internal and always set server-side. New collectors must not emit it.
+**`last_updated` on collector items.** The NVD, OTX, MITRE, CISA ICS, MalwareBazaar and VirusTotal items carry no `last_updated` key. The CISA KEV, AbuseIPDB, ThreatFox, URLhaus, Feodo Tracker and SSL Blacklist items carry it (wall-clock time). MISPWriter never reads it, so it reaches neither MISP nor the graph: Cypher MERGE sets `n.last_updated = datetime()` server-side. Concepts 3 (`first_imported_at`) and 4 (`last_updated`) are EdgeGuard-internal and always set server-side. New collectors must not emit it.
 
 **Honest-NULL invariant.** If a collector's source doesn't expose a first/last-seen field, OMIT the key from the item dict — do not substitute `datetime.now()`. The downstream MIN/MAX CASE on the `SOURCED_FROM` edge preserves any prior real claim from another source. The reference pattern is `src/collectors/abuseipdb_collector.py` (blacklist endpoint omits `first_seen` because the API doesn't expose it). See [`docs/TIMESTAMPS.md`](TIMESTAMPS.md) for the full semantic model.
 
@@ -791,9 +790,6 @@ def _detect_zones_from_attributes(self, attrs):
 }
 ```
 
-### `virustotal_collector.py` (`VirusTotalCollector`) — not scheduled
-`src/collectors/virustotal_collector.py` is a legacy module (`run_virustotal_enrichment_collection` in the DAG file, `virustotal_enrich` in `run_pipeline`) that lists `/files` — a premium endpoint — and offers `query_domain` / `query_hash` / `query_ip` helpers. No DAG schedules it; it uses the same key and its own 4/min limiter (not `VTCollector`'s), and not the daily ledger. Use `VTCollector` for production runs.
-
 ---
 
 ## 7. Finance Feed Collector
@@ -1347,7 +1343,7 @@ In MISP the attribute is `sha256` with the tags `source:MalwareBazaar`, `zone:*`
 | CISA | CISA KEV | ✅ Active | `detect_zones_from_text()` → list |
 | MITRE | MITRE ATT&CK | ✅ Active | `detect_zones_from_text()` → list |
 | AbuseIPDB | AbuseIPDB API | ✅ Active | See `AbuseIPDBCollector` |
-| VirusTotal | VirusTotal API v3 lookups (free tier) | ✅ Active | `VTCollector` (`vt_collector.py`): enrichment of open (white, clear, green) MISP hashes within a daily budget; `VirusTotalCollector` (`virustotal_collector.py`) is not scheduled |
+| VirusTotal | VirusTotal API v3 lookups (free tier) | ✅ Active | `VTCollector` (`vt_collector.py`): enrichment of open (white, clear, green) MISP hashes within a daily budget |
 | Finance Feed | Feodo, SSLBL | ✅ Active | `detect_zones_from_text()` → list |
 | Global Feed | URLhaus, ThreatFox | ✅ Active | `detect_zones_from_text()` → list |
 | Healthcare | — (HC3 / Health-ISAC not planned) | ⏳ Placeholder | - |
@@ -1453,7 +1449,6 @@ python -m collectors.cisa_collector
 python -m collectors.mitre_collector
 python -m collectors.abuseipdb_collector
 python -m collectors.vt_collector
-python -m collectors.virustotal_collector
 python -m collectors.finance_feed_collector
 python -m collectors.global_feed_collector
 python -m collectors.healthcare_feed_collector
@@ -1556,6 +1551,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — VirusTotal has one collector, `vt_collector.py`; the older module, which no DAG ran, is removed.
 - 2026-12-25 — A source that does not deliver its list (a redirect, another page with HTTP 200, a JSON answer without the list, an open CISA breaker, a CISA ICS listing without a row, a VirusTotal that answers no lookup) is no success with 0 items; an NVD baseline window is read to NVD's own count, and no NVD read takes a wrong answer of "0 records" for an empty window; indicator values are never cut.
 - 2026-12-24 — VirusTotal looks up a hash of an OTX pulse only while the pulse's report record in MISP, and the event it is in, are open.
 - 2026-12-24 — OTX: which records and reports an indicator's pulse lists and `attack_ids` come from in the graph.

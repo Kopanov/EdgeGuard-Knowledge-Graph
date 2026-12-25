@@ -5,14 +5,14 @@ de-risk the **730-day baseline production-test**.
 
 > **Status:** the eight diagrams below are planned; each section states the
 > scope, the files covered and the failure modes the diagram illuminates.
-> `tests/test_architecture_flow_pins.py` validates four kinds of concrete
-> reference in a doc — `EDGEGUARD_*` env vars, container names in `docker`
-> commands, `src/*.py` file paths, and the removed command forms
-> `python -m edgeguard baseline` / `python -m src.neo4j_client` (removed forms
-> may appear only where a line calls them removed or wrong) — against `src/`,
-> `dags/`, `scripts/`, `tests/`, `.env.example`, and `docker-compose.yml` /
-> `docker-compose.monitoring.yml`. It does not check `edgeguard` subcommands
-> or function and class names.
+> `tests/test_architecture_flow_pins.py` validates five kinds of concrete
+> reference in a doc — `EDGEGUARD_*` env vars, `edgeguard` commands with their
+> options (against the command line's own parser), container names in `docker`
+> commands, `src/*.py` file paths, and the removed command form
+> `python -m src.neo4j_client` (removed: a line may name it only as such) — against `src/`, `dags/`, `scripts/`, `install.sh`,
+> `.env.example`, and the compose files. It does not check function and class
+> names. `tests/test_docs_name_real_things.py` checks the alerts, log markers,
+> Airflow commands, program options and files the operator documents name.
 > CI fails on broken doc references. A symbol named in a doc that does not
 > exist in code requires either (a) fixing the doc, (b) adding the symbol
 > to code, or (c) explicitly allowlisting it in the test with a clear reason.
@@ -58,7 +58,7 @@ two-hour read.
 
 Diagrams rot. Every diagram in this file:
 
-1. **References real symbols.** Function names, class names, env vars, and file paths appear as plain text labels. `src/*.py` file paths, env vars and container names in `docker` commands are checked by `tests/test_architecture_flow_pins.py` — if a referenced one vanishes, the test fails and forces an update here; the test also fails on the removed `python -m` command forms, and function names, class names and `edgeguard` subcommands are not pinned.
+1. **References real symbols.** Function names, class names, env vars, and file paths appear as plain text labels. `src/*.py` file paths, env vars, `edgeguard` commands and container names in `docker` commands are checked by `tests/test_architecture_flow_pins.py` — if a referenced one vanishes, the test fails and forces an update here; the test also fails on the removed `python -m src.neo4j_client` form, and function and class names are not pinned.
 2. **Lives close to the code.** Modules whose behavior a diagram describes get a link to the corresponding section from their top-of-file docstring; these cross-references are part of each tier's work (see [Work plan](#work-plan)).
 3. **States its scope.** Each diagram section declares which files it covers and which failure modes it illuminates.
 4. **Changes with the flow.** A change to the flow updates its diagram in the same pull request; a change that removes a referenced `src/*.py` file, env var or a container name used in a `docker` command fails the pin-test.
@@ -99,7 +99,7 @@ Target: complete before the next 730-day baseline.
 - [ ] §1 Baseline sequence diagram (Mermaid `sequenceDiagram`)
 - [ ] §2 Checkpoint state machine (Mermaid `stateDiagram-v2`)
 - [ ] §3 Collector → MISP → Neo4j flow (Mermaid `flowchart`)
-- [x] `tests/test_architecture_flow_pins.py` — env vars, container names, `src/*.py` paths and the removed `python -m` command forms (function symbols and `edgeguard` subcommands not pinned)
+- [x] `tests/test_architecture_flow_pins.py` — env vars, `edgeguard` commands, container names, `src/*.py` paths and the removed `python -m src.neo4j_client` form (function symbols not pinned)
 - [ ] Docstring cross-references in `src/run_misp_to_neo4j.py`, `src/collectors/misp_writer.py`, `src/baseline_checkpoint.py`, `src/collectors/nvd_collector.py`
 
 ### Tier 2 (production-ready-useful)
@@ -166,7 +166,7 @@ Target: complete before the next 730-day baseline.
 - Concurrent-writer corruption (the advisory lock at `_checkpoint_lock_path()`)
 - Path-traversal guard for `EDGEGUARD_CHECKPOINT_DIR`
 
-**Cross-reference targets:** the checkpoint resume tests, e.g. `test_seed_recovers_persisted_page_end_to_end`.
+**Cross-reference targets:** the checkpoint resume tests, e.g. `test_the_page_shown_counts_the_requests_of_this_attempt`.
 
 ---
 
@@ -295,7 +295,7 @@ Target: complete before the next 730-day baseline.
 
 ## Appendix B — Self-validation
 
-`tests/test_architecture_flow_pins.py` checks env vars, container names, `src/*.py` file paths and the removed `python -m` command forms; it does not check `edgeguard` subcommands. Symbol pinning is planned:
+`tests/test_architecture_flow_pins.py` checks env vars, `edgeguard` commands, container names, `src/*.py` file paths and the removed `python -m src.neo4j_client` form. Symbol pinning is planned:
 
 1. Parse this file for backticked tokens matching symbol patterns (`_[a-z_]+`, `[A-Z][a-zA-Z]+`, `[A-Z_]{3,}`).
 2. For each token, grep `src/` for a definition (`def X`, `class X`, `X =`, `X:` env var).
@@ -306,10 +306,11 @@ This keeps the cost of lying in a diagram at exactly "CI fails," which is the on
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The document tests check every `edgeguard` command and its options; `tests/` no longer counts as a place that reads a variable.
 - 2026-12-19 — Section 6 scope: a `SOURCED_FROM` edge's `misp_event_ids` come from its record entries (`record_tlps`); they no longer only accumulate. Section 5 files: the Compose and Prometheus files the repository has (`docker-compose.monitoring.yml`, `prometheus/prometheus.yml`, `prometheus/alerts.yml`).
 - 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 h).
 - 2026-11-28 — Files covered: the sync's attribute read is `parse_attribute` (the MISP → STIX converter named before is removed).

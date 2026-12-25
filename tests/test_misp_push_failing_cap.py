@@ -1088,8 +1088,8 @@ def _norm(text: str) -> str:
 
 def test_the_alert_fires_on_one_stop_and_points_to_the_runbook():
     """``EdgeGuardMispPushStopped`` fires on a single increment: ``increase()`` over an hour, and for a series that
-    has just been created (``increase()`` is 0 for it) the clause the OTX given-up alert uses. It is critical, like
-    ``EdgeGuardMispBatchPermanentFailure`` next to it, and labelled by source only."""
+    has just been created (``increase()`` is 0 for it) the clause the OTX given-up alert uses. It is critical and
+    labelled by source only."""
     import yaml
 
     root = os.path.join(os.path.dirname(__file__), "..")
@@ -1097,7 +1097,6 @@ def test_the_alert_fires_on_one_stop_and_points_to_the_runbook():
         rules = yaml.safe_load(fh)
     (group,) = [g for g in rules["groups"] if g["name"] == "edgeguard_pipeline_observability"]
     names = [r.get("alert") for r in group["rules"]]
-    assert names.index("EdgeGuardMispPushStopped") == names.index("EdgeGuardMispBatchPermanentFailure") + 1
     rule = group["rules"][names.index("EdgeGuardMispPushStopped")]
     metric = "edgeguard_misp_push_stopped_total"
     assert _norm(rule["expr"]) == (

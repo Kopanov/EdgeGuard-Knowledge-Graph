@@ -885,6 +885,20 @@ def test_s2_t20_g_a_closed_node_record_makes_the_bare_pair_amber(client, raw_dri
     assert link["restricted_event_ids"] == ["501"] and link["tlp"] == "amber"
 
 
+def test_a_malware_s_alias_that_is_an_actor_s_name_attributes_nothing(client, raw_driver):
+    """Aliases come from MISP tags anyone may write, so one of them could forge an attribution."""
+    world = World()
+    world.add("ThreatActor", "a1", "turla")
+    to = "ThreatActor"
+    tag = fact("ATTRIBUTED_TO", to, "an actor the graph has not", "misp", "white", "52", [], q="F")
+    world.add("Malware", "m1", "kazuar", aliases=["turla"], edges=[Edge("misp", facts=[tag])])
+    named = fact("ATTRIBUTED_TO", to, "turla", "misp", "white", "52", [], q="F")
+    world.add("Malware", "m2", "snake", edges=[Edge("misp", facts=[named])])
+    build(raw_driver, world)
+    compile_(client, K5)
+    assert set(own(raw_driver, K5)) == {("m2", "a1")}, "only the tag that names the actor attributes"
+
+
 def test_without_the_canonical_reference_k5_fails_its_plan_and_removes_nothing(client, raw_driver, monkeypatch):
     """0.5.5, 0.8: ``$canonical_actor_names`` and the several-actor set need the canonical threat-actor reference; a
     reference that cannot be read is a plan-pass failure of K5 (nothing compiled, nothing removed: without it the

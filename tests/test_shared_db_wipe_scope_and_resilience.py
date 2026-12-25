@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from stub_cleanup import drop_modules_for_test
 
@@ -72,12 +73,6 @@ class TestWipeScopeWiring:
         # The default conf carries no scope key: the DAG default (edgeguard) applies.
         assert '_conf: dict = {"fresh_baseline": True, "baseline_days": days}' in cli
         assert "Neo4j scope: EdgeGuard-managed nodes only" in cli
-
-    def test_documentation_states_the_default_scope(self):
-        for rel in ("README.md", "docs/AIRFLOW_DAGS.md", "docs/RESILMESH_INTEROPERABILITY.md"):
-            text = (_ROOT / rel).read_text()
-            assert "EdgeGuard-managed nodes" in text and ("--wipe-all" in text or "wipe_scope" in text), rel
-        assert "the wipe deletes every node" not in (_ROOT / "src" / "baseline_clean.py").read_text()
 
 
 class _Client:
@@ -151,10 +146,38 @@ class TestRestHealthAndReconnect:
         with pytest.raises(query_api.HTTPException):
             query_api._require_neo4j()
 
-    def test_every_data_route_uses_the_guard(self):
-        src = (_ROOT / "src" / "query_api.py").read_text()
-        assert "if not neo4j_client or not neo4j_client.is_connected():" not in src
-        assert src.count("_require_neo4j()") >= 10
+    def test_every_data_route_answers_503_while_neo4j_is_down(self, monkeypatch):
+        """Without the guard a route answers 500, or an empty STIX bundle with 200, and a consumer does not learn that
+        the data is only out of reach for now. A new route belongs in one of the two lists."""
+        no_graph_needed = {("GET", "/health"), ("GET", "/stix/types")}
+        data_routes = {
+            ("POST", "/query"): ("/query", {"query": "show vulnerabilities"}),
+            ("POST", "/search/indicator"): ("/search/indicator", {"value": "192.0.2.10"}),
+            ("GET", "/zone/{zone}"): ("/zone/energy", None),
+            ("GET", "/indicators"): ("/indicators", None),
+            ("GET", "/vulnerabilities"): ("/vulnerabilities", None),
+            ("GET", "/reports"): ("/reports", None),
+            ("GET", "/reports/{identifier}"): ("/reports/ICSA-99-001-01", None),
+            ("GET", "/vulnerabilities/{cve_id}/advisories"): ("/vulnerabilities/CVE-2099-0001/advisories", None),
+            ("GET", "/search"): ("/search?q=ransomware", None),
+            ("GET", "/export/wazuh/cdb"): ("/export/wazuh/cdb", None),
+            ("GET", "/graph/explore"): ("/graph/explore", None),
+            ("GET", "/stix/export/{object_type}/{identifier:path}"): ("/stix/export/technique/T1059", None),
+            ("GET", "/actors/{name}/summary"): ("/actors/Example%20Actor/summary", None),
+            ("POST", "/admin/query"): ("/admin/query", {"cypher": "MATCH (n) RETURN count(n)"}),
+        }
+        registered = {(m, r.path) for r in query_api.app.routes if isinstance(r, APIRoute) for m in r.methods}
+        assert registered == set(data_routes) | no_graph_needed
+
+        monkeypatch.setattr(query_api, "neo4j_client", _Client(connected=False))
+        monkeypatch.setattr(query_api, "ADMIN_QUERY_ENABLED", True)
+        monkeypatch.setattr(query_api, "ADMIN_QUERY_TOKEN", "test-admin-token")
+        monkeypatch.setattr(query_api.limiter, "enabled", False)
+        http = TestClient(query_api.app, raise_server_exceptions=False, headers={"X-Admin-Token": "test-admin-token"})
+        answers = {route: http.request(route[0], url, json=body) for route, (url, body) in data_routes.items()}
+        unguarded = {route: (a.status_code, a.text) for route, a in answers.items() if a.status_code != 503}
+        assert unguarded == {}
+        assert {a.json()["detail"] for a in answers.values()} == {"Neo4j not connected"}
 
     def test_request_while_disconnected_is_503_without_touching_the_driver(self, monkeypatch):
         client = _Client(connected=False, connect_result=True)

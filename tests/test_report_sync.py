@@ -1050,6 +1050,26 @@ def test_the_summary_line_counts_a_duplicate_row_and_an_unreadable_item_apart(mo
     assert sync.stats["report_items_unreadable"] == {"alienvault_otx": 0, "cisa_ics": 1, "other": 0}
 
 
+@pytest.mark.parametrize(
+    "outcome, warn",
+    [(o, True) for o in ("duplicate", "rejected", "invalid", "failed", "unreadable item", "refused deletion")]
+    + [(o, False) for o in ("listed", "written", "unchanged", "deleted_in_misp", "not_record")],
+)
+def test_any_loss_alone_makes_the_summary_line_a_warning(outcome, warn):
+    """A record that did not reach the graph must not pass as plain information: nobody reads those lines. A record
+    MISP no longer holds, or a report of another kind, is no loss."""
+    sync = _syncer(ReportMisp({}))
+    assert sync._report_summary_line()[0] is False
+    if outcome == "unreadable item":
+        sync.stats["report_items_unreadable"]["cisa_ics"] = 1
+    elif outcome == "refused deletion":
+        sync.stats["report_deletions_refused"] = 1
+    else:
+        assert outcome in sync.stats["report_records"]["cisa_ics"]
+        sync.stats["report_records"]["cisa_ics"][outcome] = 1
+    assert sync._report_summary_line()[0] is warn
+
+
 # --------------------------------------------------------------------------- T4-6: what the logs may hold
 
 MARK = "MKR7c41"

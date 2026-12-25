@@ -8,7 +8,6 @@ which the server honours as a transaction timeout. No call site changed.
 
 from __future__ import annotations
 
-import inspect
 import os
 import sys
 from unittest.mock import MagicMock
@@ -131,9 +130,6 @@ class TestClientWiring:
         assert isinstance(client.driver, nc._TimeoutDriver)
         verify_query = raw.sessions[0].calls[0][0]
         assert isinstance(verify_query, Query) and verify_query.text == "RETURN 1 as test" and verify_query.timeout > 0
-
-    def test_connect_source_pins_the_wrapper(self):
-        assert "_TimeoutDriver(" in inspect.getsource(inspect.unwrap(nc.Neo4jClient.connect))
 
 
 # --------------------------------------------------------------------------- a timeout is logged (2026-10)

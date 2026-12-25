@@ -7,8 +7,7 @@ Static and with doubles (the Neo4j parts are in ``tests/test_link_compiler_wirin
 * S2-T13, the settle's failure semantics: a failed per-run value read is a plan failure of its kind (its visit set
   closes, the next kind still runs); a failed touched read is retried once, then fails the run and closes nothing; a
   failed kind fails the run and writes no stamp; the stamp follows every kind;
-* S2-6: the sync's writer sends no row of a compiled kind and has no template for one; 2026-12-22: the sync leaves such
-  rows out at the one entry of its link writer, zone rows and technique rows included.
+* S2-6: no module but the link compiler writes a link of a compiled kind; an attribute states facts, never a link row.
 """
 
 from __future__ import annotations
@@ -26,6 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 for _p in (ROOT / "src", ROOT / "tests"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+
+from test_vulnerability_findings import _CLAUSE, _strings, _trees  # noqa: E402
 
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
@@ -94,12 +95,83 @@ class TestS2T15NoStatementReadsAFeedLink:
         assert _link_types_read("MATCH (i)-[_lc_sf:SOURCED_FROM]->(s)") == []
 
 
-class TestS26TheSyncWritesNoCompiledKind:
-    def test_the_writer_has_no_template_for_a_compiled_kind(self):
-        text = (ROOT / "src" / "neo4j_client.py").read_text(encoding="utf-8")
-        assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" not in text
-        assert "MERGE (i)-[r:INDICATES]->(m)" not in text and "MERGE (i)-[r:INDICATES]->(c)" not in text
-        assert "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)" not in text
+# A relationship pattern (its bracket, up to the end of the string when the text goes on in another one) with the types it
+# names, and the APOC procedures that make a relationship with the type they are given.
+_RELATIONSHIP = re.compile(r"-\s*\[([^\]]*)")
+_TYPES_NAMED = re.compile(r"\s*`?\w*`?\s*:([\w`|&\s]*\w`?)(?:\s*$|\s+\{|\{[^}])|\s*(['\"]\w+['\"])\s*$")
+_APOC_RELATIONSHIP = re.compile(
+    r"apoc\.(?:create\.v?[rR]elationship|merge\.relationship(?:\.\w+)?|refactor\.setType)\s*\([^,]*,\s*([^,)]*)"
+)
+_COMPILED_TYPES = {rel_type for rel_type, _start, _end in link_tlp.COMPILED_KINDS}
+# The writers whose type the text does not name: the two links of a CVE's CVSS sub-node, and the links of another system
+# that an actor or malware merge puts back with the type they had; in ``report_links``, a check of its own templates.
+_TYPE_GIVEN_ELSEWHERE = {
+    ("src/neo4j_client.py", "r1:{}"),
+    ("src/neo4j_client.py", "r2:{}"),
+    ("src/enrichment_jobs.py", "p.type"),
+    ("src/enrichment_jobs.py", "l.type"),
+    ("src/report_links.py", "e:{}"),
+}
+
+
+def _compiled_links_written(cypher: str) -> List[str]:
+    """The relationships *cypher* merges or creates that have a type the link compiler writes, or no readable type."""
+    marks = list(_CLAUSE.finditer(cypher))
+    ends = [mark.start() for mark in marks[1:]] + [len(cypher)]
+    made = _APOC_RELATIONSHIP.findall(cypher)
+    for mark, end in zip(marks, ends, strict=False):
+        if mark.group(0).upper() in ("MERGE", "CREATE", "INSERT"):
+            made += _RELATIONSHIP.findall(cypher[mark.end() : end])
+    out = []
+    for text in made:
+        named = _TYPES_NAMED.match(text)
+        if named is None or _COMPILED_TYPES & set(re.findall(r"\w+", named[1] or named[2])):
+            out.append(text.strip())
+    return out
+
+
+class TestOnlyTheLinkCompilerWritesACompiledKind:
+    """A link written past the compiler has no record entries and no level, so a restricted report would show in it."""
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            "MATCH (a:ThreatActor), (m:Malware) MERGE (a)-[rel:USES_MALWARE {edgeguard_managed: true}]->(m)",
+            "UNWIND $rows AS row MATCH (i), (c) CREATE (i)-[:EXPLOITS]->(c)",
+            "MATCH (t:Tool), (x:Technique) merge (x) <- [r:`IMPLEMENTS_TECHNIQUE`] - (t)",
+            "MERGE (a)-[r:{}]->(b)",
+            "MERGE (a)-[r:USES_{} {edgeguard_managed: true}]->(b)",
+            "MERGE (a)-[r:",
+            "CALL apoc.create.relationship(a, 'TARGETS', {}, s) YIELD rel RETURN rel",
+            "CALL apoc.merge.relationship(a, $type, {}, {}, s) YIELD rel RETURN rel",
+        ],
+    )
+    def test_the_scan_finds_a_writer(self, cypher):
+        assert len(_compiled_links_written(cypher)) == 1
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            "MATCH (a)-[r:USES_MALWARE]->(m) MERGE (a)-[x:RUNS {edgeguard_managed: true}]->(c)",
+            "MERGE (r)-[e:REPORTS_MALWARE]->(t) SET e.names = [x IN $names WHERE x <> 'INDICATES']",
+            "MATCH (i)-[r:INDICATES]->(m) DELETE r",
+            "CALL apoc.create.relationship(a, 'RUNS', {}, c) YIELD rel RETURN rel",
+        ],
+    )
+    def test_the_scan_leaves_reads_and_other_types(self, cypher):
+        assert _compiled_links_written(cypher) == []
+
+    def test_no_other_module_writes_one(self):
+        hits, written = set(), 0
+        for path, tree in _trees():
+            name = path.relative_to(ROOT).as_posix()
+            if name == "src/link_compiler.py":
+                continue
+            for _lineno, text in _strings(tree):
+                written += "MERGE (" in text
+                hits |= {(name, link) for link in _compiled_links_written(text)}
+        assert written > 50, "the scan reads the modules' Cypher"
+        assert hits == _TYPE_GIVEN_ELSEWHERE
 
 
 class TestAnAttributeStatesFactsOnly:
@@ -482,6 +554,43 @@ class TestS2T13SettleFailures:
         assert ("stamp" in calls) is not fails and sync.stats["link_tlp_errors"] == int(fails)
         assert ("[LINK-TLP-FAILED] stage=node_view failed rel_type=nodes" in caplog.text) is fails
         assert ("[NODE-VIEW-FAILED] Malware stage=batch RuntimeError 1 nodes" in caplog.text) is fails
+
+    def test_every_kind_is_given_this_runs_report_phase_result(self, monkeypatch):
+        """Also when the result could not be stored: the graph then holds the one of an earlier run, and a kind that reads
+        a failed feed as healthy deletes the links it should only close."""
+        given: List[Any] = []
+
+        def compile_kind(_client, kind, _params, visit=None, **kw):
+            given.append(kw.get("report_phase_failed"))
+            return lc.CompileResult(kind=lc.get_kind(kind).label, pass_name="settle")
+
+        sync = _settled_sync(_Client([]), monkeypatch, compile_kind)
+        sync._report_phase_failed = {"alienvault_otx": True, "cisa_ics": False}
+        sync._settle_compiled_kinds(self.LEVELS, [], [])
+        assert given == [{"alienvault_otx": True, "cisa_ics": False}] * len(COMPILED)
+
+    def test_a_failed_node_batch_is_in_the_result_of_a_settle_and_of_a_merge(self, monkeypatch):
+        """Both tell their caller, whatever the kinds answer: without it a merge or a settle whose nodes were closed
+        reads as complete."""
+
+        class NodesFail(_Client):
+            def read_link_levels(self):
+                return TestS2T13SettleFailures.LEVELS
+
+        def settled_and_merged(fail):
+            client = NodesFail([], fail=fail)
+            settled = lc.settle_kinds(client, self.LEVELS, run_start="t")
+            client = NodesFail([], fail=fail)
+            return settled, lc.compile_after_merge(client, "Malware", ["Malware-1"], {})
+
+        ok = lambda _client, kind, *_a, **_kw: lc.CompileResult(kind=lc.get_kind(kind).label, pass_name="settle")  # noqa: E731
+        monkeypatch.setattr(lc, "compile_kind", ok)
+        settled, merged = settled_and_merged({})
+        assert settled.ok and [r.kind for r in merged] == [s.label for s in lc.merged_kinds("Malware")]
+        assert all(r.ok for r in merged)
+        settled, merged = settled_and_merged({node_view.compile_statement("Malware"): 2})
+        assert all(r.ok for r in settled.results) and not settled.ok
+        assert [(r.kind, r.failed) for r in merged if not r.ok] == [("Malware node view", ["nodes"])]
 
     @pytest.mark.parametrize("failing", range(len(COMPILED)), ids=lambda i: COMPILED[i].label)
     def test_a_failed_kind_fails_the_run_writes_no_stamp_and_the_next_kinds_run(self, monkeypatch, caplog, failing):

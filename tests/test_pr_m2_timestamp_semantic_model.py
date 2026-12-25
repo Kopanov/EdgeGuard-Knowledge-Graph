@@ -35,6 +35,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
@@ -336,16 +338,21 @@ class TestStixExporterValidFromChain:
 
 
 class TestSectorWindowing30437:
-    """Sector cutoff windowing must use the average-Gregorian-month
-    factor (~30.437) instead of the bare ``30`` that lost ~10 days
-    per 24-month window. Only ``get_sector_cutoff_date`` uses it now: the
-    NVD and OTX sector filters and the unused NVD baseline branch of
-    ``_fetch_cves`` were removed in 2026-10
-    (tests/test_collectors_keep_old_records.py)."""
+    """The sync reads events from ``get_sector_cutoff_date`` on. The window counts calendar months: with 30 days a
+    month, 24 months ended ten days early and the oldest events were left out."""
 
-    def test_config_uses_30437(self):
-        src = (SRC / "config.py").read_text()
-        assert "int(months * 30.437)" in src
+    @pytest.mark.parametrize("months, start", [(24, "2024-01-06"), (12, "2025-01-05"), (6, "2025-07-07")])
+    def test_the_window_reaches_back_whole_months(self, months, start, monkeypatch):
+        import config
+
+        class _Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 1, 5, 12, tzinfo=tz)
+
+        monkeypatch.setattr(config, "datetime", _Now)
+        monkeypatch.setattr(config, "SECTOR_TIME_RANGES", {"global": months})
+        assert config.get_sector_cutoff_date("energy") == start
 
 
 # ===========================================================================

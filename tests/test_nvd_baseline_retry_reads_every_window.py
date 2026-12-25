@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -35,7 +35,43 @@ class _Writer:
         return len(items), 0
 
 
-def test_a_retry_after_a_window_abort_pushes_every_window(monkeypatch):
+_DOWN = MagicMock(status_code=503)
+
+
+def _answer(body):
+    return MagicMock(status_code=200, json=lambda: body)
+
+
+def _page(monkeypatch, answer):
+    """One page of a window, with *answer* (or an error) from NVD."""
+    monkeypatch.setattr(nc, "request_with_rate_limit_retries", MagicMock(side_effect=[answer]))
+    collector = nc.NVDCollector(misp_writer=_Writer())
+    return collector._fetch_cves_batch("2024-01-01T00:00:00.000", "2024-04-30T23:59:59.999")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _DOWN,
+        ConnectionError("no route"),
+        MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("Expecting value"))),
+        *(_answer(body) for body in (["a", "list"], "a text", None, 42, {"vulnerabilities": "a text"})),
+    ],
+    ids=["HTTP 503", "no connection", "no JSON", "a list", "a text", "null", "a number", "no list of CVEs"],
+)
+def test_a_page_that_could_not_be_read_is_an_error(monkeypatch, answer):
+    """Given back as an empty page it would end the window, and the CVEs of up to 120 days would be missing without
+    a word."""
+    with pytest.raises(nc.NvdBatchFetchError):
+        _page(monkeypatch, answer)
+
+
+@pytest.mark.parametrize("found", [[], [{"cve": {"id": "CVE-2099-0001", "descriptions": []}}]], ids=["none", "one"])
+def test_a_page_that_was_read_gives_its_cves(monkeypatch, found):
+    assert _page(monkeypatch, _answer({"vulnerabilities": found, "totalResults": len(found)})) == found
+
+
+def test_a_retry_after_a_window_abort_pushes_every_window(monkeypatch, caplog):
     monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
     monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
     store: dict = {}
@@ -90,6 +126,8 @@ def test_a_retry_after_a_window_abort_pushes_every_window(monkeypatch):
         with pytest.raises(nc.NvdBatchFetchError):
             nc.NVDCollector(misp_writer=first).collect(baseline=True, baseline_days=730)
         assert first.pushed == [], "the failed attempt pushes nothing"
+        (abort,) = [r.getMessage() for r in caplog.records if "[NVD-WINDOW-ABORT]" in r.getMessage()]
+        assert failing_window in abort, "the log line operators search for names the window"
         assert store["nvd"]["nvd_window_idx"] == 3
 
         attempt["n"] = 2

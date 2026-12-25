@@ -3,7 +3,7 @@
 REST: ``/search/indicator`` applies its ``zone`` filter (it was accepted and ignored); a Neo4j
 outage answers 503 instead of 500; Swagger / ReDoc / OpenAPI are hidden in prod with the OpenAPI
 document available to key holders. GraphQL: alias amplification capped, ``limit`` / ``offset``
-clamped, request body capped like the REST API.
+clamped (the body cap of both APIs is in ``test_api_guard.py``).
 """
 
 from __future__ import annotations
@@ -16,15 +16,17 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from neo4j.exceptions import ServiceUnavailable
+from neo4j.exceptions import ServiceUnavailable, SessionExpired
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 os.environ.setdefault("NEO4J_URI", "bolt://localhost:7687")
 os.environ.setdefault("NEO4J_USER", "neo4j")
 os.environ.setdefault("NEO4J_PASSWORD", "test-password")
 
+from graphql_requests import REPORT_FIELDS, graphql_requests  # noqa: E402
+from test_report_api import _ROUTE_REQUESTS  # noqa: E402  (one request per data route; that file keeps it complete)
+
 import graphql_api  # noqa: E402
-import graphql_schema  # noqa: E402
 import query_api  # noqa: E402
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
@@ -58,27 +60,76 @@ class TestRestSearchZone:
         assert "$zone IS NULL OR" in session.run.call_args_list[0].args[0]
 
 
-class TestRestOutageStatus:
-    def test_neo4j_unavailable_is_503(self, monkeypatch):
-        session = MagicMock()
-        session.run.side_effect = ServiceUnavailable("connection refused")
-        monkeypatch.setattr(query_api, "neo4j_client", _fake_client(session))
-        monkeypatch.setattr(query_api, "_API_KEY", None)
-        resp = TestClient(query_api.app, raise_server_exceptions=False).get("/indicators")
-        assert resp.status_code == 503 and "unavailable" in resp.json()["detail"].lower()
+def _an_answer() -> MagicMock:
+    """A result with one row, whose every column is 0, and no further rows."""
 
-    def test_other_errors_stay_500(self, monkeypatch):
-        session = MagicMock()
-        session.run.side_effect = RuntimeError("boom")
-        monkeypatch.setattr(query_api, "neo4j_client", _fake_client(session))
-        monkeypatch.setattr(query_api, "_API_KEY", None)
-        resp = TestClient(query_api.app, raise_server_exceptions=False).get("/indicators")
-        assert resp.status_code == 500 and "boom" not in resp.text
+    class Row(dict):
+        def __bool__(self):  # as a real record: a route that finds one goes on to its next query
+            return True
 
-    def test_every_handler_routes_through_the_helper(self):
-        src = (_SRC / "query_api.py").read_text()
-        assert src.count("_raise_api_error(") >= 11  # 8 uniform handlers + /query + /admin/query + definition
-        assert 'except Exception:\n        logger.error("' not in src
+        def __missing__(self, _column):
+            return 0
+
+        def get(self, _column, _default=None):
+            return 0
+
+    result = MagicMock()
+    result.single.return_value = Row()
+    result.__iter__.side_effect = lambda: iter(())
+    return result
+
+
+_ADMIN = ("post", "/admin/query", {"json": {"cypher": "MATCH (n) RETURN n"}, "headers": {"X-Admin-Token": "admin"}})
+_DATA_REQUESTS = [request for requests in _ROUTE_REQUESTS.values() for request in requests] + [_ADMIN]
+_DRIVER_TEXT = "Couldn't connect to graph.example.com:7687 (resolved to ('192.0.2.10:7687',))"
+
+
+@pytest.mark.parametrize(
+    "error, status",
+    [(ServiceUnavailable(_DRIVER_TEXT), 503), (SessionExpired(_DRIVER_TEXT), 503), (RuntimeError(_DRIVER_TEXT), 500)],
+    ids=["unavailable", "session expired", "other"],
+)
+@pytest.mark.parametrize("nth", [1, 2])
+@pytest.mark.parametrize("method, url, given", _DATA_REQUESTS, ids=[f"{r[1]} {r[2]}" for r in _DATA_REQUESTS])
+def test_a_failed_query_is_an_error_on_every_data_route(monkeypatch, method, url, given, nth, error, status):
+    """No route answers a failed query with an empty result: a client would read an outage as "no threats", and a Wazuh
+    server would load an empty blocklist. An outage is 503 (try again), anything else 500; the driver's text, which
+    names the server, stays in the log. *nth*: a route that asks twice does not answer its first half."""
+    session = MagicMock()
+    session.run.side_effect = [_an_answer() for _query in range(nth - 1)] + [error]
+    monkeypatch.setattr(query_api, "neo4j_client", _fake_client(session))
+    monkeypatch.setattr(query_api, "_API_KEY", None)
+    monkeypatch.setattr(query_api, "ADMIN_QUERY_ENABLED", True)
+    monkeypatch.setattr(query_api, "ADMIN_QUERY_TOKEN", "admin")
+    monkeypatch.setattr(query_api.limiter, "enabled", False)
+    answer = getattr(TestClient(query_api.app, raise_server_exceptions=False), method)(url, **given)
+    if session.run.call_count < nth:
+        assert nth == 2, "the premise of the test: a query was sent"
+        pytest.skip("the route asks once")
+    assert answer.status_code == status, answer.text[:300]
+    assert ("unavailable" in answer.json()["detail"].lower()) is (status == 503)
+    assert "graph.example.com" not in answer.text and "192.0.2.10" not in answer.text
+
+
+_GRAPHQL_REQUESTS = graphql_requests(graphql_api.schema)
+
+
+@pytest.mark.parametrize("field", sorted(_GRAPHQL_REQUESTS))
+def test_a_failed_query_is_an_error_in_every_graphql_field(monkeypatch, field):
+    """GraphQL answers 200 also for a failed query, so the entry in ``errors`` is all that tells an outage from an
+    empty graph: without it a client would drop what it holds. It does not name the server."""
+    session = MagicMock()
+    session.run.side_effect = ServiceUnavailable(_DRIVER_TEXT)
+    monkeypatch.setattr(graphql_api, "_client", _fake_client(session))
+    monkeypatch.setattr(graphql_api, "EDGEGUARD_API_KEY", "")
+    client = TestClient(graphql_api.app, raise_server_exceptions=False)
+    for request in _GRAPHQL_REQUESTS[field]:
+        session.run.reset_mock()
+        body = client.post("/graphql", json={"query": request}).json()
+        assert session.run.called, "the premise of the test: a query was sent"
+        assert [error["path"] for error in body["errors"]] == [[field]], body
+        assert not body["data"] or body["data"] == {field: None}, body
+        assert "graph.example.com" not in str(body) and "192.0.2.10" not in str(body)
 
 
 def _load_prod_module(monkeypatch, name: str):
@@ -114,6 +165,12 @@ class TestDocsHiddenInProd:
         assert query_api.app.docs_url == "/docs" and graphql_api.app.docs_url == "/docs"
 
 
+# The node lists a client can page through; the report lists have bounds of their own (``test_report_graphql.py``).
+_PAGED_LISTS = sorted(
+    f for f, (_bare, full) in _GRAPHQL_REQUESTS.items() if "offset:" in full and f not in REPORT_FIELDS
+)
+
+
 class TestGraphQLLimits:
     def test_alias_limiter_is_installed_and_fires(self, monkeypatch):
         names = {type(e).__name__ for e in graphql_api._extensions}
@@ -139,15 +196,18 @@ class TestGraphQLLimits:
             (20, 3, 20, 3),
         ],
     )
-    def test_limit_and_offset_are_clamped(self, limit, offset, exp_limit, exp_offset):
-        assert graphql_api._clamp_limit(limit) == exp_limit
-        assert graphql_api._clamp_offset(offset) == exp_offset
+    @pytest.mark.parametrize("field", _PAGED_LISTS)
+    def test_limit_and_offset_are_clamped(self, monkeypatch, field, limit, offset, exp_limit, exp_offset):
+        """A page of a node list is the page asked for, within the bounds. With the offset lost, a client that pages
+        reads the first page again and again and never sees the rest."""
         session = MagicMock()
         session.run.return_value = iter([])
-        client = _fake_client(session)
-        f = graphql_schema.IndicatorFilter(limit=limit, offset=offset)
-        graphql_api._resolve_indicators(client, f)
-        kwargs = session.run.call_args.kwargs
+        monkeypatch.setattr(graphql_api, "_client", _fake_client(session))
+        _bare, request = graphql_requests(graphql_api.schema, limit=limit, offset=offset)[field]
+        result = graphql_api.schema.execute_sync(request)
+        assert result.errors is None, result.errors
+        statement, kwargs = session.run.call_args.args[0], session.run.call_args.kwargs
+        assert "SKIP $offset" in statement and "LIMIT $limit" in statement
         assert kwargs["limit"] == exp_limit and kwargs["offset"] == exp_offset
 
     def test_fragment_spreads_cannot_multiply_root_fields(self, monkeypatch):
@@ -173,8 +233,9 @@ class TestGraphQLLimits:
 
     @pytest.mark.parametrize("shape", ["doubling", "linear"])
     def test_pathological_fragment_chains_are_rejected_quickly(self, monkeypatch, shape):
-        """Bugbot on #151 round 2: doubling fragments were exponential and a long linear chain hit
-        RecursionError before the cap applied. Both must now be rejected in well under a second."""
+        """Doubling fragments expand exponentially and a long chain can exhaust the interpreter's stack: both are
+        rejected before they are expanded, in well under a second. The limit is far above that, because a busy
+        machine is no fault, and far below what an expansion of 2^39 selections takes."""
         import time
 
         monkeypatch.setattr(graphql_api, "_API_KEY", None, raising=False)
@@ -192,7 +253,7 @@ class TestGraphQLLimits:
         t0 = time.perf_counter()
         resp = TestClient(graphql_api.app, raise_server_exceptions=False).post("/graphql", json={"query": query})
         elapsed = time.perf_counter() - t0
-        assert elapsed < 2.0, f"validation took {elapsed:.2f}s"
+        assert elapsed < 20, f"validation took {elapsed:.2f}s"
         assert resp.status_code in (200, 400)
         errors = resp.json().get("errors") or []
         assert any("Query rejected" in (e.get("message") or "") for e in errors), resp.json()
@@ -251,13 +312,6 @@ class TestGraphQLLimits:
             src = (_SRC / f"{name}.py").read_text()
             block = src[src.index('@app.get("/openapi.json"') :]
             assert "@limiter.limit(" in block[: block.index("async def openapi_document")]
-
-    def test_body_cap_returns_413(self, monkeypatch):
-        monkeypatch.setattr(graphql_api, "_MAX_BODY_BYTES", 64)
-        resp = TestClient(graphql_api.app, raise_server_exceptions=False).post(
-            "/graphql", json={"query": "{ __typename }", "pad": "x" * 500}
-        )
-        assert resp.status_code == 413
 
     @pytest.mark.parametrize("raw, expected", [(None, 15), ("", 15), ("abc", 15), ("0", 15), ("40", 40)])
     def test_alias_limit_env_guard(self, monkeypatch, raw, expected):

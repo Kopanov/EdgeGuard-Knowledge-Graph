@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from restricted_records import RECORDS, plain_attribute, rich_attribute  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402
 from test_link_records_writers_neo4j import (  # noqa: E402, F401
     _attr,
@@ -30,6 +31,7 @@ from test_record_retraction_neo4j import run  # noqa: E402, F401
 import link_tlp  # noqa: E402
 import node_view  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
+from node_identity import compute_node_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -210,3 +212,51 @@ def test_a_node_an_alert_created_keeps_its_level_until_a_record_comes(client, sy
     assert not link_tlp.is_open(node["tlp"]), "its only record is amber"
     node, _ = sync((_event(84), [_fox(4, "amber", "finance")]), (_event(81), [_fox(1)]))
     assert (node["tlp"], node["source"], node["zone"]) == ("white", [FOX], ["energy"])
+
+
+def _shared_nodes(client, driver, run, *events: Any) -> Dict[str, Dict[str, Any]]:  # noqa: F811
+    """The node of every record of ``RECORDS`` after a sync over *events* and the node compile: its properties, with the
+    number of its CVSS nodes."""
+    run(*events)
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    out = {}
+    with driver.session() as session:
+        for name, record in RECORDS.items():
+            prop, value = record.key
+            row = session.run(
+                f"MATCH (n:{record.label} {{{prop}: $value}}) OPTIONAL MATCH (n)-[:HAS_CVSS_v31]->(s) "
+                "RETURN properties(n) AS p, count(s) AS scores",
+                value=value,
+            ).single()
+            out[name] = dict(row["p"], cvss_nodes=row["scores"])
+    return out
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["open first", "restricted first"])
+def test_a_restricted_record_gives_no_value_to_the_node_of_any_label(client, run, raw_driver, order):  # noqa: F811
+    """An amber record beside an open one of the same CVE, malware, actor, technique, tactic or tool: the node is what
+    the open record alone gives. Its text and its lists would otherwise show on an open node on every surface, and the
+    node compile does not take them away while one record is open."""
+    with raw_driver.session() as session:
+        session.run(
+            f"CREATE (:Source:{LABEL} {{source_id: 'cisa_kev', uuid: $uuid}})",
+            uuid=compute_node_uuid("Source", {"source_id": "cisa_kev"}),
+        ).consume()
+    plain = (_event(81), [plain_attribute(name) for name in RECORDS])
+    amber = (_event(82), [rich_attribute(name, "amber") for name in RECORDS])
+    alone = _shared_nodes(client, raw_driver, run, plain)
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) WHERE NOT n:Source DETACH DELETE n").consume()
+    both = _shared_nodes(client, raw_driver, run, *((plain, amber)[i] for i in order))
+    # The times of the write, and the ATT&CK id, which names the object and is no value of the record.
+    own = ("first_imported_at", "last_updated", "mitre_id")
+    for name in RECORDS:
+        assert both[name]["tlp"] == "white", name
+        assert {k: v for k, v in both[name].items() if k not in own} == {
+            k: v for k, v in alone[name].items() if k not in own
+        }, name
+    # The same record tagged white gives the node each of these values, so the comparison above could see them.
+    opened = _shared_nodes(client, raw_driver, run, plain, (_event(82), [rich_attribute(n, "white") for n in RECORDS]))
+    for name, record in RECORDS.items():
+        assert not [p for p in record.gives if opened[name].get(p) in (None, [], "", alone[name].get(p))], name
+    assert opened["nvd"]["cvss_nodes"] == 1

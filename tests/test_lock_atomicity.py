@@ -17,9 +17,10 @@ Fix: both sites now use ``os.open(path, O_CREAT|O_EXCL|O_WRONLY)``,
 which is POSIX-defined as atomic create-or-fail. Concurrent attempts
 either succeed exactly once or fail with ``FileExistsError``.
 
-Tests below pin the contract structurally (source-grep for the new
-flag combo) AND behaviorally (concurrent acquisition simulation
-where only one should win).
+Tests below run the baseline lock: concurrent acquisition, where only
+one may win, and the recovery of a sentinel a crash left behind. The
+pipeline lock is tested in
+``tests/test_checkpoint_dir_and_pipeline_lock_paths.py``.
 """
 
 from __future__ import annotations
@@ -36,63 +37,6 @@ if _SRC not in sys.path:
 
 
 # ---------------------------------------------------------------------------
-# Structural pins — source-grep that the atomic flags are present
-# ---------------------------------------------------------------------------
-
-
-def test_run_pipeline_uses_o_excl_for_lock_file_acquisition():
-    """Pin the contract: the pipeline.lock acquisition MUST use
-    ``O_CREAT | O_EXCL`` so concurrent CLI invocations atomically
-    serialize on the lock. If a future refactor removes O_EXCL the
-    TOCTOU bug returns silently (no test caught it before).
-    """
-    path = os.path.join(_SRC, "run_pipeline.py")
-    with open(path) as fh:
-        src = fh.read()
-    # Find the lock-acquisition function-local helper
-    assert "_try_atomic_lock_acquire" in src, (
-        "run_pipeline.py must define _try_atomic_lock_acquire; "
-        "if this assertion fails, lock acquisition is no longer atomic"
-    )
-    # And it must use O_EXCL
-    assert "O_EXCL" in src, (
-        "run_pipeline.py lock acquisition MUST use os.open(..., O_CREAT|O_EXCL|O_WRONLY) — "
-        "that's the only POSIX-atomic create-or-fail primitive. "
-        "TOCTOU race returns if anyone removes the flag."
-    )
-
-
-def test_baseline_lock_uses_o_excl_for_sentinel_acquisition():
-    """Same contract for the baseline-lock sentinel."""
-    path = os.path.join(_SRC, "baseline_lock.py")
-    with open(path) as fh:
-        src = fh.read()
-    assert "O_EXCL" in src, (
-        "baseline_lock.py acquire_baseline_lock MUST use os.open(..., O_CREAT|O_EXCL|O_WRONLY); "
-        "without it, two concurrent baselines can both acquire the sentinel"
-    )
-    # And it must NOT use the old non-atomic os.replace pattern as the primary acquisition
-    # (the file may still be referenced in comments documenting the historical bug; that's OK)
-    code_lines = [line for line in src.splitlines() if not line.lstrip().startswith("#")]
-    code_only = "\n".join(code_lines)
-    # The acquire function specifically must not use os.replace anymore for the sentinel.
-    # PR #38 commit X (bugbot LOW): use ``>= 0`` not ``> 0`` — find() returns
-    # -1 when not found and 0 when at the start of the string. The previous
-    # ``> 0`` would silently skip the assertion if the function happened to
-    # be at index 0 (after comment-stripping, that's actually possible if
-    # there are no comments above the def).
-    acquire_start = code_only.find("def acquire_baseline_lock")
-    assert acquire_start >= 0, "could not locate acquire_baseline_lock in baseline_lock.py source"
-    # Find end of function — next top-level def
-    next_def = code_only.find("\ndef ", acquire_start + 1)
-    acquire_body = code_only[acquire_start:next_def] if next_def >= 0 else code_only[acquire_start:]
-    assert "os.replace(tmp_path, path)" not in acquire_body, (
-        "acquire_baseline_lock must no longer use the os.replace(tmp, path) pattern — "
-        "that was the non-atomic acquisition that PR #38 replaced"
-    )
-
-
-# ---------------------------------------------------------------------------
 # Behavioral pin — concurrent acquisition: only one winner
 # ---------------------------------------------------------------------------
 
@@ -106,16 +50,11 @@ def test_acquire_baseline_lock_is_atomic_under_concurrent_attempts(tmp_path, mon
     PROVES: the FIXED code correctly serializes concurrent attempts
     via O_EXCL — exactly one winner, deterministically.
 
-    Does NOT (reliably) prove that the OLD code was broken — the
-    TOCTOU window in the pre-fix ``is_baseline_running()`` →
-    ``os.replace(tmp, path)`` pattern is real but small enough that
-    two threads typically don't hit it under benign scheduling. The
-    structural-pin test
-    ``test_baseline_lock_uses_o_excl_for_sentinel_acquisition``
-    above is the actual regression-prevention mechanism: it source-
-    greps for ``O_EXCL`` and fails loudly if the atomic flag is ever
-    removed. This behavioral test complements it by exercising the
-    real concurrency path.
+    Does NOT (reliably) prove that a check followed by a write is
+    broken: that window is real but small enough that two threads
+    typically don't hit it under benign scheduling. Without ``O_EXCL``
+    ``test_acquire_baseline_lock_REFUSES_fresh_empty_sentinel`` fails
+    on every run.
     """
     import baseline_lock
 
@@ -325,22 +264,3 @@ def test_acquire_baseline_lock_handles_filewrite_failure_cleanly(tmp_path, monke
     # Second attempt with normal write: must succeed (sentinel was cleaned)
     assert baseline_lock.acquire_baseline_lock() is True
     baseline_lock.release_baseline_lock()
-
-
-# ---------------------------------------------------------------------------
-# Documentation pin — ensure the bug-fix narrative is captured
-# ---------------------------------------------------------------------------
-
-
-def test_baseline_lock_docstring_documents_pr38_atomicity_fix():
-    """Make sure future maintainers see the rationale for the O_EXCL
-    pattern in the function docstring. Without this trace, someone
-    "simplifying" the code can re-introduce the TOCTOU bug."""
-    import baseline_lock
-
-    doc = baseline_lock.acquire_baseline_lock.__doc__ or ""
-    assert "PR #38" in doc, (
-        "acquire_baseline_lock docstring must reference PR #38 as the source of "
-        "the atomicity fix so future refactors don't accidentally undo it"
-    )
-    assert "O_EXCL" in doc, "docstring must explain the O_EXCL atomic-create-or-fail mechanism"

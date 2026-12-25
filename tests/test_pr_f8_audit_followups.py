@@ -41,9 +41,16 @@ This file pins the B2 + B3 fixes:
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "src")
-sys.path.insert(0, "dags")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "dags"))
+
+# The heap setting under the name the Neo4j image reads; compose fills it from NEO4J_HEAP_MAX.
+INTERNAL_HEAP = "NEO4J_server_memory_heap_max__size"
 
 
 # ===========================================================================
@@ -118,37 +125,33 @@ class TestMemoryRecommendationsEnvNames:
             )
 
 
-class TestMemoryProbeFirstMatchWins:
-    """The render path tries each env_vars candidate in order; first
-    non-empty value wins."""
+class TestMemoryReportReadsTheContainer:
+    """``edgeguard doctor --memory`` reports the heap the Neo4j container runs with. A value that only stands in the
+    operator's shell can differ from it, and the report would call a small heap large enough."""
 
-    def test_internal_name_wins_when_both_set(self, monkeypatch):
-        """When both the Neo4j-internal name and the operator-facing
-        wrapper are set, the Neo4j-internal name (first in the tuple)
-        should win — because that's what the container actually reads."""
-        from edgeguard import _MEMORY_RECOMMENDATIONS
+    @pytest.mark.parametrize(
+        "container, shell, shown",
+        [
+            ({INTERNAL_HEAP: "12G", "NEO4J_HEAP_MAX": "4G"}, {}, "12.0G"),
+            ({INTERNAL_HEAP: "2G"}, {INTERNAL_HEAP: "16G", "NEO4J_HEAP_MAX": "16G"}, "2.0G"),
+            ({}, {"NEO4J_HEAP_MAX": "6G"}, "6.0G"),
+        ],
+        ids=["the name Neo4j reads wins", "the container wins over the shell", "no container: the shell's value"],
+    )
+    def test_the_heap_shown_is_the_one_neo4j_runs_with(self, container, shell, shown, monkeypatch, capsys):
+        import edgeguard
 
-        # Simulate: inside-container env has the Neo4j-internal name set;
-        # host env has the wrapper set to a different value
-        heap_row = next(r for r in _MEMORY_RECOMMENDATIONS if r["key"] == "neo4j_heap")
-        internal_name = heap_row["env_vars"][0]
-        wrapper_name = heap_row["env_vars"][1]
-        assert internal_name != wrapper_name  # sanity
+        for name in (INTERNAL_HEAP, "NEO4J_HEAP_MAX"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in shell.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(edgeguard, "_probe_neo4j_memory_via_docker", lambda: container)
+        monkeypatch.setattr(edgeguard, "_probe_host_ram_gb", lambda: 32.0)
 
-        monkeypatch.setenv(internal_name, "12G")  # container-side
-        monkeypatch.setenv(wrapper_name, "4G")  # host .env side
+        edgeguard._doctor_memory_check()
 
-        # Use the render iteration logic inline (matches what
-        # _doctor_memory_check does at the render site).
-        raw = None
-        for candidate in heap_row["env_vars"]:
-            import os
-
-            val = os.environ.get(candidate)
-            if val:
-                raw = val
-                break
-        assert raw == "12G", f"internal name should win; got {raw!r}"
+        (heap,) = [line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("Neo4j heap")]
+        assert heap.split()[2] == shown, heap
 
 
 # ===========================================================================
@@ -163,7 +166,7 @@ def _import_dag_module():
 
     from stub_cleanup import dag_module_import
 
-    spec = importlib.util.spec_from_file_location("_dag_module_for_test", "dags/edgeguard_pipeline.py")
+    spec = importlib.util.spec_from_file_location("_dag_module_for_test", ROOT / "dags" / "edgeguard_pipeline.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     with dag_module_import():
@@ -310,7 +313,7 @@ class TestBaselineCleanConsumptionUsesSharedHelper:
     def test_baseline_clean_uses_shared_truthy_helper(self):
         """Source-pin: ``_baseline_clean`` MUST call
         ``_is_truthy_conf_value`` for the fresh_baseline parse."""
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("def _baseline_clean(")
         assert idx > 0
@@ -355,7 +358,7 @@ class TestBaselineCleanWiresFailFast:
     removal in a future refactor."""
 
     def test_baseline_clean_calls_fail_fast_helper(self):
-        with open("dags/edgeguard_pipeline.py") as fh:
+        with open(ROOT / "dags/edgeguard_pipeline.py") as fh:
             src = fh.read()
         idx = src.find("def _baseline_clean(")
         assert idx > 0
@@ -392,7 +395,7 @@ class TestDocsDocumentEnvVarMapping:
         dbms-vs-server convention so operators know the .env key names
         aren't arbitrary. Without this, the next doc reader will
         'correct' the compose file back to the single-underscore form."""
-        with open("docs/MEMORY_TUNING.md") as fh:
+        with open(ROOT / "docs/MEMORY_TUNING.md") as fh:
             content = fh.read()
         # The Cross-Checker audit fix — both the mapping rules AND the
         # wrapper-variable-recommendation must be present

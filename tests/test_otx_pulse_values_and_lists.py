@@ -465,6 +465,25 @@ def test_a_pulse_whose_lists_are_null_is_processed_with_empty_copies():
     assert all(record[field] == [] for field in LISTS)
 
 
+def test_what_a_pulse_states_of_one_indicator_reaches_the_item_of_the_sync(caplog):
+    """OTX states per indicator what it does (``role``) and whether it is still active. Both travel in the
+    attribute's comment with the pulse id; the graph shows no role for one lost on the way."""
+    pulse = _by_id(CASE_PULSE)
+    given = {k: v for k, v in pulse["indicators"][0].items() if k not in ("indicator", "type")}
+    pulse["indicators"] = [
+        {**given, "type": "IPv4", "indicator": "198.51.100.7", "role": "command_and_control", "is_active": 0},
+        {**given, "type": "IPv4", "indicator": "198.51.100.8", "role": None, "is_active": 1},
+    ]
+    misp = _Misp()
+    run = _collect(_Otx([_subscribed(pulse)]), {}, caplog, limit=None, baseline=True, writer=_real_writer(misp))
+    assert run.status["success"] is True
+    items = {i["value"]: i for i in (_synced(a, n) for n, a in enumerate(_indicators_in(misp)))}
+    assert {v: (i["pulse_id"], i["indicator_role"] or "", bool(i["is_active"])) for v, i in items.items()} == {
+        "198.51.100.7": (CASE_PULSE, "command_and_control", False),
+        "198.51.100.8": (CASE_PULSE, "", True),
+    }
+
+
 # --------------------------------------------------------------------------- amber, red and unknown TLP
 
 

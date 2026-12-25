@@ -13,7 +13,10 @@ not answer at all (the fourth try met the breaker the third had opened). VirusTo
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import json
+import pkgutil
 import sys
 import time
 from pathlib import Path
@@ -27,6 +30,7 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+import collectors  # noqa: E402
 import config  # noqa: E402
 from collector_failure_alerts import is_transient_external_error  # noqa: E402
 from collectors import (  # noqa: E402
@@ -37,7 +41,9 @@ from collectors import (  # noqa: E402
     finance_feed_collector,
     global_feed_collector,
     mitre_collector,
+    nvd_collector,
     otx_collector,
+    vt_collector,
 )
 from resilience import CircuitBreaker  # noqa: E402
 
@@ -132,14 +138,16 @@ EMPTY_LISTS: Dict[str, Any] = {
 
 @pytest.fixture
 def web(monkeypatch):
-    """``requests`` answers ``web["answer"]`` to every request; fresh breakers, no waiting, no state files."""
-    box: Dict[str, Any] = {"answer": None, "calls": 0}
+    """``requests`` answers ``web["first"]`` one by one, then ``web["answer"]`` to every request; fresh breakers, no
+    waiting, no state files."""
+    box: Dict[str, Any] = {"first": [], "answer": None, "calls": 0}
 
     def request(self, method, url, **_kwargs):
         box["calls"] += 1
-        if isinstance(box["answer"], Exception):
-            raise box["answer"]
-        return box["answer"]
+        answer = box["first"].pop(0) if box["first"] else box["answer"]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     monkeypatch.setattr(requests.sessions.Session, "request", request)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
@@ -181,6 +189,97 @@ def test_an_outage_is_never_a_run_that_found_nothing(web, feed, answer):
     collector = FEEDS[feed]()
     assert _outcome(collector) in ("failed", "outage")
     assert web["calls"] >= 1, "the source was asked"
+
+
+# Without ThreatFox, whose collector still gives an empty list for an outage here.
+@pytest.mark.parametrize("answer", ["read timeout", "connection refused", "HTTP 503", "a maintenance page"])
+@pytest.mark.parametrize("feed", sorted(set(FEEDS) - {"threatfox"}))
+def test_a_caller_that_asks_for_the_items_gets_the_error(web, feed, answer):
+    """``push_to_misp=False`` returns the items instead of a status. An empty list, or a status in its place, would
+    read as "nothing new today"."""
+    web["answer"] = OUTAGES[answer]
+    collector = FEEDS[feed]()
+    if feed == "otx":
+        collector.check_service_available = lambda: True  # the outage starts after the check
+    with pytest.raises((requests.exceptions.RequestException, RuntimeError, ValueError)):
+        collector.collect(push_to_misp=False)
+    assert web["calls"] >= 1, "the source was asked"
+
+
+# The two sources that are asked window by window and hash by hash: the step that asks, and what it needs before.
+STEPS: Dict[str, Any] = {
+    "nvd": (nvd_collector.NVDCollector, "_collect_incremental", {"check_service_available": True}),
+    "virustotal": (vt_collector.VTCollector, "_lookup_hashes", {"_candidate_hashes": ["a" * 64]}),
+}
+
+
+@pytest.mark.parametrize("feed", STEPS)
+def test_a_caller_that_asks_nvd_or_virustotal_for_the_items_gets_the_error(monkeypatch, tmp_path, feed):
+    cls, step, before = STEPS[feed]
+    monkeypatch.setenv("EDGEGUARD_CHECKPOINT_DIR", str(tmp_path))
+    monkeypatch.setattr(nvd_collector, "NVD_CIRCUIT_BREAKER", CircuitBreaker("nvd_test", failure_threshold=3))
+    collector = cls(misp_writer=_writer())
+    collector.api_key = KEY
+    for name, value in before.items():
+        monkeypatch.setattr(collector, name, MagicMock(return_value=value))
+    asked = MagicMock(side_effect=KeyError("an answer nobody expected"))
+    monkeypatch.setattr(collector, step, asked)
+    with pytest.raises(KeyError):
+        collector.collect(push_to_misp=False)
+    assert asked.call_count == 1
+    status = collector.collect(push_to_misp=True)
+    assert status["success"] is False and "KeyError" in status["error"]
+
+
+def _collectors() -> set:
+    """Every class of ``src/collectors`` with a ``collect`` that can push to MISP."""
+    found = set()
+    for module in pkgutil.iter_modules(collectors.__path__, "collectors."):
+        for _name, cls in inspect.getmembers(importlib.import_module(module.name), inspect.isclass):
+            collect = getattr(cls, "collect", None)
+            if cls.__module__ == module.name and collect and "push_to_misp" in inspect.signature(collect).parameters:
+                found.add(cls)
+    return found
+
+
+def test_every_collector_is_asked_here():
+    """A new collector joins ``FEEDS`` (or ``STEPS``), so that an outage of its source is tried as well."""
+    asked = {type(build()) for build in FEEDS.values()} | {cls for cls, _step, _before in STEPS.values()}
+    # The two placeholders ask no source.
+    assert {cls.__name__ for cls in _collectors() - asked} == {
+        "EnergyPlaceholderCollector",
+        "HealthcarePlaceholderCollector",
+    }
+
+
+@pytest.mark.parametrize("answer", ["read timeout", "connection refused", "HTTP 500", "HTTP 404", "HTTP 302"])
+def test_otx_that_answers_the_health_check_and_not_the_list_is_a_failure(web, answer):
+    """OTX is asked twice: a run whose health check passes and whose list request fails has collected nothing."""
+    web["first"] = [_answer(200, EMPTY_LISTS["otx"])]
+    web["answer"] = OUTAGES[answer]
+    assert _outcome(FEEDS["otx"]()) in ("failed", "outage")
+    assert web["first"] == [] and web["calls"] >= 2, "the list was asked for"
+
+
+# The breaker of CISA: ``TestCisaBreaker``.
+BREAKERS = {
+    "mitre": (mitre_collector, "MITRE_CIRCUIT_BREAKER"),
+    "otx": (otx_collector, "OTX_CIRCUIT_BREAKER"),
+    "threatfox": (global_feed_collector, "THREATFOX_CIRCUIT_BREAKER"),
+    "urlhaus": (global_feed_collector, "URLHAUS_CIRCUIT_BREAKER"),
+}
+
+
+@pytest.mark.parametrize("feed", BREAKERS)
+def test_an_open_breaker_is_a_failed_run(web, feed):
+    """A source that is not asked was not collected: a success would stamp it as collected while it is down."""
+    collector = FEEDS[feed]()
+    for _failure in range(3):
+        getattr(*BREAKERS[feed]).record_failure()
+    status = collector.collect(push_to_misp=True)
+    assert web["calls"] == 0, "no request while the breaker is open"
+    assert status["success"] is False and not status.get("skipped")
+    assert "circuit breaker" in status["error"].lower()
 
 
 @pytest.mark.parametrize("feed", ["feodo", "malwarebazaar", "sslbl", "urlhaus"])

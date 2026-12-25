@@ -1035,7 +1035,7 @@ The `default_args` dict must include `on_success_callback` pointing to `_on_task
 
 ### Neo4j merge return values must be checked before incrementing stats
 
-In `src/run_misp_to_neo4j.py`, every call to `merge_indicator()`, `merge_cve()`, `merge_malware()`, `merge_actor()`, `merge_technique()` must check the boolean return value before incrementing the stats counter. Flag any pattern like:
+In `src/run_misp_to_neo4j.py`, every call to `merge_cve()`, `merge_malware()`, `merge_actor()`, `merge_technique()` must check the boolean return value before incrementing the stats counter. Flag any pattern like:
 ```python
 self.neo4j.merge_malware(item, ...)
 self.stats["malware_synced"] += 1  # BUG: not checking return value

@@ -14,24 +14,31 @@ Comprehensive test suite for the audit-driven first_seen restoration:
    every Cypher template that PR (S5) touched; they survive future
    refactors.
 
-4. **Baseline + incremental scenarios** — the user's explicit constraint
-   that first_imported_at uses ON CREATE only (never overwritten on
-   re-touch), MIN semantics for first_seen_at_source on multi-source
-   merges, MAX semantics for last_seen_at_source.
+4. **A source whose dates do not count** — OTX dates the pulse, so the
+   extractor gives nothing for it.
 
-5. **GraphQL schema pins** — the new fields are exposed on every relevant
-   type and resolved correctly.
+5. **GraphQL schema pins** — no node type exposes or resolves the dates,
+   which are per source and live on the edge.
 """
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import os
+import pkgutil
 import sys
 from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
+
+import pytest
 
 _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
+
+import collectors  # noqa: E402
+import source_registry  # noqa: E402
 
 
 def _code_only(text: str) -> str:
@@ -73,60 +80,30 @@ def test_reliable_source_allowlist_includes_all_canonical_sources():
         assert is_reliable_first_seen_source(src), f"{src!r} must be on the reliable allowlist"
 
 
-def test_collector_emitted_tags_match_allowlist():
-    """PR (S5) (bugbot MED): every tag a collector actually
-    emits MUST be on the reliable-first-seen allowlist (or be on the
-    intentional-exclude list). Bugbot caught the
-    ``SOURCE_TAGS["cisa"] == "cisa_kev"`` mismatch in commit
-    ac25b07 — the CISA collector emits ``"cisa_kev"`` but the
-    allowlist only had ``"cisa"``, making the entire CISA
-    source-truthful passthrough dead at runtime.
+def _collectors():
+    """Every collector of the package except the placeholders, which collect nothing."""
+    for module in pkgutil.iter_modules(collectors.__path__):
+        loaded = importlib.import_module(f"collectors.{module.name}")
+        for name, cls in inspect.getmembers(loaded, inspect.isclass):
+            if not name.endswith("Collector") or cls.__module__ != loaded.__name__:
+                continue
+            takes_writer = "misp_writer" in inspect.signature(cls).parameters
+            collector = cls(misp_writer=MagicMock()) if takes_writer else cls()
+            if not str(getattr(collector, "source_name", "")).endswith("_placeholder"):
+                yield collector
 
-    This test enumerates every tag string that the live collectors
-    pass to the MISPWriter handoff and asserts each one is decisively
-    classified — either reliable (allowlisted) or intentionally
-    excluded. New collectors / tag renames will fail this test
-    until the allowlist is updated, surfacing the bug before
-    deploy instead of after.
-    """
+
+def test_collector_emitted_tags_match_allowlist():
+    """The dates of a source count only when the tag its collector writes is one the registry knows: under a renamed
+    or unregistered tag every date of the source is dropped, and its items show the import date only."""
     from source_truthful_timestamps import is_reliable_first_seen_source
 
-    # Static enumeration of every tag a collector emits. Source: grep
-    # ``self.tag = ... | "tag":`` across src/collectors/*.py. If this
-    # list goes stale, the test fails.
-    collector_emitted_tags = {
-        "nvd",  # nvd_collector
-        "cisa_kev",  # cisa_collector (via SOURCE_TAGS["cisa"])
-        "cisa_ics",  # cisa_ics_collector (SOURCE_ID) — flag-guarded, 2026-10
-        "mitre_attck",  # mitre_collector (via SOURCE_TAGS["mitre"])
-        "virustotal",  # virustotal_collector + vt_collector
-        "abuseipdb",  # abuseipdb_collector
-        "threatfox",  # global_feed_collector
-        "urlhaus",  # global_feed_collector
-        "feodo_tracker",  # finance_feed_collector
-        "ssl_blacklist",  # finance_feed_collector
-        "malwarebazaar",  # global_feed_collector (MalwareBazaarCollector) — flag-guarded, 2026-10
-        # Intentionally excluded from the reliable allowlist:
-        "alienvault_otx",  # otx_collector — pulse-publish-date, not IOC first-seen
-        "misp",  # misp_collector — pipeline metadata
-    }
-    intentionally_excluded = {"alienvault_otx", "misp"}
-
-    for tag in collector_emitted_tags:
-        is_reliable = is_reliable_first_seen_source(tag)
-        if tag in intentionally_excluded:
-            assert not is_reliable, (
-                f"{tag!r} is on the EXCLUDE list but somehow ended up on the reliable allowlist — that's a logic bug"
-            )
-        else:
-            assert is_reliable, (
-                f"Collector emits {tag!r} but it's NOT on the reliable "
-                "first-seen allowlist. The source-truthful extractor will "
-                "return (None, None) for ALL data from this collector, "
-                "silently dropping the canonical first-observed timestamp. "
-                "Add it to _RELIABLE_FIRST_SEEN_SOURCES in "
-                "src/source_truthful_timestamps.py."
-            )
+    tags = {getattr(collector, "tag", None) or collector.source_name for collector in _collectors()}
+    registered = {source.canonical_id for source in source_registry.all_sources()}
+    assert tags - registered == set(), "a collector writes a tag the registry does not hold"
+    assert registered - tags == {"coreideas", "misp_galaxy", "stix_import"}, "imported by hand, no collector"
+    # OTX dates the pulse, not the indicator; MISP dates its own records.
+    assert {tag for tag in tags if not is_reliable_first_seen_source(tag)} == {"alienvault_otx", "misp"}
 
 
 def test_unreliable_sources_excluded_from_allowlist():
@@ -365,6 +342,9 @@ def test_edge_cypher_wraps_source_reported_with_datetime_and_min_max_case():
         "(Cypher AND is not guaranteed to short-circuit across versions)"
     )
     assert "item.last_seen_at_source IS NULL" in block
+    # A node has several sources, each with its own dates, so the node itself takes neither.
+    node = block[: block.index("MATCH (s:Source")]
+    assert "n.first_seen_at_source" not in node and "n.last_seen_at_source" not in node
 
 
 def test_campaign_builder_aggregates_per_source_edges_via_traversal():
@@ -647,51 +627,6 @@ def test_mispwriter_all_entity_paths_forward_first_seen_and_last_seen():
     )
 
 
-def test_graphql_node_types_do_not_expose_source_truthful_fields_anymore():
-    """PR (S5) (architecture redesign) regression pin.
-
-    Per-source timestamps live on the SOURCED_FROM edge — they are NO
-    LONGER node properties. The 7 GraphQL types (CVE / Vulnerability /
-    Indicator / ThreatActor / Malware / Technique / Tactic / Tool)
-    MUST NOT expose ``first_seen_at_source`` / ``last_seen_at_source``
-    as direct fields, because exposing them would either:
-      a) Require an N+1 edge-aggregate query per resolver hit (perf), or
-      b) Lie about a single value when the truth is per-source.
-
-    Consumers that need per-source detail should query the edges
-    directly. Consumers that need an aggregate should use
-    ``first_imported_at`` / ``last_updated`` (DB-local, accurate).
-    """
-    path = os.path.join(_SRC, "graphql_schema.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    classes_with_timestamps = (
-        "class CVE:",
-        "class Vulnerability:",
-        "class Indicator:",
-        "class ThreatActor:",
-        "class Malware:",
-        "class Technique:",
-        "class Tactic:",
-        "class Tool:",
-        "class Campaign:",
-        "class ThreatReport:",  # 2026-11-28
-        "class VulnerabilityAdvisory:",
-    )
-    for cls in classes_with_timestamps:
-        start = src.find(cls)
-        if start < 0:
-            continue
-        next_class = src.find("\nclass ", start + 1)
-        body = src[start:next_class] if next_class > 0 else src[start:]
-        assert "first_seen_at_source: Optional" not in body, (
-            f"{cls} MUST NOT expose first_seen_at_source — the field was "
-            "moved off the node onto the SOURCED_FROM edge in the "
-            "PR (S5) architecture redesign"
-        )
-        assert "last_seen_at_source: Optional" not in body, f"{cls} MUST NOT expose last_seen_at_source — moved to edge"
-
-
 def test_mispwriter_vulnerability_path_passes_first_seen_and_last_seen():
     """PR (S5) (bugbot MED) regression pin.
 
@@ -738,114 +673,34 @@ def test_mispwriter_vulnerability_path_passes_first_seen_and_last_seen():
     assert "last_seen" not in attr2
 
 
-def test_virustotal_demo_mode_is_deleted():
-    """PR (S5) regression pin.
+@pytest.mark.parametrize(
+    "date, first_seen",
+    [
+        ({"published": "2026-12-18T10:15:09.143"}, "2026-12-18T10:15:09.143000+00:00"),
+        ({"published": ""}, None),
+        ({}, None),
+    ],
+    ids=["dated, in UTC without saying so", "empty", "missing"],
+)
+def test_an_nvd_record_is_first_seen_when_nvd_published_it(date, first_seen):
+    """Without a publication date the item has none: the time of the run would reach the graph as NVD's claim."""
+    from collectors.nvd_collector import NVDCollector
 
-    The VirusTotal collector previously shipped ``_collect_demo_data`` —
-    a fallback that returned 3 hardcoded hashes (EICAR + demo SHAs)
-    tagged ``virustotal`` with wall-clock NOW ``first_seen``. Since
-    the VT v3 Intelligence API pipeline (``_collect_from_files``) is
-    the real production collector, the demo method served no
-    production purpose and risked poisoning the graph with fake
-    intelligence if a dev piped the output through MISPWriter
-    (``virustotal`` is on the reliable source-truthful allowlist).
-
-    The fix is NOT to null out ``first_seen`` — the fix is to delete
-    the demo method entirely. Airflow + enrichment callers already
-    skip correctly when the API key is absent; non-Airflow callers
-    now get an empty list and a warning log pointing to the VT
-    signup URL. Production behaviour is unchanged; dev callers who
-    relied on the demo hashes should set ``VIRUSTOTAL_API_KEY`` to
-    run the real collector.
-
-    This test asserts the method is GONE and that no code path can
-    emit wall-clock NOW under the ``virustotal`` tag.
-    """
-    path = os.path.join(_SRC, "collectors", "virustotal_collector.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "def _collect_demo_data" not in src, (
-        "_collect_demo_data must be DELETED — the VT pipeline is the real "
-        "production collector; the demo method was a legacy dev shortcut "
-        "that risked poisoning Indicator.first_seen_at_source with "
-        "wall-clock NOW under the reliable ``virustotal`` tag"
-    )
-    assert "_collect_demo_data" not in src, "No code path may reference _collect_demo_data (method deleted)"
+    item = NVDCollector(misp_writer=MagicMock())._vulnerability_item({"cve": {"id": "CVE-2099-10001", **date}})
+    assert item["first_seen"] == item["published"] == first_seen
 
 
-def test_nvd_collector_does_not_inject_wall_clock_first_seen():
-    """PR (S5) + PR-M2 §4-F1.5 regression pin.
+@pytest.mark.parametrize(
+    "date, first_seen",
+    [({"dateAdded": "2026-12-18"}, "2026-12-18"), ({"dateAdded": ""}, None), ({}, None)],
+    ids=["dated", "empty", "missing"],
+)
+def test_a_kev_entry_is_first_seen_when_cisa_added_it(date, first_seen):
+    """Without ``dateAdded`` the item has no date: the time of the run would reach the graph as CISA's claim."""
+    from collectors.cisa_collector import CISACollector
 
-    Same bug class as the AbuseIPDB + CISA wall-clock-NOW fallbacks —
-    NVD's ``"first_seen": published_str or datetime.now(...).isoformat()``
-    would poison ``Vulnerability.first_seen_at_source`` with sync
-    wall-clock NOW whenever NVD's ``published`` was empty.
-
-    PR-M2 §4-F1.5 (defense in depth): the field is now derived via
-    ``published_iso = coerce_iso(published_str)`` at the producer
-    boundary, so any naive ISO from NVD (``"2023-05-09T15:15:10.897"``
-    without offset) is canonicalized to tz-aware UTC BEFORE flowing
-    downstream — closing the Neo4j-parses-as-server-local TZ shift.
-    The honest-NULL contract is preserved: ``coerce_iso`` returns
-    ``None`` for empty / invalid input by contract, so no ``or None``
-    tail is needed (Bugbot round 3 LOW: removing the redundant tail).
-
-    This test pins both invariants:
-      (1) the producer hygiene step (``coerce_iso(published_str)``
-          — bare, no ``or None``)
-      (2) the honest-NULL emission (item's ``first_seen`` is the
-          canonicalized value, which is None when source was empty)
-    """
-    path = os.path.join(_SRC, "collectors", "nvd_collector.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    # (1) Producer hygiene: published_str passes through coerce_iso (bare)
-    assert "published_iso = coerce_iso(published_str)" in src, (
-        "NVD collector MUST canonicalize ``published_str`` via coerce_iso "
-        "at the producer boundary (PR-M2 §4-F1.5). This injects UTC for "
-        "naive ISO inputs, preventing Neo4j from parsing them as server-local."
-    )
-    # Negative pin: the redundant ``or None`` tail must NOT reappear
-    # (coerce_iso already returns None on bad input per contract)
-    assert "coerce_iso(published_str) or None" not in src, (
-        "redundant ``or None`` after coerce_iso is dead code — coerce_iso "
-        "already returns None on empty / invalid input per its documented "
-        "contract. Bugbot round 3 caught this."
-    )
-    # (2) Honest-NULL emission: the item's first_seen is the canonicalized
-    # value (which is None when published_str was empty)
-    assert '"first_seen": published_iso' in src, (
-        "NVD collector first_seen MUST be the coerce_iso-canonicalized "
-        "``published_iso`` (which is None when source provided nothing) "
-        "— never wall-clock NOW. See docs/TIMESTAMPS.md Invariant 1."
-    )
-
-
-def test_cisa_collector_does_not_inject_wall_clock_first_seen():
-    """PR (S5) (bugbot MED follow-on) regression pin.
-
-    The CISA collector previously had
-    ``"first_seen": date_added or datetime.now(...).isoformat()`` —
-    the wall-clock fallback poisoned ``Vulnerability.first_seen_at_source``
-    with the sync-run-time NOW for any KEV entry missing ``dateAdded``
-    (rare, but observed). Same bug class as the AbuseIPDB blacklist
-    fix in commit 87d3529. The fix: emit ``None`` when ``dateAdded``
-    is empty so the extractor's MIN logic preserves any prior value
-    instead of overwriting it with NOW.
-    """
-    path = os.path.join(_SRC, "collectors", "cisa_collector.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "datetime.now(timezone.utc).isoformat()" not in (
-        src.split('"first_seen"')[1].split('"last_updated"')[0] if '"first_seen"' in src else ""
-    ), (
-        "CISA collector first_seen MUST NOT fall back to wall-clock NOW — "
-        "use 'date_added or None' so the source-truthful extractor preserves "
-        "any prior value via MIN logic"
-    )
-    assert '"first_seen": date_added or None' in src, (
-        "CISA collector MUST emit None when dateAdded is empty (not wall-clock NOW)"
-    )
+    item = CISACollector(misp_writer=MagicMock())._kev_item({"cveID": "CVE-2099-10001", **date})
+    assert item["first_seen"] == first_seen
 
 
 def test_coerce_iso_is_single_source_of_truth():
@@ -878,62 +733,9 @@ def test_coerce_iso_is_single_source_of_truth():
     )
 
 
-def test_stix_sighting_emission_env_var_name_is_documented():
-    """The opt-in Sighting SRO emission env var name must remain
-    DOCUMENTED in the module so future implementers can find the
-    reserved name, even though the variable itself is not assigned
-    today (follow-up PR will reintroduce + implement the consumer).
-
-    PR (S5) (bugbot LOW): the previously-defined
-    ``_EMIT_SIGHTINGS = os.environ.get(...)`` was unused at module
-    level — bugbot correctly flagged it as dead code. The env-var
-    name stays in a comment so it isn't accidentally re-used for
-    another purpose; the implementation lands in a separate PR.
-    """
-    path = os.path.join(_SRC, "stix_exporter.py")
-    with open(path) as fh:
-        src = fh.read()
-    assert "EDGEGUARD_STIX_EMIT_SIGHTINGS" in src, (
-        "stix_exporter must keep the reserved env-var name documented "
-        "(in a comment) so the follow-up Sighting-SRO implementation "
-        "PR can find + reuse it"
-    )
-
-
 # ===========================================================================
 # 3. Cypher source-grep pins — MIN/MAX CASE clauses present
 # ===========================================================================
-
-
-def test_merge_indicators_batch_writes_source_reported_to_edge():
-    """PR (S5) (architecture redesign) regression pin.
-
-    The Indicator batch UNWIND writes per-source timestamps to the
-    SOURCED_FROM edge (not to the node). MIN/MAX CASE with AND-guard +
-    datetime() wrapper, all on the EDGE properties.
-    """
-    path = os.path.join(_SRC, "neo4j_client.py")
-    with open(path) as fh:
-        src = fh.read()
-    # Find the indicator batch block (full Cypher string ends at """)
-    start = src.find("MERGE (n:Indicator")
-    end = src.find('"""', start)
-    block = src[start:end]
-    # Per-source timestamps must be on the edge
-    assert "r.source_reported_first_at" in block, "edge must carry source_reported_first_at"
-    assert "r.source_reported_last_at" in block, "edge must carry source_reported_last_at"
-    assert "datetime(item.first_seen_at_source) < r.source_reported_first_at" in block, (
-        "MIN logic on edge missing or datetime() wrapper dropped"
-    )
-    assert "datetime(item.last_seen_at_source) > r.source_reported_last_at" in block, (
-        "MAX logic on edge missing or datetime() wrapper dropped"
-    )
-    # And the node MUST NOT carry these fields anymore
-    node_only_block = block[: block.find("MATCH (s:Source")]
-    assert "n.first_seen_at_source" not in node_only_block, (
-        "Node must NOT write first_seen_at_source — moved to edge in architecture redesign"
-    )
-    assert "n.last_seen_at_source" not in node_only_block, "Node must NOT write last_seen_at_source"
 
 
 def test_upsert_sourced_relationship_writes_source_reported_with_min_max_case():
@@ -945,8 +747,6 @@ def test_upsert_sourced_relationship_writes_source_reported_with_min_max_case():
     so we use nested CASE for explicit control-flow)."""
     # 2026-11: the statement is built by ``_sourced_from_upsert_clauses``, shared with the batched CVE
     # write; checked here as ``_upsert_sourced_relationship`` sends it.
-    from unittest.mock import MagicMock
-
     import neo4j_client
 
     client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
@@ -1000,27 +800,8 @@ def test_first_imported_at_only_set_on_create():
 
 
 # ===========================================================================
-# 4. Baseline + incremental scenario validation (extractor-level)
+# 4. A source whose dates do not count
 # ===========================================================================
-
-
-def test_baseline_then_incremental_preserves_min_first_seen():
-    """User's explicit constraint: baseline writes 2019, incremental
-    re-touches → 2019 must win (MIN preserves)."""
-    from source_truthful_timestamps import extract_source_truthful_timestamps
-
-    # Baseline pull on day 1 — NVD says published=2019-01-15
-    attr_baseline = {"first_seen": "2019-01-15T00:00:00+00:00"}
-    fs1, _ = extract_source_truthful_timestamps(attr_baseline, "nvd")
-
-    # Incremental pull tomorrow — NVD says published=2019-01-15 (same)
-    attr_incremental = {"first_seen": "2019-01-15T00:00:00+00:00"}
-    fs2, _ = extract_source_truthful_timestamps(attr_incremental, "nvd")
-
-    assert fs1 == fs2 == "2019-01-15T00:00:00+00:00", (
-        "Same NVD CVE re-imported must produce same first_seen_at_source. "
-        "Cypher MIN logic then preserves the value across writes."
-    )
 
 
 def test_extraction_returns_none_for_otx_even_with_first_seen():
@@ -1068,38 +849,3 @@ def test_graphql_resolvers_no_longer_populate_node_level_source_truthful():
         "the field lives on the SOURCED_FROM edge now"
     )
     assert "last_seen_at_source=str(" not in src
-
-
-# ===========================================================================
-# 6. Documentation / migration runbook present
-# ===========================================================================
-
-
-def test_migration_doc_exists():
-    """Operators need the migration runbook to verify their deploy.
-
-    PR (S5) (architecture redesign): doc was rewritten for
-    the edge model. Assertions updated to match the new content
-    sections.
-    """
-    path = os.path.join(os.path.dirname(__file__), "..", "migrations", "2026_04_first_seen_at_source.md")
-    assert os.path.exists(path), "migrations/2026_04_first_seen_at_source.md must ship with this PR"
-    with open(path) as fh:
-        body = fh.read().lower()
-    # Key sections must be present
-    assert "reliable-source allowlist" in body
-    assert "verification queries" in body
-    # PR (S5) (user-driven): pre-release framework — no
-    # migration script. Doc explicitly says "no migration / backfill
-    # needed" because the deprecated node-level fields never shipped
-    # to any production graph and the honest behavior on dev / staging
-    # is NULL on the edge until a real source claim arrives.
-    assert "no migration" in body or "no backfill" in body, (
-        "doc must explicitly state that no migration is needed (pre-release)"
-    )
-    # Edge-model specifics
-    assert "sourced_from" in body, "edge label must be referenced"
-    assert "source_reported_first_at" in body, "new edge property must be documented"
-    assert "first_imported_at" in body
-    # Operator FAQ section + consumer migration table
-    assert "operator faq" in body

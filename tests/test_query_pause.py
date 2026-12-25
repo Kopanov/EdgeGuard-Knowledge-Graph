@@ -1,33 +1,29 @@
-"""PR #40 regression pins for the "kill the sleeps" performance fix.
+"""The pause between two writes to Neo4j (``query_pause``).
 
-Performance Auditor (proactive audit) Tier S S10 — EdgeGuard had ~30
-hardcoded ``time.sleep(3)`` and ``time.sleep(1)`` sites scattered
-across 4 files (``build_relationships.py``, ``enrichment_jobs.py``,
-``neo4j_client.py`` batch path, ``run_misp_to_neo4j.py`` chunk loop)
-collectively burning **30 minutes to ~3 hours of pure idle time
-per baseline run** (and 5–15 minutes per incremental).
-
-Fix: centralize via ``src/query_pause.py``. Default: NO sleep
-(``EDGEGUARD_QUERY_PAUSE_SECONDS=0``). Operators on memory-
-constrained Neo4j who genuinely need pacing can opt in by setting
-the env var without a code change.
-
-Pins below cover both the helper's own contract AND that no callsite
-re-introduces a hardcoded ``time.sleep(3)`` / ``time.sleep(1)`` in
-the hot batch paths (source-grep regression check).
+By default nothing sleeps: a fixed pause between batches adds hours of idle time to a full sync. An operator whose Neo4j
+is short of memory sets ``EDGEGUARD_QUERY_PAUSE_SECONDS``, so every loop that sends batch after batch has to call the
+pause between two of them, and no loop may sleep on its own.
 """
 
 from __future__ import annotations
 
-import os
+import ast
 import sys
 import time
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-_SRC = os.path.join(os.path.dirname(__file__), "..", "src")
+import pytest
+
+_SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+import build_relationships  # noqa: E402
+import enrichment_jobs  # noqa: E402
+import link_tlp  # noqa: E402
+import query_pause  # noqa: E402
+import run_misp_to_neo4j  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # query_pause helper — direct contract
@@ -35,9 +31,6 @@ if _SRC not in sys.path:
 
 
 def test_query_pause_seconds_default_is_zero(monkeypatch):
-    """Default behavior: env var unset → 0 seconds. This is the WHOLE
-    point of PR #40 — the previous code burned 30min-3h per baseline
-    on hardcoded sleeps that operators couldn't disable."""
     monkeypatch.delenv("EDGEGUARD_QUERY_PAUSE_SECONDS", raising=False)
     from query_pause import query_pause_seconds
 
@@ -77,14 +70,7 @@ def test_query_pause_seconds_negative_treated_as_zero(monkeypatch):
 
 
 def test_query_pause_seconds_inf_clamped_to_max(monkeypatch):
-    """PR #39 commit X (bugbot LOW) regression pin.
-
-    ``EDGEGUARD_QUERY_PAUSE_SECONDS=inf`` would have passed the old
-    ``not (seconds >= 0)`` guard (``inf >= 0`` is True), then
-    ``time.sleep(inf)`` would hang the worker forever — exactly the
-    failure mode the original comment said was prevented. The cap
-    catches this.
-    """
+    """``inf`` is a number to ``float()``; a worker that sleeps for it never comes back."""
     from query_pause import _MAX_PAUSE_SECS, query_pause_seconds
 
     monkeypatch.setenv("EDGEGUARD_QUERY_PAUSE_SECONDS", "inf")
@@ -139,110 +125,62 @@ def test_query_pause_calls_sleep_when_env_set(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Source-grep regression pins — no callsite re-introduces a hardcoded sleep
+# The loops that pause
 # ---------------------------------------------------------------------------
 
 
-def _code_only(text: str) -> str:
-    """Strip comment-only lines so source-grep doesn't false-match
-    historical-fix comments that mention the old pattern."""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+@pytest.fixture
+def events(monkeypatch):
+    """What the loop under test does, in order; ``pause`` for the helper. A sleep of its own fails the test."""
+    happened: list = []
+    for module in (build_relationships, run_misp_to_neo4j):
+        monkeypatch.setattr(module, "query_pause", lambda: happened.append("pause"))
+    monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail(f"slept {seconds} s outside query_pause"))
+    return happened
 
 
-def test_build_relationships_uses_query_pause_not_hardcoded_sleep():
-    """build_relationships.py must use ``query_pause()`` for ALL
-    inter-query pacing — no leftover ``time.sleep(N)`` or
-    ``time.sleep(_INTER_QUERY_PAUSE)`` patterns. The ``_INTER_QUERY_PAUSE``
-    constant itself should be GONE since the env var supersedes it."""
-    path = os.path.join(_SRC, "build_relationships.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "time.sleep(_INTER_QUERY_PAUSE)" not in src, (
-        "build_relationships.py must not call time.sleep(_INTER_QUERY_PAUSE) — "
-        "use query_pause() so EDGEGUARD_QUERY_PAUSE_SECONDS env-gating works"
-    )
-    # Constant should be gone too
-    assert "_INTER_QUERY_PAUSE = 3" not in src, (
-        "_INTER_QUERY_PAUSE constant must be removed in favor of the env-gated query_pause helper"
-    )
-    # And there must be at least one query_pause call (sanity check we didn't drop them all)
-    assert "query_pause()" in src
+def test_the_sync_pauses_between_two_chunks(events, monkeypatch):
+    monkeypatch.setenv("EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE", "2")
+    sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
+    monkeypatch.setattr(sync, "_sync_to_neo4j_chunk", lambda items: events.append(len(items)) or (len(items), 0))
+    items = [{"type": "malware", "name": f"Family{n}", "tag": "alienvault_otx"} for n in range(5)]
+    assert sync.sync_to_neo4j(items) == (5, 0)
+    assert events == [2, "pause", 2, "pause", 1]
+
+
+def test_the_sync_pauses_between_two_pages_of_a_large_event(events, monkeypatch):
+    sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
+    monkeypatch.setattr(sync, "_ATTR_PAGE_SIZE", 1)
+    monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: events.append([i["value"] for i in items]) or (1, 0))
+    values = ("192.0.2.1", "192.0.2.2")
+    attributes = [
+        {"id": str(n), "uuid": f"a-{n}", "type": "ip-dst", "value": value, "Tag": [{"name": "source:AlienVault-OTX"}]}
+        for n, value in enumerate(values, 1)
+    ]
+    event = {"id": "7", "uuid": "e-7", "info": "EdgeGuard-ENERGY-alienvault_otx-indicators-2026-11-01", "Tag": []}
+    assert sync._process_large_event_paged("7", event, attributes) == (2, 0)
+    assert events[:3] == [[values[0]], "pause", [values[1]]]
+
+
+def test_the_relationship_build_pauses_after_each_group_of_writes(events, monkeypatch):
+    """One pause after the node writes and one after the link writes: both write over the whole graph."""
+    br = build_relationships
+    monkeypatch.setattr(br, "Neo4jClient", MagicMock)
+    monkeypatch.setattr(br, "_read_link_levels", lambda client: link_tlp.EMPTY_LINK_LEVELS)
+    monkeypatch.setattr(br, "_revoked_ids_step", lambda client: "ok")
+    monkeypatch.setattr(br, "_otx_node_lists_step", lambda client, params: events.append("node lists") or "ok")
+    monkeypatch.setattr(br, "_compile_nodes_step", lambda client, levels: events.append("nodes") or "ok")
+    monkeypatch.setattr(br, "_compile_kinds_step", lambda client, levels, stats: events.append("links") or 0)
+    br.build_relationships()
+    assert events == ["node lists", "nodes", "pause", "links", "pause"]
 
 
 def test_enrichment_jobs_uses_query_pause_in_hot_paths():
-    """enrichment_jobs.py: the 5 ``time.sleep(3)`` sites must be
-    replaced with ``query_pause()``."""
-    path = os.path.join(_SRC, "enrichment_jobs.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    # Bare time.sleep(3) is the smoking gun
-    assert "time.sleep(3)" not in src, (
-        "enrichment_jobs.py must use query_pause() — bare time.sleep(3) "
-        "burns minutes per enrichment run at production scale"
-    )
-    assert "query_pause()" in src
-
-
-def test_neo4j_client_batch_uses_query_pause_not_sleep_one():
-    """neo4j_client.py: the 10 ``time.sleep(1)`` sites in the
-    former batch link writer were replaced; none may come back. At baseline scale (~880 chunks) this was ~2.7 hours
-    of pure idle time."""
-    path = os.path.join(_SRC, "neo4j_client.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "                time.sleep(1)" not in src, (
-        "neo4j_client.py must use query_pause() — 10 hardcoded time.sleep(1) sites burned ~2.7h per baseline"
-    )
-
-
-def test_run_misp_to_neo4j_chunk_loop_uses_query_pause():
-    """run_misp_to_neo4j.py chunk-pacing sleeps (3 sites) must be env-gated.
-    Note: the rate-limit / retry-cooldown sleeps are a SEPARATE category —
-    those keep their own env vars (event_fetch_throttle, retry_cooldown)
-    because they have semantically different meaning (per-vendor rate limits,
-    not just hot-loop pacing). This test only enforces the chunk-pacing
-    replacements."""
-    path = os.path.join(_SRC, "run_misp_to_neo4j.py")
-    with open(path) as fh:
-        src = fh.read()
-
-    # Locate each chunk-pacing site by its surrounding context line
-    # (the comment string survives through the env-gating refactor)
-    chunk_pacing_markers = [
-        ("Pause between chunks to let Neo4j flush transactions", "Skip delay after the last chunk"),
-        ("Pause between chunks to let Neo4j flush transactions (skip after last chunk)", "if idx < total_chunks"),
-        ("Release page memory and pause before next page", "del page_items"),
-    ]
-    for primary, secondary in chunk_pacing_markers:
-        anchor_idx = src.find(primary)
-        if anchor_idx < 0:
-            # Tolerate header reformatting — fall back to secondary
-            anchor_idx = src.find(secondary)
-        if anchor_idx < 0:
-            continue  # Marker may have been refactored out — skip rather than false-fail
-        # Check the next ~500 chars for query_pause() and absence of time.sleep(3)
-        window = src[anchor_idx : anchor_idx + 500]
-        assert "query_pause()" in window, (
-            f"chunk-pacing site near {primary!r} must call query_pause() — saw: {window[:200]!r}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Documentation pin — env var must be discoverable
-# ---------------------------------------------------------------------------
+    """Read in the source: each loop that sends batch after batch pauses. A new loop adds a pause, and one here."""
+    tree = ast.parse(Path(enrichment_jobs.__file__).read_text(encoding="utf-8"))
+    calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert calls.count("query_pause") == 11 and "time.sleep" not in calls
 
 
 def test_query_pause_module_has_docstring_documenting_env_var():
-    """Future maintainers must see the rationale + the env name.
-    Without this trace, someone "simplifying" the helper by inlining
-    a hardcoded sleep silently re-introduces the audit-flagged bug."""
-    import query_pause
-
-    doc = query_pause.__doc__ or ""
-    assert "EDGEGUARD_QUERY_PAUSE_SECONDS" in doc, (
-        "query_pause module docstring must document the env var name "
-        "so operators can discover it without reading the source"
-    )
-    assert "PR #40" in doc or "Performance Auditor" in doc, (
-        "module docstring must reference the audit finding so the historical rationale is discoverable"
-    )
+    assert "EDGEGUARD_QUERY_PAUSE_SECONDS" in query_pause.__doc__

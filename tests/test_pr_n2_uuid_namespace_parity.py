@@ -230,8 +230,6 @@ class TestSourceContainsRuntimeGuard:
         """``assert`` is stripped by Python's ``-O`` flag — must use
         explicit ``raise``."""
         src = (SRC / "stix_exporter.py").read_text()
-        # Find the parity check region
-        assert "PR-N2" in src
         # Find the guard block
         idx = src.find("EDGEGUARD_STIX_NAMESPACE != _EDGEGUARD_NODE_UUID_NAMESPACE_FOR_PARITY_CHECK")
         assert idx != -1, "Parity check expression missing"

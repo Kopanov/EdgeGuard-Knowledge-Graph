@@ -41,6 +41,7 @@ SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from test_alert_enrichment_demo import _alert, _connected_processor, _Graph, _Result  # noqa: E402
 
 # ===========================================================================
 # A1 — alert_id binding in Query 5
@@ -92,15 +93,26 @@ class TestAlertEnrichmentBindsAlertId:
             "Same regression for the INVOLVES_USER half of the query."
         )
 
-    def test_query_5_passes_alert_id_kwarg(self) -> None:
-        """The Python call site must still pass ``alert_id`` as a
-        kwarg to ``session.run``."""
-        src = self._read()
-        # Find the context_result block
-        assert "context_result = session.run(" in src
-        cr_idx = src.find("context_result = session.run(")
-        block = src[cr_idx : cr_idx + 1000]
-        assert "alert_id=alert.alert_id" in block, "context_result must pass alert_id=alert.alert_id as kwarg"
+    def test_an_alert_gets_its_own_assets_and_users(self) -> None:
+        """Two alerts in the graph, each with an asset and a user: the enrichment names only those of the alert it is
+        for."""
+
+        class TwoAlerts(_Graph):
+            held = {"a-1": ("host-one", "user-one"), "a-2": ("host-two", "user-two")}
+
+            def answer(self, query, params):
+                if "as assets" not in query:
+                    return super().answer(query, params)
+                bound = "Alert {alert_id: $alert_id}" in query
+                found = [self.held[i] for i in self.held if not bound or i == params.get("alert_id")]
+                return _Result(
+                    [{"assets": [{"hostname": h} for h, _ in found], "users": [{"username": u} for _, u in found]}]
+                )
+
+        processor = _connected_processor(TwoAlerts())
+        for alert_id, (host, user) in TwoAlerts.held.items():
+            enrichment = processor.enrich_alert_read_only({**_alert(), "alert_id": alert_id}).enrichment
+            assert (enrichment["assets"], enrichment["users"]) == ([{"hostname": host}], [{"username": user}])
 
 
 # ===========================================================================
@@ -174,43 +186,3 @@ class TestLegacyUsesEdgeTypeFullyRemoved:
             "Use one of the specialized types instead "
             "(EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE / USES_TECHNIQUE):\n" + "\n".join(f"  - {o}" for o in offenders)
         )
-
-
-# ===========================================================================
-# Cross-check: $alert_id parameter is referenced inside the Cypher text
-# ===========================================================================
-
-
-class TestAlertEnrichmentParameterIsActuallyUsed:
-    """A subtle source-level check: verify that the ``alert_id`` kwarg
-    passed to ``session.run`` is ACTUALLY referenced as ``$alert_id``
-    inside the Cypher block immediately preceding the kwarg.
-
-    This catches the original PR-N0 audit finding: the parameter was
-    bound (``alert_id=alert.alert_id``) but the Cypher had no
-    ``$alert_id`` reference. A future regression that reverts the
-    Cypher would re-introduce the cross-contamination silently because
-    the kwarg binding looks correct.
-    """
-
-    def test_alert_id_kwarg_paired_with_dollar_alert_id_in_cypher(self) -> None:
-        src = (SRC / "alert_processor.py").read_text()
-        # Find the context_result block (Query 5)
-        cr_idx = src.find("context_result = session.run(")
-        assert cr_idx != -1, "context_result session.run call missing"
-        # The whole call expression up to its matching close-paren —
-        # use a generous slice; bounded by the next blank line.
-        call_block = src[cr_idx : cr_idx + 1500]
-        # The Cypher itself is delimited by triple quotes
-        first_quote = call_block.find('"""')
-        second_quote = call_block.find('"""', first_quote + 3)
-        cypher = call_block[first_quote + 3 : second_quote]
-        # The cypher MUST contain ``$alert_id`` since the wrapper
-        # passes ``alert_id=alert.alert_id`` as kwarg
-        assert "$alert_id" in cypher, (
-            "Cypher in Query 5 must reference ``$alert_id`` — without this, "
-            "the kwarg is silently unused and the query matches ALL Alerts "
-            "(the cross-contamination bug PR-N1 fixes)."
-        )
-        # And the kwarg call site is present
-        assert "alert_id=alert.alert_id" in call_block

@@ -1,50 +1,12 @@
-"""
-PR-L — tier-1 sequential-execution robustness regression suite.
+"""What keeps the writes to MISP one at a time within a process.
 
-Builds on ``tests/test_pr_f4_tier1_sequential.py`` (which pins the
-baseline DAG's ``bl_cisa >> bl_mitre >> bl_otx >> bl_nvd`` chain and
-the ``ALL_DONE`` trigger-rule rationale). This file pins the **broader
-invariants** that must ALSO hold for the tier-1 serial mitigation to
-actually protect MISP from PHP-FPM exhaustion during a 730-day
-baseline:
+The order of the baseline's collectors is checked on the loaded DAG in ``test_dag_non_blocking_collectors.py``; how
+many collector tasks run at once in the scheduled DAGs is bounded by the collector pool
+(``test_collector_pool.py``). This file checks the rest:
 
-1. **The CLI collection run (`run_pipeline.py`) stays sequential.**
-   It uses a plain Python ``for`` loop over collectors; no
-   ``ThreadPool`` / ``asyncio.gather`` / ``concurrent.futures`` that
-   could re-parallelize writes to MISP. (Its in-process baseline is
-   retired, 2026-11-02.)
-
-2. **`MISPWriter.push_items` has zero internal concurrency primitives.**
-   All write-path fan-out is nested synchronous loops with an explicit
-   inter-batch throttle. A future refactor that adds a ``ThreadPool``
-   here would silently reintroduce the 4-way concurrent MISP writes
-   that caused 14.7% NVD loss on 2026-04-19.
-
-3. **Incremental DAGs do NOT run multiple tier-1 collectors in
-   parallel.** ``edgeguard_daily`` and ``edgeguard_medium_freq``
-   currently DO (``MITRE`` alongside 6 tier-2 in parallel; ``CISA``
-   alongside ``VT`` in parallel). Those paths fire during a 730-day
-   baseline and reintroduce the concurrency pattern PR-F4 was supposed
-   to eliminate. The tests covering this gap are marked
-   ``@pytest.mark.xfail`` with a clear reason + follow-up reference,
-   so CI stays green AND the test suite documents the gap. When the
-   gap is closed, the xfails auto-promote to xpass and CI surfaces
-   that the fix has landed — time to flip the marker off.
-
-4. **`baseline_lock` sentinel coverage under the DAG path.** The
-   retired CLI ``--baseline`` acquired the sentinel; the DAG-triggered
-   baseline did NOT (de-scoped to Issue #57 per
-   ``dags/edgeguard_pipeline.py:2656-2679``). Incremental DAGs check
-   ``baseline_skip_reason()`` which reads a sentinel nothing writes
-   on the DAG path → they do NOT skip during a DAG-triggered 730-day
-   baseline. Marked ``@pytest.mark.xfail`` with the Issue #57 pointer.
-
-The goal: invariants we VERIFIED hold must stay holding; invariants
-we VERIFIED don't hold are documented with an explicit xfail so the
-test suite is the source of truth for "what's robust and what isn't."
-
-See ``docs/flow_audits/`` for the full audit findings that motivated
-these invariants.
+1. The collection run of ``run_pipeline.py`` is a plain loop over the collectors.
+2. ``MISPWriter`` has no concurrency of its own and keeps its pause between batches.
+3. The baseline DAG takes and releases the baseline lock, and the scheduled DAGs read it.
 """
 
 from __future__ import annotations
@@ -156,22 +118,12 @@ class TestPushItemsHasNoInternalConcurrency:
 
 
 # ---------------------------------------------------------------------------
-# 3. Baseline DAG sentinel gap — documented via xfail
+# 3. The baseline lock
 # ---------------------------------------------------------------------------
 
 
 class TestBaselineLockSentinelCoverage:
-    """The CLI ``--baseline`` path acquires the sentinel. The DAG
-    ``edgeguard_baseline`` path does NOT (de-scoped in PR-F2 for the
-    architectural reasons Issue #57 documents). Incremental DAGs
-    check ``baseline_skip_reason()`` → they're skipped during CLI
-    baselines but NOT during DAG baselines.
-
-    Tests that currently hold are asserted normally. The known gap
-    is marked xfail with a clear pointer to Issue #57 — when that
-    lands, this xfail flips to xpass and CI tells us to remove the
-    marker.
-    """
+    """The baseline DAG holds the lock while it runs, and the scheduled DAGs skip their collection meanwhile."""
 
     @pytest.fixture(scope="class")
     def dag_source(self) -> str:
@@ -229,144 +181,7 @@ class TestBaselineLockSentinelCoverage:
 
 
 # ---------------------------------------------------------------------------
-# 4. Incremental DAGs don't run tier-1 collectors in parallel — xfail
-#    documents the current gap
-# ---------------------------------------------------------------------------
-
-
-class TestIncrementalDagsNoTier1Parallel:
-    """PR-F4 sequentialized tier-1 INSIDE the baseline DAG. But other
-    DAGs still run tier-1 collectors. Verification found two gaps:
-
-    - ``edgeguard_daily`` fans MITRE + 6 tier-2 as 7 parallel branches
-      (dags/edgeguard_pipeline.py:1557-1569). MITRE is tier-1.
-    - ``edgeguard_medium_freq`` runs CISA + VT in 2 parallel branches
-      (line 1425). CISA is tier-1.
-
-    Both fire during a 26-hour 730-day baseline. The current test
-    xfails on these; when the gaps are closed (either by sequencing
-    them or pre-pausing them operationally), the xfail flips to xpass.
-
-    Tier-1 task IDs (per PR-F4): ``collect_cisa``, ``collect_mitre``,
-    ``collect_otx``, ``collect_nvd``.
-    """
-
-    @pytest.fixture(scope="class")
-    def dag_source(self) -> str:
-        return _read(DAG_PATH)
-
-    def test_baseline_dag_tier1_is_serial(self, dag_source: str) -> None:
-        """Sanity: the existing baseline-DAG test already covers this,
-        but we re-assert here under the robustness-suite framing.
-
-        PR-L Bugbot round-1 (Low): the boundary marker ``# Tier 2``
-        MUST exist — if it's removed or renamed, ``find`` returns
-        ``-1`` and the regex matches anywhere downstream, making
-        the test pass vacuously. The boundary assertion mirrors the
-        pattern used in ``test_pr_f4_tier1_sequential.py``."""
-        # Find the tier1_core block.
-        start = dag_source.find('with TaskGroup("tier1_core"')
-        assert start > 0, "tier1_core TaskGroup not found in DAG source"
-        end = dag_source.find("# Tier 2", start)
-        assert end > start, (
-            "could not find '# Tier 2' boundary after tier1_core — without "
-            "a valid end boundary, the regex below would match anywhere in "
-            "the rest of the file and pass vacuously"
-        )
-        block = dag_source[start:end]
-        normalized = re.sub(r"\s+", " ", block)
-        assert re.search(
-            r"bl_cisa\s*>>\s*bl_mitre\s*>>\s*bl_otx\s*>>\s*bl_nvd",
-            normalized,
-        ), "baseline DAG tier1_core must stay cisa >> mitre >> otx >> nvd (PR-F4)"
-
-    @pytest.mark.xfail(
-        reason=(
-            "edgeguard_daily fans MITRE + 6 tier-2 collectors as 7 parallel "
-            "branches (dags/edgeguard_pipeline.py:1557-1569). MITRE is a "
-            "tier-1 collector per PR-F4. During a 730-day baseline, this "
-            "daily DAG fires ~1x and reintroduces 7-way concurrent MISP "
-            "writes — the same pattern that caused 14.7% NVD loss on "
-            "2026-04-19. When this gap is closed (sequencing MITRE "
-            "ahead of the tier-2 parallel OR pre-pausing the daily DAG), "
-            "the test will xpass. See docs/flow_audits/01_baseline_sequence.md "
-            "for the broader context."
-        ),
-        strict=True,
-    )
-    def test_edgeguard_daily_does_not_run_mitre_parallel_to_tier2(self, dag_source: str) -> None:
-        """``edgeguard_daily`` MUST NOT schedule ``collect_mitre`` as a
-        sibling of the tier-2 parallel fan-out."""
-        # Find the edgeguard_daily DAG body.
-        daily_idx = dag_source.find('DAG(\n    "edgeguard_daily"')
-        if daily_idx < 0:
-            daily_idx = dag_source.find('DAG("edgeguard_daily"')
-        assert daily_idx > 0, "edgeguard_daily DAG not found"
-        # Next DAG boundary or end-of-file.
-        next_dag = dag_source.find("DAG(", daily_idx + 1)
-        if next_dag < 0:
-            next_dag = len(dag_source)
-        body = dag_source[daily_idx:next_dag]
-        # Look for a parallel-list-form expression that includes
-        # collect_mitre alongside any tier-2 task.
-        tier2_task_ids = {
-            "collect_abuseipdb",
-            "collect_threatfox",
-            "collect_urlhaus",
-            "collect_feodo",
-            "collect_sslblacklist",
-        }
-        # Any ``[..., daily_mitre_task_var, ...]`` list that also
-        # contains a tier-2 task variable indicates parallel tier-1+2.
-        # Strategy: find any list containing multiple task-variable-like
-        # identifiers and check if it mixes a mitre-ish name with a
-        # tier-2-ish name.
-        list_exprs = re.findall(r"\[([^\]]+)\]", body)
-        for expr in list_exprs:
-            has_mitre = "mitre" in expr.lower()
-            has_tier2 = any(t.replace("collect_", "") in expr.lower() for t in tier2_task_ids)
-            assert not (has_mitre and has_tier2), (
-                f"edgeguard_daily has a parallel list mixing MITRE with tier-2: {expr!r}"
-            )
-
-    @pytest.mark.xfail(
-        reason=(
-            "edgeguard_medium_freq runs CISA + VirusTotal in 2-way parallel "
-            "(dags/edgeguard_pipeline.py:1425). CISA is a tier-1 collector. "
-            "Every 4h this reintroduces 2-way concurrent MISP writes. "
-            "Lower volume than the daily-DAG gap but still against PR-F4's "
-            "'one-writer' intent. When CISA is sequenced ahead of VT (or "
-            "the DAG is paused during baselines), this test xpasses. "
-            "See docs/flow_audits/01_baseline_sequence.md."
-        ),
-        strict=True,
-    )
-    def test_edgeguard_medium_freq_does_not_parallel_cisa_and_vt(self, dag_source: str) -> None:
-        """``edgeguard_medium_freq`` MUST NOT schedule ``collect_cisa``
-        (or ``collect_cisa_medium``) in parallel with ``collect_vt``
-        (or ``collect_vt_medium``)."""
-        medium_idx = dag_source.find('DAG(\n    "edgeguard_medium_freq"')
-        if medium_idx < 0:
-            medium_idx = dag_source.find('DAG("edgeguard_medium_freq"')
-        assert medium_idx > 0, "edgeguard_medium_freq DAG not found"
-        next_dag = dag_source.find("DAG(", medium_idx + 1)
-        if next_dag < 0:
-            next_dag = len(dag_source)
-        body = dag_source[medium_idx:next_dag]
-        # Find any list expression with cisa + vt in it.
-        list_exprs = re.findall(r"\[([^\]]+)\]", body)
-        for expr in list_exprs:
-            lower = expr.lower()
-            if "cisa" in lower and "vt" in lower:
-                raise AssertionError(
-                    f"edgeguard_medium_freq runs CISA and VT in parallel: {expr!r} — "
-                    "both are MISP writers; CISA is tier-1; this contradicts PR-F4's "
-                    "'one writer to MISP at a time' intent."
-                )
-
-
-# ---------------------------------------------------------------------------
-# 5. Documentation cross-reference
+# 4. Documentation cross-reference
 # ---------------------------------------------------------------------------
 
 

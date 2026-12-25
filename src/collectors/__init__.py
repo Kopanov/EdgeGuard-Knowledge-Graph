@@ -15,8 +15,7 @@ Available Collectors:
 - MITRECollector: MITRE ATT&CK framework data
 - NVDCollector: National Vulnerability Database
 - OTXCollector: AlienVault Open Threat Exchange
-- VirusTotalCollector: VirusTotal enrichment
-- VTCollector: Alternative VirusTotal collector
+- VTCollector: VirusTotal enrichment of the hashes MISP holds
 - MISPCollector: MISP feed collector
 - MISPWriter: Pushes indicators to MISP
 
@@ -64,7 +63,6 @@ from collectors.nvd_collector import NVDCollector
 
 # Enrichment collectors
 from collectors.otx_collector import OTXCollector
-from collectors.virustotal_collector import VirusTotalCollector
 from collectors.vt_collector import VTCollector
 
 __all__ = [
@@ -81,7 +79,6 @@ __all__ = [
     "NVDCollector",
     # Enrichment
     "OTXCollector",
-    "VirusTotalCollector",
     "VTCollector",
     # Sector-specific
     "EnergyPlaceholderCollector",

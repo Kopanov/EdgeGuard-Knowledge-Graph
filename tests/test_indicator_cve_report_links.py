@@ -20,8 +20,7 @@ of one OTX report node, in the sync's settle and build step 2d); the sync's buil
 per-report caps are gone and the relationship writer has no template for it.
 
 Pinned here: the collector and MISPWriter give both kinds of CVE item their pulse and the sync reads it back (the
-record of the CVE attribute); the builder, a full and a paged sync write no Indicator -> CVE row; the writer drops
-such a row as a type no group writes.
+record of the CVE attribute).
 """
 
 from __future__ import annotations
@@ -93,7 +92,7 @@ PULSE_WITH_CVES: Dict[str, Any] = {
         {"id": 9, "indicator": "CVE-2023-46805", "type": "CVE", "created": "2026-10-16T09:12:45"},
     ],
 }
-# A second pulse of the same day: one indicator, one CVE.
+# A second pulse of the same day: one indicator, one CVE (used by the live tests of these links).
 PULSE_OTHER: Dict[str, Any] = {
     "id": PULSE_B,
     "name": "Citrix NetScaler session hijacking",
@@ -107,17 +106,6 @@ PULSE_OTHER: Dict[str, Any] = {
         {"id": 21, "indicator": "192.0.2.99", "type": "IPv4", "created": "2026-10-16T11:00:00"},
         {"id": 22, "indicator": "CVE-2023-4966", "type": "CVE", "created": "2026-10-16T11:00:00"},
     ],
-}
-A_INDICATORS = {
-    "203.0.113.17",
-    "198.51.100.44",
-    "update-check.example.net",
-    "vpn.portal-sync.example.org",
-    "https://update-check.example.net/dana-na/auth/lastauthserverused.js",
-    "4bc3f6c1d0a5a1c2b7e8f90123456789abcdef0123456789abcdef0123456789",
-    # As the sync parses it; the relationship writer canonicalises the value (lower case) as the
-    # indicator node's MERGE does (TestRelationshipWriter).
-    "0123456789ABCDEF0123456789ABCDEF",
 }
 A_CVES = {"CVE-2024-21887", "CVE-2023-46805", "CVE-2025-0282"}
 
@@ -165,19 +153,6 @@ def _attributes(items: List[Dict[str, Any]], timestamp: str = "1792000000") -> L
         attr["timestamp"] = timestamp
         attrs.append(attr)
     return attrs
-
-
-def _syncer() -> MISPToNeo4jSync:
-    """A sync whose Neo4j writes are recorded: nodes in ``written``, relationship rows in ``rels``."""
-    syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-    syncer.written = []
-    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0))[1]
-    return syncer
-
-
-def _run_event(syncer: MISPToNeo4jSync, attrs: List[Dict[str, Any]]) -> None:
-    syncer.fetch_event_details = lambda event_id: dict(EVENT, Attribute=attrs)
-    syncer._process_single_event(EVENT["id"], EVENT["info"])
 
 
 def _ind(value: str, pulse: Any = PULSE_A, indicator_type: str = "ipv4", **extra) -> Dict[str, Any]:
@@ -276,19 +251,3 @@ class TestCveAttributeCarriesItsPulse:
         parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
         assert not parsed.get("pulse_id")
         assert not parsed.get("report_ids")
-
-
-# ================================================================ 3. the sync, end to end
-class TestSync:
-    """2026-12-19 (S2c): a full, an incremental and a paged sync of the pulses write no Indicator -> CVE row (the
-    link compiler writes the link in the settle), and the relationship writer has no template for one."""
-
-    def test_full_sync_writes_no_indicator_cve_row(self):
-        syncer = _syncer()
-        _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))
-        assert {i.get("cve_id") for i in syncer.written if i.get("type") == "vulnerability"} >= A_CVES
-
-    def test_the_paged_path_writes_none_either(self, monkeypatch):
-        monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 3)
-        syncer = _syncer()
-        _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))

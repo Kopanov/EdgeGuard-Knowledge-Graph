@@ -5,22 +5,13 @@ Six findings from the pre-baseline 7-agent audit's Data-Integrity pass.
 Each is a silent-data-loss or hub-collapse vector that would manifest
 at scale during the 730-day baseline.
 
-## Fix #1 — None-guard on merge_indicator + merge_indicators_batch value
+## Fix #1 — None-guard on the indicator's type and value
 
-Pre-PR-N13, ``merge_indicator({"indicator_type": None, "value": None})``
-canonicalized to ``{"indicator_type": None, "value": None}`` and reached
-Cypher as ``MERGE (i:Indicator {indicator_type: null, value: null})``,
-which collapses EVERY None-keyed row into one sentinel hub node. A
-single malformed OTX pulse at scale (400K indicators/day) could poison
-a production hub node that downstream cross-joins for thousands of
-spurious relationships. ``merge_ip`` / ``merge_host`` already had this
-guard (PR #N, 2025); ``merge_indicator`` did not.
-
-Fix: early reject if ``nonempty_graph_string(value)`` or
-``nonempty_graph_string(indicator_type)`` returns None, with a
-MERGE-REJECT log line. Applied to both the single-item path
-(``merge_indicator``) and the batch path
-(``merge_indicators_batch`` pre-Cypher filter).
+An indicator without a type or a value would reach Cypher as
+``MERGE (i:Indicator {indicator_type: null, value: null})``, which
+collapses EVERY such row into one sentinel hub node.
+``merge_indicators_batch`` rejects it before the statement; tested in
+``test_merge_indicators_batch_counts.py``.
 
 ## Fix #2 — None-guard on merge_technique / merge_tactic / merge_tool
 
@@ -65,7 +56,8 @@ OTX collector emits:
 
 ``run_misp_to_neo4j.py`` pulls the new fields out of the parsed
 meta dicts and promotes them to the item dict that reaches
-``merge_indicator`` / ``merge_cve``.
+``merge_indicators_batch`` / ``merge_cve``. The OTX fields are followed from
+the pulse to the item in ``test_otx_pulse_values_and_lists.py``.
 """
 
 from __future__ import annotations
@@ -82,63 +74,6 @@ if str(SRC) not in sys.path:
 
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n13")
 os.environ.setdefault("MISP_API_KEY", "test-key-pr-n13")
-
-
-# ===========================================================================
-# Fix #1 — merge_indicator None-guard
-# ===========================================================================
-
-
-class TestFix1MergeIndicatorNoneGuard:
-    def test_merge_indicator_rejects_none_value(self, caplog):
-        import logging
-
-        from neo4j_client import Neo4jClient
-
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-
-        with caplog.at_level(logging.WARNING, logger="neo4j_client"):
-            result = client.merge_indicator({"indicator_type": "ipv4", "value": None})
-        assert result is False, "merge_indicator must reject value=None"
-        assert any("MERGE-REJECT" in r.message for r in caplog.records), "must emit [MERGE-REJECT] warning"
-
-    def test_merge_indicator_rejects_empty_value(self):
-        from neo4j_client import Neo4jClient
-
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        for bad in ["", " ", "\t", "\n", "   "]:
-            assert client.merge_indicator({"indicator_type": "ipv4", "value": bad}) is False, (
-                f"must reject whitespace-only value {bad!r}"
-            )
-
-    def test_merge_indicator_rejects_none_type(self):
-        from neo4j_client import Neo4jClient
-
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        for bad in [None, "", "  "]:
-            assert client.merge_indicator({"indicator_type": bad, "value": "203.0.113.5"}) is False, (
-                f"must reject indicator_type={bad!r}"
-            )
-
-    def test_merge_indicators_batch_skips_none_value_rows(self, caplog):
-        """Batch path must filter None/empty BEFORE Cypher — otherwise
-        the UNWIND collapses every None-keyed row into one sentinel."""
-
-        src = (SRC / "neo4j_client.py").read_text()
-        # AST pin: the nonempty_graph_string filter must appear inside
-        # the merge_indicators_batch row loop (surfaced via a MERGE-REJECT
-        # log line).
-        assert 'logger.warning(\n                            "[MERGE-REJECT] merge_indicators_batch:' in src, (
-            "batch path must emit MERGE-REJECT on None/empty value"
-        )
-        # And `nonempty_graph_string(item.get("value"))` must be called.
-        assert 'nonempty_graph_string(item.get("value"))' in src, "batch path must call nonempty_graph_string on value"
-        assert 'nonempty_graph_string(item.get("indicator_type"))' in src, (
-            "batch path must call nonempty_graph_string on indicator_type"
-        )
 
 
 # ===========================================================================
@@ -254,45 +189,3 @@ class TestFix4TfMetaCompletion:
             assert f'item["{field}"] = tf_meta.get("{field}"' in block, (
                 f"run_misp_to_neo4j must rehydrate {field} from TF_META"
             )
-
-
-# ===========================================================================
-# Fix #5 — OTX_META completion
-# ===========================================================================
-
-
-class TestFix5OtxMetaCompletion:
-    def test_otx_meta_includes_new_fields(self):
-        src = (SRC / "collectors" / "misp_writer.py").read_text()
-        idx = src.find('"attack_ids": indicator.get("attack_ids"')
-        assert idx != -1
-        block = src[idx : idx + 3500]
-        for field in ("pulse_id", "indicator_role", "is_active"):
-            assert f'"{field}": indicator.get("{field}"' in block, f"OTX_META must include {field} (Fix #5)"
-
-    def test_otx_meta_rehydration(self):
-        src = (SRC / "run_misp_to_neo4j.py").read_text()
-        # Find the OTX rehydrate block — uses malware_family as anchor
-        idx = src.find('item["malware_family"] = otx_meta.get("malware_family"')
-        assert idx != -1
-        block = src[idx : idx + 2500]
-        for field in ("pulse_id", "indicator_role", "is_active"):
-            assert f'item["{field}"] = otx_meta.get("{field}"' in block, (
-                f"run_misp_to_neo4j must rehydrate {field} from OTX_META"
-            )
-
-
-# ===========================================================================
-# Module import sanity
-# ===========================================================================
-
-
-class TestModuleImportsCleanly:
-    def test_neo4j_client_imports(self):
-        import neo4j_client  # noqa: F401
-
-    def test_misp_writer_imports(self):
-        from collectors import misp_writer  # noqa: F401
-
-    def test_run_misp_to_neo4j_imports(self):
-        import run_misp_to_neo4j  # noqa: F401

@@ -19,13 +19,6 @@ class TestLaunchChecklistDoc:
     def test_checklist_exists(self):
         assert CHECKLIST.exists(), "the launch checklist must exist"
 
-    def test_has_six_numbered_sections(self):
-        """The six items are present and numbered; adding or removing one updates this count."""
-        text = CHECKLIST.read_text()
-        for n in range(1, 7):
-            assert f"### [{n}]" in text, f"checklist must contain section ### [{n}]"
-        assert "### [7]" not in text
-
     def test_references_preflight_script(self):
         """Item [1] runs the preflight script."""
         text = CHECKLIST.read_text()

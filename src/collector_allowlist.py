@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import FrozenSet, Optional, Set
+from typing import FrozenSet, Mapping, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,6 @@ COLLECT_SOURCES_CANONICAL: FrozenSet[str] = frozenset(
         "cisa",
         "mitre",
         "virustotal",
-        "virustotal_enrich",
         "abuseipdb",
         "threatfox",
         "urlhaus",
@@ -36,13 +35,18 @@ COLLECT_SOURCES_CANONICAL: FrozenSet[str] = frozenset(
     }
 )
 
+# Former names of a collector: read as the collector they became, so an allowlist written before the change neither
+# loses the source nor, as a list without one valid name, switches every collector on.
+RETIRED_COLLECTOR_NAMES: Mapping[str, str] = {"virustotal_enrich": "virustotal"}
+
 
 def collect_sources_allowlist_from_env() -> Optional[FrozenSet[str]]:
     """Parse ``EDGEGUARD_COLLECT_SOURCES``.
 
     - Unset or whitespace-only → ``None`` (all collectors enabled).
     - ``none``, ``-``, or ``0`` alone (case-insensitive) → empty frozenset (disable all).
-    - Otherwise comma-separated canonical names; unknown tokens are logged and ignored.
+    - Otherwise comma-separated canonical names; unknown tokens are logged and ignored, a former name
+      (``RETIRED_COLLECTOR_NAMES``) is logged and read as the present one.
     - If non-empty but no valid names remain → ``None`` (fail-open) with warning.
     """
     raw = os.getenv("EDGEGUARD_COLLECT_SOURCES", "")
@@ -58,6 +62,11 @@ def collect_sources_allowlist_from_env() -> Optional[FrozenSet[str]]:
         t = token.strip().lower()
         if not t:
             continue
+        if t in RETIRED_COLLECTOR_NAMES:
+            logger.warning(
+                "EDGEGUARD_COLLECT_SOURCES: the collector %r is gone — reading it as %r", t, RETIRED_COLLECTOR_NAMES[t]
+            )
+            t = RETIRED_COLLECTOR_NAMES[t]
         if t in COLLECT_SOURCES_CANONICAL:
             parts.add(t)
         else:

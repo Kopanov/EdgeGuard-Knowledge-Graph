@@ -271,14 +271,16 @@ class TestAffectedProductsNvdOnly:
         assert node["set_props"]["affected_products"] == extra["affected_products"]
         assert "affected_products" not in node["fill_props"]
 
-    def test_the_guard_is_the_one_line_in_the_list_loop(self):
-        """The rule lives in ``_cve_node_props``'s list loop only (both write paths read it), not in the statement of
-        ``_replace_nvd_owned_cve_data``, which keeps ``affected_products`` among NVD's lists."""
-        import inspect
-
-        source = inspect.getsource(neo4j_client._cve_node_props)
-        assert source.count('if _list_prop == "affected_products" and not from_nvd:') == 1
-        assert "affected_products" in neo4j_client._NVD_OWNED_CVE_LISTS
+    def test_an_nvd_record_without_products_removes_them_on_either_path(self):
+        """A product NVD withdrew must not stay on a node only NVD names, whichever path writes its record."""
+        record = {**_synced("CVE-2025-7223__source:NVD"), "affected_products": []}
+        client, session = _recording_client()
+        assert client._replace_nvd_owned_cve_data("CVE-2025-7223", record) is True
+        ((query,), params) = session.run.call_args
+        rule = "c.affected_products = CASE WHEN nvd_only THEN {} ELSE c.affected_products END"
+        assert rule.format("$affected_products") in query and params["affected_products"] is None
+        row = neo4j_client._prepare_cve_write(record, "nvd")
+        assert row is not None and row["nvd"]["affected_products"] is None
 
 
 class TestCvssVersionNvdWithdrew:

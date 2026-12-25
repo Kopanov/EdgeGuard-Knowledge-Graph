@@ -145,11 +145,6 @@ def test_the_batch_merge_of_a_parsed_misp_attribute_lands_on_the_stored_node(cli
     assert nodes[0]["sourced_from"] == ["alienvault_otx"] and nodes[0]["events"] == ["55"]
 
 
-def test_the_single_item_merge_lands_on_the_stored_node(client, raw_driver):
-    assert client.merge_indicator({"indicator_type": "url", "value": PASTED}, source_id="alienvault_otx")
-    assert [(n["value"], n["stored"]) for n in _url_nodes(raw_driver, STORED)] == [(STORED, True)]
-
-
 def test_a_link_of_the_other_spelling_starts_at_the_stored_node(client, raw_driver):
     # A partner's attribute (no feed tag) in the other spelling, tagged with a malware: its fact is on the stored node,
     # so the link compiler starts the link there.

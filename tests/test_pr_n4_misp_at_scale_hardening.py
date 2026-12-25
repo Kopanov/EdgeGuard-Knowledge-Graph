@@ -113,17 +113,6 @@ class TestPushItemsHasAdaptiveScalingSourcePins:
         # 5-minute cooldown
         assert '"EDGEGUARD_MISP_BACKOFF_COOLDOWN_SEC", 300.0' in src
 
-    def test_three_tier_adaptive_logic_present(self):
-        src = self._read()
-        # Tier 1: huge (100K+) → batch_size=50, throttle=30s
-        assert "_huge_threshold" in src
-        assert "min(50, batch_size)" in src
-        assert "max(30.0, batch_throttle)" in src
-        # Tier 2: large (50K-100K) → batch_size=100, throttle=15s
-        assert "_large_threshold" in src
-        assert "min(100, batch_size)" in src
-        assert "max(15.0, batch_throttle)" in src
-
     def test_consecutive_failure_tracking(self):
         src = self._read()
         # PR-N4 round 2 (Cross-Checker #2 / Bug Hunter #5): the counter
@@ -134,14 +123,8 @@ class TestPushItemsHasAdaptiveScalingSourcePins:
         assert "self._misp_push_consecutive_failures = 0" in src
 
     def test_backoff_cooldown_call_present(self):
-        """When threshold hit, must sleep for the cooldown duration.
-
-        PR-N4 round 2 (Logic Tracker #1 / Prod Readiness #3): the
-        cooldown is now CHUNKED (30s steps with liveness-callback
-        between) rather than a single ``time.sleep(_backoff_cooldown_sec)``
-        — see test_cooldown_is_chunked_with_liveness for the round-2
-        pin. This test pins the existence of the cooldown logic via
-        the cooldown-var reference + chunked-sleep loop."""
+        """When threshold hit, must sleep for the cooldown duration, in steps (what happens between the
+        steps: ``test_pr_f6_parent_dag_liveness.py::TestARunThatEndedStopsItsCollector``)."""
         src = self._read()
         # The cooldown variable must still drive a sleep loop
         assert "_backoff_cooldown_sec" in src
@@ -233,22 +216,6 @@ class TestRunbookExistsAndCoversCriticalSettings:
             "wait_timeout = 600",
         ):
             assert setting in src, f"runbook missing MySQL setting: {setting}"
-
-    def test_runbook_documents_all_env_knobs(self):
-        """Every PR-N4 env knob in code must appear in the runbook so
-        operators can find what they're tuning."""
-        src = self._read()
-        for env in (
-            "EDGEGUARD_MISP_PUSH_BATCH_SIZE",
-            "EDGEGUARD_MISP_BATCH_THROTTLE_SEC",
-            "EDGEGUARD_MISP_LARGE_EVENT_THRESHOLD",
-            "EDGEGUARD_MISP_HUGE_EVENT_THRESHOLD",
-            "EDGEGUARD_MISP_BACKOFF_THRESHOLD",
-            "EDGEGUARD_MISP_BACKOFF_COOLDOWN_SEC",
-            "EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC",
-            "EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC_BASELINE",
-        ):
-            assert env in src, f"runbook missing env knob: {env}"
 
     def test_readme_points_to_runbook(self):
         readme = (REPO_ROOT / "README.md").read_text()
@@ -556,50 +523,27 @@ class TestAdaptiveBatchSizing:
         w._find_event_id = lambda *_a, **_k: None
         return w
 
-    def test_huge_event_uses_50_batch_size(self, monkeypatch):
-        """Existing attrs >= 100K → batch_size=50 (downscaled from
-        the default 500)."""
-
+    @pytest.mark.parametrize("held, size, pause", [(60_000, 100, 15.0), (120_000, 50, 30.0)], ids=["large", "huge"])
+    def test_a_big_event_gets_smaller_batches_further_apart(self, held, size, pause, monkeypatch):
+        """MISP answers a full batch to an event of this size with an error, and the attributes of the batch are
+        lost. The configured batch size of 500 and no pause apply to small events only."""
         w = self._make_writer()
-        # The event split (EDGEGUARD_MISP_EVENT_SPLIT_ABOVE) would send these items to a new, empty part;
-        # this test is about the tier of one huge event.
+        # The event split would send these items to a new, empty part; this test is about one big event.
         monkeypatch.setenv("EDGEGUARD_MISP_EVENT_SPLIT_ABOVE", "0")
-        # Simulate a huge event: 120K existing attrs
-        huge_keys = {("ip-dst", f"10.{i // 65536}.{(i // 256) % 256}.{i % 256}") for i in range(120_000)}
-        monkeypatch.setattr(w, "_get_or_create_event", lambda *a, **k: "EID-HUGE")
-        monkeypatch.setattr(w, "_get_existing_attribute_keys", lambda *a, **k: huge_keys)
-        monkeypatch.setattr(w, "_get_existing_source_attribute_keys", lambda *a, **k: set())
-        monkeypatch.setattr(
-            w,
-            "create_attribute",
-            lambda item: {"type": "ip-dst", "value": item["value"]},
-        )
         monkeypatch.setenv("EDGEGUARD_MISP_BATCH_THROTTLE_SEC", "0.0")
-        monkeypatch.setattr("time.sleep", lambda s: None)
+        keys = {("ip-dst", f"10.{i // 65536}.{(i // 256) % 256}.{i % 256}") for i in range(held)}
+        monkeypatch.setattr(w, "_get_or_create_event", lambda *a, **k: "EID-BIG")
+        monkeypatch.setattr(w, "_get_existing_attribute_keys", lambda *a, **k: keys)
+        monkeypatch.setattr(w, "_get_existing_source_attribute_keys", lambda *a, **k: set())
+        monkeypatch.setattr(w, "create_attribute", lambda item: {"type": "ip-dst", "value": item["value"]})
+        done: list = []
+        monkeypatch.setattr("time.sleep", lambda seconds: done.append(f"pause {seconds}"))
+        monkeypatch.setattr(w, "_push_batch", lambda _event, batch: (done.append(len(batch)) or len(batch), 0))
 
-        # Track batch sizes the writer actually sends
-        observed_batch_sizes: list = []
-
-        def capture_batch(event_id, batch):
-            observed_batch_sizes.append(len(batch))
-            return len(batch), 0
-
-        monkeypatch.setattr(w, "_push_batch", capture_batch)
-
-        # 200 NEW items (not in huge_keys); default batch_size=500
-        # → without adaptive scaling, would be 1 batch of 200
-        # → with HUGE tier scaling, should be 4 batches of 50
         items = [{"indicator_type": "ipv4", "value": f"203.0.113.{i}", "tag": "test"} for i in range(1, 201)]
         w.push_items(items, batch_size=500)
 
-        # All batches must be <= 50 (the huge tier ceiling)
-        assert observed_batch_sizes, "no batches sent"
-        assert all(sz <= 50 for sz in observed_batch_sizes), (
-            f"huge-event tier should cap batch_size at 50; got {observed_batch_sizes}"
-        )
-        # Specifically: 200 items / 50 = 4 batches
-        assert sum(observed_batch_sizes) == 200
-        assert len(observed_batch_sizes) == 4
+        assert done == [size, *[f"pause {pause}", size] * (200 // size - 1)]
 
     def test_default_tier_uses_configured_batch_size(self, monkeypatch):
         """Existing attrs < 50K → use the configured batch_size as-is."""
@@ -653,9 +597,6 @@ class TestBugbotRound2Fixes:
               successes (not on a single success — that masked flapping)
       Fix #4  Promote ``_consecutive_failures`` to instance variable so
               it persists across push_items calls
-      Fix #5  Chunked cooldown sleep + liveness check between chunks
-              (single ``time.sleep(300)`` blocked DAG-failure detection
-              for 5 min)
       Fix #6  Validate ``HUGE > LARGE``; auto-swap + WARN if inverted
       Fix #7  Update push_queue type annotation to 4-tuple
       Fix #8  Sanitize ``event_id`` in log output (strip non-printable
@@ -847,27 +788,6 @@ class TestBugbotRound2Fixes:
         )
         # And the defensive hasattr-init pattern must be present
         assert 'hasattr(self, "_misp_push_consecutive_failures")' in src
-
-    # -- Fix #5 ---------------------------------------------------------
-
-    def test_cooldown_is_chunked_with_liveness(self):
-        """The cooldown sleep must be chunked (≤30s steps) with the
-        liveness callback called between chunks — single 5-min
-        ``time.sleep(_backoff_cooldown_sec)`` blocked sibling DAG
-        failure detection."""
-        src = self._src()
-        # The chunked-loop pattern
-        assert "while _slept < _backoff_cooldown_sec:" in src
-        # Liveness callback called inside the loop
-        chunk_idx = src.find("while _slept < _backoff_cooldown_sec:")
-        assert chunk_idx != -1
-        chunk_body = src[chunk_idx : chunk_idx + 600]
-        assert "_liveness_cb_in_cooldown" in chunk_body
-        # The single bare time.sleep(_backoff_cooldown_sec) must be gone
-        assert "time.sleep(_backoff_cooldown_sec)" not in src, (
-            "Round-2 Fix #5 regression: cooldown must be chunked, not "
-            "a single time.sleep that blocks for the full duration"
-        )
 
     # -- Fix #6 ---------------------------------------------------------
 

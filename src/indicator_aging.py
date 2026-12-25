@@ -83,9 +83,9 @@ written (a write, or a job run that changed them); a job run that changes nothin
 unchanged, so a node holds the state of its stored time, which is also the state of every later
 time it was evaluated at without a change.
 
-Two evaluations of one node never interleave. The batch and single-item writes set properties of
+Two evaluations of one node never interleave. The batch write sets properties of
 the node in the clause before the rule, which takes the node's write lock until the write commits,
-and read the node for the rule after that clause. The alert path applies the rule in a second
+and reads the node for the rule after that clause. The alert path applies the rule in a second
 statement of its transaction (``Neo4jClient.create_indicator_from_alert``): in its one statement
 the planner reads the basis with the ``MERGE``, before the lock. The job locks each node it is
 about to change (``apoc.lock.nodes``) and evaluates it again under the lock. A time a test gives

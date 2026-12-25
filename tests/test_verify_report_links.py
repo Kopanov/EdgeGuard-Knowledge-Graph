@@ -183,6 +183,47 @@ def test_a_record_with_pending_links_is_reported_and_does_not_fail(monkeypatch, 
     assert printed["differing_written"] == [ref]
 
 
+def test_a_record_that_cannot_be_planned_fails_the_audit(monkeypatch, capsys):
+    """Its links were not compared with anything, so the audit cannot report success. The others are compared."""
+    records = _records()
+    graph = FakeGraph(records)
+    records[0]["indicators"] = 5
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    assert vrl.main(["--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["not_planned"] == 1 and result["differing_written"] == result["differing_pending"] == []
+    assert [r["record_ref"] for r in result["results"]] == [records[1]["record_ref"]]
+
+
+@pytest.mark.parametrize("flag", ["absent", None, True])
+def test_only_links_the_sync_marked_as_written_are_judged(flag):
+    """The sync sets ``links_pending`` to false once it wrote a report's links. A node without the flag is one whose
+    links it has not written yet: a missing link there is no defect."""
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    (node,) = [n for n in graph.nodes if n["record_ref"] == ref]
+    if flag == "absent":
+        del node["links_pending"]
+    else:
+        node["links_pending"] = flag
+    result = _verify(graph, records)
+    assert (result["differing_written"], result["differing_pending"]) == ([], [ref])
+
+
+@pytest.mark.parametrize("managed", [None, False])
+def test_a_report_node_of_a_partner_is_not_compared(managed):
+    """A partner's node under the same ref does not carry EdgeGuard's links; the record counts as one without a node."""
+    records = _records()
+    graph = FakeGraph(records)
+    graph.nodes[0]["managed"] = managed
+    graph.links[graph.nodes[0]["record_ref"]] = []
+    result = _verify(graph, records)
+    assert result["records"] == 1 and result["left_out"]["without_node"] == 1 and result["differing_written"] == []
+
+
 def test_the_lists_the_record_option_and_the_sample_choose_the_records():
     records = _records()
     refs = sorted(r["record_ref"] for r in records)

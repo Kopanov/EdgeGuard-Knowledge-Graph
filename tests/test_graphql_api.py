@@ -7,9 +7,9 @@ Tests cover:
   - /health liveness endpoint
   - CVE query — happy path and not-found
   - Vulnerability list — with and without filters
-  - Indicator list — active-only filter
+  - Indicator list — active only, unless asked otherwise
   - Threat-actor / malware / technique / campaign list queries
-  - API-key enforcement when EDGEGUARD_API_KEY is set
+  - the API key: required when EDGEGUARD_API_KEY is set
 """
 
 import os
@@ -67,8 +67,10 @@ _STUB_MODULES = [
 
 @pytest.fixture(scope="module", autouse=True)
 def gapi():
-    """``graphql_api`` imported anew against the stubs, with a stub ``neo4j_client`` so no real DB is needed."""
-    with sys_modules_restored():
+    """``graphql_api`` imported anew against the stubs, with a stub ``neo4j_client`` so no real DB is needed;
+    without the API key a developer's shell may hold."""
+    with sys_modules_restored(), pytest.MonkeyPatch.context() as environment:
+        environment.delenv("EDGEGUARD_API_KEY", raising=False)
         for name in _STUB_MODULES:
             if name not in sys.modules:
                 sys.modules[name] = MagicMock()  # type: ignore[assignment]
@@ -241,6 +243,18 @@ def test_health_endpoint(graphql_client):
     assert data["status"] == "ok"
 
 
+@pytest.mark.parametrize(
+    "headers, status", [({}, 401), ({"X-API-Key": "wrong"}, 401), ({"X-API-Key": "configured"}, 200)]
+)
+def test_a_configured_api_key_is_required(gapi, graphql_client, monkeypatch, headers, status):
+    monkeypatch.setattr(gapi, "EDGEGUARD_API_KEY", "configured")
+    client, session_ctx = graphql_client
+    session_ctx.run.return_value.__iter__ = MagicMock(return_value=iter([]))
+    response = client.post("/graphql", json={"query": "{ indicators { value } }"}, headers=headers)
+    assert response.status_code == status
+    assert session_ctx.run.called is (status == 200), "a refused request reads nothing"
+
+
 def test_schema_introspection_has_expected_types(graphql_client):
     """Introspection must expose all EdgeGuard types."""
     client, _ = graphql_client
@@ -370,39 +384,30 @@ def test_vulnerabilities_list(graphql_client):
     assert vulns[0]["status"] == ["active"]
 
 
-def test_indicators_active_only_filter(graphql_client):
+@pytest.mark.parametrize(
+    "filters, active_only",
+    [
+        ("", True),
+        ('(filter: {zone: "energy", limit: 5})', True),
+        ("(filter: {activeOnly: true})", True),
+        ("(filter: {activeOnly: false})", False),
+    ],
+)
+def test_indicators_active_only_filter(graphql_client, filters, active_only):
+    """An indicator that is no longer active must not reach a client as a current one unless the client asks for the
+    retired ones too."""
     client, session_ctx = graphql_client
-    ind_props = {
-        "value": "192.168.1.100",
-        "indicator_type": "ipv4-addr",
-        "confidence_score": 0.85,
-        "zone": ["energy"],
-        "active": True,
-        "source": ["alienvault_otx"],
-        "last_updated": None,
-        "edgeguard_managed": True,
+    _one_indicator(session_ctx, value="192.168.1.100", indicator_type="ipv4", confidence_score=0.85, active=True)
+    query = f"{{ indicators{filters} {{ value indicatorType confidenceScore active }} }}"
+    body = client.post("/graphql", json={"query": query}).json()
+    assert body == {
+        "data": {
+            "indicators": [{"value": "192.168.1.100", "indicatorType": "ipv4", "confidenceScore": 0.85, "active": True}]
+        }
     }
-    node = MagicMock()
-    node.get = MagicMock(side_effect=lambda k, d=None: ind_props.get(k, d))
-    record = MagicMock()
-    record.__getitem__ = MagicMock(side_effect=lambda k: node)
-    session_ctx.run.return_value.__iter__ = MagicMock(return_value=iter([record]))
-
-    query = """
-    {
-      indicators(filter: {zone: "energy", activeOnly: true, limit: 5}) {
-        value indicatorType confidenceScore active
-      }
-    }
-    """
-    resp = client.post("/graphql", json={"query": query})
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "errors" not in data, data.get("errors")
-    inds = data["data"]["indicators"]
-    assert len(inds) == 1
-    assert inds[0]["value"] == "192.168.1.100"
-    assert inds[0]["active"] is True
+    ((statement,), _params) = session_ctx.run.call_args
+    where = statement[statement.index("WHERE") : statement.index("RETURN")]
+    assert ("n.active = true" in where) is active_only
 
 
 def test_threat_actors_list(graphql_client):

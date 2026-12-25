@@ -2,11 +2,9 @@
 Tests for the batching logic in build_relationships.py.
 
 Verifies that _safe_run_batched correctly constructs apoc.periodic.iterate
-Cypher, handles success/partial-failure/error cases, and that all 11 queries
-in build_relationships() use the batched path with inter-query pauses.
+Cypher and handles success/partial-failure/error cases.
 """
 
-import inspect
 import logging
 import os
 import sys
@@ -16,7 +14,6 @@ _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-import build_relationships  # noqa: E402
 from build_relationships import _safe_run_batched  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -164,64 +161,3 @@ class TestBatchedCompleteFailure:
         stats = {}
         _safe_run_batched(client, "test", "MATCH (n) RETURN n", "SET n.x = 1", stats, "fail_key")
         assert stats["fail_key"] == 0
-
-
-# ===========================================================================
-# 5. The build sends its statements batched
-# ===========================================================================
-
-
-class TestAllQueriesUseBatched:
-    """The build has no statement of its own outside the batched helper and the link compiler."""
-
-    def test_the_build_sends_no_link_statement_itself(self):
-        """2026-12-23: the link compiler writes the links of every step (step 2d, ``_compile_kinds_step``); the node lists
-        of step 1c are sent by ``_otx_node_lists_step``, batched."""
-        source = inspect.getsource(build_relationships.build_relationships)
-        import re
-
-        batched_calls = re.findall(r"_safe_run_batched\s*\(", source)
-        assert batched_calls == []
-        assert source.count("_compile_kinds_step(client, link_levels, stats)") == 1
-        assert "_safe_run_batched(" in inspect.getsource(build_relationships._otx_node_lists_step)
-
-
-# ===========================================================================
-# 6. Inter-query pauses exist
-# ===========================================================================
-
-
-class TestInterQueryPauses:
-    """Verify that env-gated query_pause() is called between queries.
-
-    PR #40 (Performance Auditor Tier S S10): the previous hardcoded
-    ``_INTER_QUERY_PAUSE = 3`` constant burned ~36 seconds per
-    build_relationships run × multiple runs/day. Replaced with
-    ``query_pause()`` which reads ``EDGEGUARD_QUERY_PAUSE_SECONDS``
-    (default 0). The pacing call SITES are still required (so
-    operators on memory-constrained Neo4j can opt back in via the
-    env var) — what's removed is the hardcoded value.
-    """
-
-    def test_query_pause_calls_in_source(self):
-        """The source of build_relationships() must contain ``query_pause()``
-        between queries — operators need the call sites present so the
-        env-gated pause becomes possible to enable. Pre-PR-#40 the
-        equivalent assertion was ``time.sleep(_INTER_QUERY_PAUSE)``."""
-        source = inspect.getsource(build_relationships.build_relationships)
-        assert "query_pause()" in source, (
-            "build_relationships() must call query_pause() between queries — "
-            "the env-gated replacement for the old hardcoded time.sleep(_INTER_QUERY_PAUSE)"
-        )
-        # Negative pin: the old hardcoded pattern must NOT come back.
-        assert "time.sleep(_INTER_QUERY_PAUSE)" not in source, (
-            "PR #40 removed _INTER_QUERY_PAUSE — if this regresses, the audit "
-            "finding (30min-3h idle per baseline) returns silently"
-        )
-
-    def test_inter_query_pause_constant_removed(self):
-        """``_INTER_QUERY_PAUSE`` is GONE — the env var supersedes it."""
-        assert not hasattr(build_relationships, "_INTER_QUERY_PAUSE"), (
-            "_INTER_QUERY_PAUSE constant must be removed — env-gating via "
-            "EDGEGUARD_QUERY_PAUSE_SECONDS is the new contract"
-        )

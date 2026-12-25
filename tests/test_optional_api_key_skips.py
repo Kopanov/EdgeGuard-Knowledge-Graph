@@ -29,18 +29,6 @@ def test_vt_collector_placeholder_key_skips_push_to_misp():
     assert out["success"] is True and out.get("skipped") is True
 
 
-def test_virustotal_enrich_collector_skips_when_no_key_push_to_misp():
-    from collectors.virustotal_collector import VirusTotalCollector
-
-    c = VirusTotalCollector(misp_writer=MagicMock())
-    c.api_key = None
-    out = c.collect(limit=5, push_to_misp=True)
-    assert out["success"] is True
-    assert out.get("skipped") is True
-    assert out.get("skip_reason_class") == "missing_virustotal_key"
-    assert out["source"] == "virustotal_enrich"
-
-
 @pytest.mark.parametrize("key_val", ["", None, "YOUR_OTX_API_KEY_HERE"])
 def test_otx_collector_skips_when_no_key_push_to_misp(key_val: str | None):
     from collectors.otx_collector import OTXCollector

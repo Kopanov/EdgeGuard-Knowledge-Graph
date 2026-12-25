@@ -672,12 +672,3 @@ class TestDocs:
             "MITRE Corporation." in text
         )
         assert FIXTURE["_provenance"]["attack"]["licence"].startswith("MITRE ATT&CK, (c) 2026 The MITRE Corporation")
-
-    @pytest.mark.parametrize("name", ["COLLECTORS.md", "MISP_SOURCES.md"])
-    def test_the_platform_tag_casing_is_stated_as_the_current_state(self, name):
-        """The main text says what MISP returns for a ``platform:`` tag it already holds in another casing; earlier
-        writer behaviour belongs only in the History section."""
-        main = (REPO / "docs" / name).read_text(encoding="utf-8").split("\n## History", 1)[0]
-        assert "already holds a `platform:` tag in another casing (`platform:windows`" in main
-        assert "earlier writer versions" not in main
-        assert "lower-case `platform:` tags of" not in main
