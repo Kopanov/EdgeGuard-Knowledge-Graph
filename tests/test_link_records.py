@@ -167,10 +167,10 @@ ENCODER_SHAPED_ALLOWED = {
 }
 
 
-def _dumps_names(tree: ast.AST):
+def _dumps_names(nodes: List[ast.AST]):
     """The names a file binds to a json module and to a ``dumps`` function, under any alias."""
     modules, functions = set(), set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] in _JSON_MODULES:
@@ -228,26 +228,23 @@ def _scan():
             if rel == "tests/test_link_records.py":
                 continue  # this file: its malformed entries are raw text, and it holds the rule's own fixtures
             source = path.read_text(encoding="utf-8")
+            if "dumps" not in source:
+                continue  # no call of it, under any alias of the module: not worth a parse
             tree = ast.parse(source)
-            modules, functions = _dumps_names(tree)
-            if not modules and not functions:
-                continue
-            scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))] + [tree]
-            for scope in scopes:
-                name = getattr(scope, "name", "<module>")
+            nodes = list(ast.walk(tree))
+            modules, functions = _dumps_names(nodes)
+            calls = [n for n in nodes if isinstance(n, ast.Call) and _is_json_dumps(n, modules, functions)]
+            scopes = [(n.name, [n]) for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            scopes.append(("<module>", [n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef))]))
+            for name, parts in scopes:
                 if rel == "src/link_records.py" and name == "encode":
                     continue
-                if isinstance(scope, ast.Module):
-                    body_nodes = [n for n in scope.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef))]
-                    text = "\n".join(ast.get_source_segment(source, n) or "" for n in body_nodes)
-                    calls = [c for n in body_nodes for c in ast.walk(n) if isinstance(c, ast.Call)]
-                else:
-                    text = ast.get_source_segment(source, scope) or ""
-                    calls = [c for c in ast.walk(scope) if isinstance(c, ast.Call)]
+                inside = [call for call in calls if any(p.lineno <= call.lineno <= p.end_lineno for p in parts)]
+                if not inside:
+                    continue
+                text = "\n".join(ast.get_source_segment(source, part) or "" for part in parts)
                 names_lists = folder != "tests" and any(entry_name in text for entry_name in _ENTRY_NAMES)
-                for call in calls:
-                    if not _is_json_dumps(call, modules, functions):
-                        continue
+                for call in inside:
                     if names_lists or (call.args and _with_key_a(call.args[0])):
                         found.append(f"{rel}:{call.lineno}")
                     if _encoder_shaped(call):
