@@ -4,13 +4,13 @@ A node whose ``zone`` list names a sector also carries that sector, capitalised,
 ``MATCH (c:Campaign:Finance)`` finds what ``WHERE 'finance' IN c.zone`` finds. ``global`` gives no label.
 Four writers keep the labels in step with the zones:
 
-* ``Neo4jClient.apply_sector_labels`` adds the labels of every node of ``SECTOR_LABELLED_NODE_LABELS`` at
-  the end of each MISP -> Neo4j sync. It only adds labels.
+* ``Neo4jClient.apply_sector_labels`` adds the labels of every node of ``SECTOR_LABELLED_NODE_LABELS`` but the
+  campaigns at the end of each MISP -> Neo4j sync. It only adds labels.
 * The node compile (``node_view``, 2026-12-24) recomputes a node's zones from its open records, so it adds the labels
   of those zones and, on a node EdgeGuard created, removes the ones they no longer give.
 * ``build_campaign_nodes`` recomputes a campaign's zones from its active indicators on every run, after
   the sync, so it sets the campaign's labels itself (``CAMPAIGN_SECTOR_LABELS_CYPHER``): it adds the labels
-  of the campaign's zones and, on a campaign EdgeGuard created, removes the sector labels its zones no
+  of the campaign's zones and removes the sector labels its zones no
   longer give. Before 2026-11-02 a campaign got its labels only from the next sync, so after a fresh
   baseline no campaign carried one.
 * ``Neo4jClient.merge_reports_batch`` (2026-11-28) sets the labels of a ``ThreatReport`` with each node write: the
@@ -29,8 +29,8 @@ from typing import Any, Mapping, Optional, Tuple
 
 from relationship_provenance import as_list
 
-# The node labels ``apply_sector_labels`` labels by zone (``ThreatReport`` also by its own node write, and so judged
-# by check 10n; never ``VulnerabilityAdvisory``).
+# The node labels that carry sector labels, judged by check 10n: ``apply_sector_labels`` sets them, for ``Campaign``
+# the campaign builder (``ThreatReport`` also gets them by its own node write; never ``VulnerabilityAdvisory``).
 SECTOR_LABELLED_NODE_LABELS: Tuple[str, ...] = (
     "Indicator",
     "Vulnerability",
@@ -59,17 +59,15 @@ def wanted_labels(node_var: str) -> str:
     )
 
 
-# Sets the sector labels of every campaign to its zones: adds the missing ones; on a campaign EdgeGuard
-# created (its zones are the builder's alone) also removes the ones its zones no longer give. A partner's
-# campaign keeps the labels it has. Returns the campaigns changed and the labels added and removed.
+# Sets the sector labels of every campaign EdgeGuard created to its zones (they are the builder's alone): adds the
+# missing ones and removes those its zones no longer give. Returns the campaigns changed and the labels added and
+# removed.
 CAMPAIGN_SECTOR_LABELS_CYPHER = f"""
-MATCH (c:Campaign)
+MATCH (c:Campaign) WHERE c.edgeguard_managed = true
 WITH c, {wanted_labels("c")} AS wanted
 WITH c,
      [l IN wanted WHERE NOT l IN labels(c)] AS missing,
-     CASE WHEN c.edgeguard_managed = true
-          THEN [l IN $sector_labels WHERE l IN labels(c) AND NOT l IN wanted]
-          ELSE [] END AS stale
+     [l IN $sector_labels WHERE l IN labels(c) AND NOT l IN wanted] AS stale
 WHERE size(missing) > 0 OR size(stale) > 0
 CALL apoc.create.removeLabels(c, stale) YIELD node AS kept
 CALL apoc.create.addLabels(kept, missing) YIELD node

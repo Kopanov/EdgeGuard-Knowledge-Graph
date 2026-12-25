@@ -1400,6 +1400,23 @@ class TestNoFalsePositives:
         assert _check(rep, "ownership_marker_on_nodes")["ok"] is False
         assert _check(rep, "ownership_marker_on_edges")["ok"] is False
 
+    @pytest.mark.parametrize("unmarked, theirs, passes", [(1, 1, True), (3, 3, True), (1, 0, False), (2, 1, False)])
+    def test_another_system_s_campaign_needs_no_marker(self, vfb, monkeypatch, unmarked, theirs, passes):
+        """2026-12-24: an unmarked campaign without the values EdgeGuard's builder sets (``partner``) is another
+        system's; one beside it that has them still fails the check."""
+        rows = [{"label": "Campaign", "c": unmarked, "partner": theirs}]
+        sent = []
+
+        def unmarked_nodes(st, healthy):
+            if "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" not in st:
+                return healthy
+            sent.append(st)
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=unmarked_nodes)
+        assert _check(rep, "ownership_marker_on_nodes")["ok"] is passes
+        assert len(sent) == 1 and "WITH n, n:Campaign AND n.malware_count IS NULL AS partner " in sent[0]
+
     def test_cve_properties_check_is_informational_on_a_short_smoke_baseline(self, vfb, monkeypatch):
         """7-day window: every NVD CVE is younger than the analysis lag → n below the floor →
         informational, never FAIL (day-old CVEs legitimately have no ref_tags / cpe_type)."""
@@ -2570,8 +2587,9 @@ class TestAttributionFromSingleActorReports:
         import campaign_evidence
 
         assert seen["campaign"] == campaign_evidence.MALWARE_MEMBERSHIP_CHECK_QUERY
-        assert "MATCH (a:ThreatActor {name: c.actor_name})" in seen["campaign"]
-        assert "(a)<-[_hv:ATTRIBUTED_TO]-(m)" in seen["campaign"] and "(a)-[_hv:USES_MALWARE]->(m)" in seen["campaign"]
+        assert "OPTIONAL MATCH (a:ThreatActor {name: c.actor_name})" in seen["campaign"]
+        assert "(a)<-[_ev:ATTRIBUTED_TO]-(_em:Malware)" in seen["campaign"]
+        assert "(a)-[_ev:USES_MALWARE]->(_em:Malware)" in seen["campaign"]
 
 
 def _record(seen, statement, params, override):
@@ -2612,8 +2630,10 @@ class TestCampaignMembership:
             return rows
 
         _run(vfb, monkeypatch, override=capture)
-        assert "COUNT { ()-[:PART_OF]->(:Campaign) }" in seen["st"]
-        assert "WHERE NOT c:Campaign OR NOT (n:Malware OR n:Indicator)" in seen["st"]
+        # 2026-12-24: EdgeGuard's own links only; another system may link what it likes to a campaign.
+        assert "COUNT { ()-[p:PART_OF]->(:Campaign) WHERE p.edgeguard_managed = true }" in seen["st"]
+        misplaced = "WHERE p.edgeguard_managed = true AND (NOT c:Campaign OR NOT (n:Malware OR n:Indicator)) }"
+        assert misplaced in seen["st"]
 
 
 class TestCampaignEvidence:
@@ -2899,10 +2919,13 @@ class TestCampaignSeenDates:
         # 2026-11-02: the last date per edge is the source's own date first: the last-seen claim, the
         # latest report when it is earlier than the record time, the first-seen claim, the record time.
         assert (
-            "max(coalesce(r.source_reported_last_at, "
+            "coalesce(r.source_reported_last_at, "
             "CASE WHEN r.last_reported_at < r.last_recorded_at THEN r.last_reported_at END, "
-            "r.source_reported_first_at, r.last_reported_at)) AS member_last"
+            "r.source_reported_first_at, r.last_reported_at) AS edge_last"
         ) in st
+        # 2026-12-24: a value that is no date with a time zone dates no member, as in the build.
+        assert "max(CASE WHEN edge_last IS :: ZONED DATETIME NOT NULL THEN edge_last END) AS member_last" in st
+        assert "WHERE d IS :: ZONED DATETIME NOT NULL] AS firsts" in st
         # The node's last write moves with every write, so the check does not read it.
         assert "i.last_updated" not in st
         # A campaign with members and no stored date, or one that does not compare (a String), is a

@@ -114,9 +114,10 @@ def _render_campaign_statements(monkeypatch):
             "removed": 0,
             "pruned": 0,
             "count": 0,
-            "added": 0,  # 2026-11-02: Step 6, the campaigns' sector labels
+            "added": 0,  # 2026-11-02: Step 1b, the campaigns' sector labels
             "malware": [],  # 2026-11-06: the shared malware
-            "changed": 0,  # 2026-11-06: Step 3c
+            "changed": 0,  # 2026-11-06: Step 0d
+            "deactivated": 0,
         }
         result.__iter__ = lambda _self: iter([])
         return result
@@ -392,8 +393,10 @@ class TestEnrichment:
         copied a curated claim's provenance onto RUNS / PART_OF_CAMPAIGN but not its ``r.tlp``, and the
         STIX export marked them TLP:WHITE. The levels are checked on a real Neo4j
         (tests/test_explainability_neo4j.py); here, the statements the builder sends."""
+        import campaign_evidence
+
         # The fragment also runs inside the double-quoted inner statement of apoc.periodic.iterate.
-        assert '"' not in enrichment_jobs._links_tlp("L")
+        assert '"' not in campaign_evidence.links_tlp("L")
         # A campaign link's SET items carry its level with its provenance.
         assert "r_runs.tlp = " in enrichment_jobs._links_evidence("r_runs", "actor_evidence")
         statements = _render_campaign_statements(monkeypatch)
@@ -404,11 +407,11 @@ class TestEnrichment:
 
         create = one("MERGE (c:Campaign")  # Step 1
         members = one("MERGE (m)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)")  # Step 2
-        settle = one("MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)")  # Step 2c
+        settle = one("MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)")  # Step 0b
         indicators = one(
             "apoc.periodic.iterate", "MERGE (i)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)"
         )  # Step 3a
-        # Step 1 and Step 2c (which also reaches a campaign without an active indicator) set the
+        # Step 1 and Step 0b (which also reaches a campaign without an active indicator) set the
         # campaign's and the RUNS level, Step 2 a malware's link, Step 3a an indicator's.
         for statement, items in (
             (create, ("c.tlp = ", "r_runs.tlp = ")),
@@ -422,7 +425,7 @@ class TestEnrichment:
         # (the call's two statements are its only double-quoted strings).
         assert re.search(r"__[A-Z_]+__", indicators) is None
         assert indicators.count('"') == 4
-        # Step 2c stamps the campaign before the item that changes its level: the items of a SET apply in order, so the
+        # Step 0b stamps the campaign before the item that changes its level: the items of a SET apply in order, so the
         # stamp compares the level from before the run. RUNS is stamped after its items, by its values from before.
         assert settle.index("c.last_updated = CASE WHEN") < settle.index("c.tlp = ")
         assert settle.index("properties(r_runs) AS _before") < settle.index("r_runs.tlp = ")

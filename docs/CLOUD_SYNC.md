@@ -490,6 +490,14 @@ to another feed, a curated claim moved to another curated source). The
 node reconcile below does not find them, since their nodes stay; rebuild a
 cloud copy from each fresh baseline, or compare the edges of both sides the
 same way (type, `src_uuid`, `trg_uuid`).
+
+**Campaigns need their own step.** A campaign whose evidence became less
+restricted is deleted and built anew with the same uuid, and an open campaign
+loses what became restricted (each is stamped, so the delta holds it). The delta only adds to the copy, so the copy
+would keep the old labels, values and links on a campaign that is open. Before
+the node delta, delete on the cloud every campaign the delta holds
+(`DETACH DELETE`, by `uuid` and the label `Campaign`), then load it with **all**
+its local `RUNS` and `PART_OF_CAMPAIGN` links, whatever their `updated_at`.
 Reconcile periodically: run the query below on both sides, compare the
 `(label, uuid)` pairs and delete the cloud-only ones, label-scoped:
 
@@ -830,6 +838,7 @@ _Last updated: 2026-12-24_
 
 - 2026-12-24 — Mechanism B: the sync's own batch templates are gone, the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
+- 2026-12-24 — Campaigns of a delta replace those of the copy, with all their links.
 - 2026-12-24 — The delta carries no deletions: the sync also deletes the `SOURCED_FROM` edges of attributes deleted in MISP.
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The `Sector` nodes of sector links are created in one place, the link compiler.

@@ -248,7 +248,9 @@ class TestPostcheckCampaignInvariant:
         ep = _import_dag_module()
         queries, exc = self._run(ep, qualifying=3, campaigns=0)
         assert queries[:2] == [campaign_evidence.SHARED_MALWARE_QUERY, campaign_evidence.QUALIFYING_ACTORS_QUERY]
-        assert "(a)-[_ql:USES_MALWARE]->(m:Malware)<-[_qi:INDICATES]-(i:Indicator)" in queries[1]
+        assert (
+            "(a)-[_ev:USES_MALWARE]->(_em:Malware)" in queries[1] and "<-[_cx:INDICATES]-(_ci:Indicator)" in queries[1]
+        )
         assert self.params[queries[1]] == campaign_evidence.params(["cobalt strike"])
         # INV-1 is the one violation (Indicator and Source counts are non-zero).
         assert exc is not None and "(1 violations)" in str(exc)

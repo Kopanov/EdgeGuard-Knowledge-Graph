@@ -393,7 +393,7 @@ class _Session:
         by_statement = {
             SHARED_MALWARE_QUERY: "shared",
             QUALIFYING_ACTORS_QUERY: "qualifying",
-            "MATCH (c:Campaign) RETURN count(c) AS campaigns": "campaigns",
+            "MATCH (c:Campaign) WHERE c.edgeguard_managed = true RETURN count(c) AS campaigns": "campaigns",
             "MATCH (i:Indicator) RETURN count(i) AS n": "indicators",
             "MATCH (s:Source) RETURN count(s) AS n": "sources",
             gsc.IN_TACTIC_COMPLETE_QUERY: "in_tactic",

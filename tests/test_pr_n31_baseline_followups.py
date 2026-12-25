@@ -586,7 +586,7 @@ class TestPRN31BuildCampaignNodesHappyPath:
         backfill_result = MagicMock()
         backfill_result.single.return_value = {"backfilled": 0}
 
-        # (3b) Step 1b delete_without_evidence (2026-10-16) — by default no campaign lost its evidence
+        # (0d) Step 0 delete_without_evidence (2026-10-16) — by default no campaign lost its evidence
         delete_result = MagicMock()
         delete_result.single.return_value = deleted or {
             "deleted": 0,
@@ -599,11 +599,14 @@ class TestPRN31BuildCampaignNodesHappyPath:
         link_m_result = MagicMock()
         link_m_result.single.return_value = {"links": 3}
 
-        # (4b) Step 2b prune_malware (2026-10) — no malware membership lost its attribution
+        # (0f) Step 0c prune_malware (2026-10) — no malware membership lost its attribution
         malware_prune_result = MagicMock()
         malware_prune_result.single.return_value = {"pruned": 0}
+        # (0g) Step 0c prune_unsupported (2026-12-24) — two indicators no evidence gives any more
+        unsupported_result = MagicMock()
+        unsupported_result.single.return_value = {"pruned": 2}
 
-        # (4c) Step 2c settle_runs (2026-10) — no actor lost every attribution
+        # (0e) Step 0b settle_runs (2026-10) — no actor lost every attribution
         runs_result = MagicMock()
         runs_result.single.return_value = {"removed": 0}
 
@@ -624,23 +627,19 @@ class TestPRN31BuildCampaignNodesHappyPath:
         prune_result = MagicMock()
         prune_result.single.return_value = {"pruned": 0}
 
-        # (7b) Step 3c (2026-11-06) — campaigns with evidence and no active indicator that counts
+        # (0h) Step 0d (2026-11-06) — campaigns with evidence and no active indicator that counts
         without_candidates_result = MagicMock()
-        without_candidates_result.single.return_value = {"campaigns": 0, "changed": 0}
+        without_candidates_result.single.return_value = {"campaigns": 1, "changed": 1, "deactivated": 1}
 
-        # (8) Step 4 cleanup_query
-        cleanup_result = MagicMock()
-        cleanup_result.single.return_value = {"count": 0}
-
-        # (9) Step 5 reactivated_query
+        # (8) Step 4 reactivated_query
         reactivated_result = MagicMock()
         reactivated_result.single.return_value = {"count": 0}
 
-        # (10) Step 6 the campaigns' sector labels (2026-11-02)
+        # (3b) Step 1b the campaigns' sector labels (2026-11-02)
         sector_labels_result = MagicMock()
         sector_labels_result.single.return_value = {"campaigns": 1, "added": 2, "removed": 0}
 
-        # (11) Step 7 the campaigns record the shared-malware rule (2026-11-06)
+        # (9) Step 5 the campaigns record the shared-malware rule (2026-11-06)
         record_result = MagicMock()
         record_result.single.return_value = {"campaigns": 1}
 
@@ -649,20 +648,20 @@ class TestPRN31BuildCampaignNodesHappyPath:
             now_result,
             shared_result,
             shared_links_result,
+            delete_result,
+            runs_result,
+            malware_prune_result,
+            unsupported_result,
+            without_candidates_result,
             actors_result,
             create_result,
             backfill_result,
-            delete_result,
+            sector_labels_result,
             link_m_result,
-            malware_prune_result,
-            runs_result,
             link_i_result,
             links_count_result,
             prune_result,
-            without_candidates_result,
-            cleanup_result,
             reactivated_result,
-            sector_labels_result,
             record_result,
         ]
         idx_holder = {"i": 0}
@@ -702,13 +701,16 @@ class TestPRN31BuildCampaignNodesHappyPath:
         assert "campaigns_created" in results or "campaigns_updated" in results, (
             f"results dict must include campaign accounting; got keys: {sorted(results.keys())}"
         )
+        # 2026-12-24: the indicators Step 0c prunes count with those of Step 3b, and Step 0d deactivates.
+        assert (results["links_pruned"], results["campaigns_deactivated"]) == (2, 1)
 
     def test_happy_path_issues_all_14_queries(self, monkeypatch):
         """The function must issue all 18 expected session.run() calls (2026-10: the database's
-        clock, Step 2b, the malware membership prune, and Step 2c, which settles RUNS; 2026-10-16:
-        Step 1b, which deletes the campaigns without evidence; 2026-11-02: Step 6, the campaigns'
-        sector labels; 2026-11-06: the shared malware and their links, read before Step 1, Step 3c,
-        which settles the campaigns without candidates, and Step 7, which records the rule).
+        clock, Step 0b, which settles RUNS, and Step 0c, the malware membership prune; 2026-10-16:
+        Step 0, which deletes the campaigns without evidence; 2026-11-02: Step 1b, the campaigns'
+        sector labels; 2026-11-06: the shared malware and their links, read before Step 0, Step 0d,
+        which settles the campaigns without candidates, and Step 5, which records the rule; 2026-12-24:
+        the indicator membership prune of Step 0c).
         Fewer calls means a step was silently skipped (the swallower
         pattern PR-N21 fixed); more means a step duplicated or a new
         step was added without updating this pin (intentional break-
@@ -731,9 +733,11 @@ class TestPRN31BuildCampaignNodesHappyPath:
         )
 
     def test_happy_path_query_order(self, monkeypatch):
-        """The 18 queries must fire in a specific order (pre-fetch FIRST,
-        Campaign create SECOND, etc). A reorder could break the
-        backfill-after-create invariant the post-PR-#33 audit caught."""
+        """The 18 queries must fire in a specific order (Campaign create after its
+        pre-fetch, etc). A reorder could break the
+        backfill-after-create invariant the post-PR-#33 audit caught. 2026-12-24: every step that takes
+        something away from a campaign but Step 3b (the indicators that left the sample) comes before
+        the first one that adds, so a run that stops adds nothing to what its evidence lost."""
         ej = self._import_fresh_enrichment_jobs(monkeypatch)
         client, sess, captured = self._build_fake_session()
 
@@ -752,45 +756,47 @@ class TestPRN31BuildCampaignNodesHappyPath:
             # (0b, 0c) the shared malware and their links (2026-11-06), before any step reads them
             "AS malware",
             "AS report_scoped_links",
+            # (0d) Step 0 — campaigns without evidence are deleted (2026-10-16), before any step writes: one whose
+            # evidence is less restricted now is built anew by Step 1 (2026-12-24)
+            "DETACH DELETE c",
+            # (0e) Step 0b settle_runs — the levels and RUNS follow the evidence (2026-10)
+            "MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)",
+            # (0f, 0g) Step 0c — membership without evidence (2026-10)
+            "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c)",
+            "MATCH (:Indicator)-[r:PART_OF_CAMPAIGN]->(c:Campaign)",
+            # (0h) Step 0d — campaigns without candidates (2026-11-06)
+            "c.indicator_count = 0",
             # (1) qualifying_actors_query — looks for ThreatActor + WHERE EXISTS
             "MATCH (a:ThreatActor)",
             # (2) Step 1 create_cypher — has the Campaign MERGE
             "MERGE (c:Campaign",
             # (3) backfill_cypher — heals NULL uuids on existing campaigns
             "backfilled",
-            # (3b) Step 1b — campaigns without evidence are deleted (2026-10-16), before the links
-            # are refreshed, so no step links a campaign that goes
-            "DETACH DELETE c",
+            # (3b) Step 1b — the sector labels follow the zones Steps 0d and 1 set (2026-11-02)
+            "apoc.create.addLabels(kept, missing)",
             # (4) Step 2 link_malware — Malware -> Campaign PART_OF
             "MERGE (m)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)",
-            # (5) Step 2b prune_malware — membership without evidence (2026-10)
-            "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c:Campaign)",
-            # (5b) Step 2c settle_runs — RUNS follows the evidence (2026-10)
-            "MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)",
-            # (6) Step 3a — apoc.periodic.iterate signature
+            # (5) Step 3a — apoc.periodic.iterate signature
             "apoc.periodic.iterate",
         ]
         for i, substr in enumerate(expected_substrings_in_order):
             assert substr in captured[i], (
                 f"query #{i + 1} must contain '{substr}'; got query starting with: {captured[i][:200]}..."
             )
-        # (7b) Step 3c (2026-11-06), after Step 3b and before Step 4: the campaigns without candidates
-        assert "c.indicator_count = 0" in captured[-5] and "SET c.active = false" in captured[-4]
-        # (10) Step 6 (2026-11-02) — the campaigns' sector labels, after Step 1 and Step 3c set the zones;
-        # (11) Step 7 (2026-11-06) — the campaigns record the shared-malware rule, last
-        assert "apoc.create.addLabels(kept, missing)" in captured[-2]
+        # (7) Step 3b, after Step 3a; (9) Step 5 (2026-11-06) — the campaigns record the shared-malware rule, last
+        assert "r.updated_at < datetime($run_start_at)" in captured[-3] and "DELETE _r)" in captured[-3]
         assert "SET c.shared_malware_actors = $min_actors" in captured[-1]
 
-    def test_step6_sets_the_campaigns_sector_labels(self, monkeypatch):
-        """2026-11-02: the last statement but one (2026-11-06: Step 7 follows it) sets the campaigns' sector
-        labels from their zones, with the sector labels as a parameter, and its counts are in the results."""
+    def test_step1b_sets_the_campaigns_sector_labels(self, monkeypatch):
+        """2026-11-02: once Step 1 has set the zones (2026-12-24: right after it), the campaigns' sector
+        labels are set from them, with the sector labels as a parameter, and the counts are in the results."""
         import sector_labels
 
         ej = self._import_fresh_enrichment_jobs(monkeypatch)
         client, sess, _captured = self._build_fake_session()
         monkeypatch.setattr(ej.time, "sleep", lambda *_a: None)
         results = ej.build_campaign_nodes(client)
-        last = sess.run.call_args_list[-2]
+        last = sess.run.call_args_list[11]
         assert last.args[0] == sector_labels.CAMPAIGN_SECTOR_LABELS_CYPHER
         assert last.kwargs["sector_labels"] == ["Energy", "Finance", "Healthcare"]
         assert (results["sector_labels_added"], results["sector_labels_removed"]) == (2, 0)
@@ -814,9 +820,9 @@ class TestPRN31BuildCampaignNodesHappyPath:
         # The 2nd session.run call (create_cypher) must receive
         # campaign_uuids as a kwarg with the qualifying actor's name.
         call_args_list = sess.run.call_args_list
-        # call 0 = the clock; calls 1-2 = the shared malware (2026-11-06); call 3 = pre-fetch;
-        # call 4 = create_cypher (kwargs)
-        create_call = call_args_list[4]
+        # call 0 = the clock; calls 1-2 = the shared malware (2026-11-06); calls 3-7 = Steps 0 to 0d;
+        # call 8 = pre-fetch; call 9 = create_cypher (kwargs)
+        create_call = call_args_list[9]
         assert "campaign_uuids" in create_call.kwargs, (
             "create_cypher must be called with campaign_uuids=... so c.uuid is set"
         )
@@ -843,7 +849,7 @@ class TestPRN31BuildCampaignNodesHappyPath:
         return ej, sess, captured, results
 
     def test_campaigns_without_evidence_are_deleted_counted_and_logged(self, caplog, monkeypatch):
-        """2026-10-16: Step 1b deletes the campaigns EdgeGuard built whose actor has neither an
+        """2026-10-16: Step 0 deletes the campaigns EdgeGuard built whose actor has neither an
         ATTRIBUTED_TO nor a USES_MALWARE link left (or no actor of that name remains), with all their
         links, in the same run; the run reports how many and names them."""
         import logging
@@ -856,32 +862,32 @@ class TestPRN31BuildCampaignNodesHappyPath:
         assert "[CAMPAIGN] deleted 2 campaigns whose actor has no campaign evidence left" in caplog.text
         assert "with 2 RUNS and 7 PART_OF_CAMPAIGN links, 1 links of a partner" in caplog.text
         assert "snake campaign" in caplog.text
-        statement = captured[6]
+        statement = captured[3]
         # Only campaigns EdgeGuard created; the node goes with every link it has.
         assert "WHERE c.edgeguard_managed = true" in statement and "DETACH DELETE c" in statement
         # Ordered by name before the sample is taken, so the logged names do not depend on row order.
-        # 2026-12-24: of the open campaigns only.
+        # 2026-12-24: of the open campaigns only, and none of an actor that only restricted records give now.
+        assert "MATCH (_na:ThreatActor {name: c.actor_name}) WHERE NOT " in statement
         assert statement.index("ORDER BY name") < statement.index("collect(CASE WHEN open THEN name END)[0..20]")
 
     def test_no_deletion_is_reported_as_zero(self, monkeypatch):
         _ej, _sess, _captured, results = self._run_capturing(monkeypatch)
         assert results["campaigns_deleted"] == 0
 
-    def test_step5_counts_the_campaigns_stamped_since_the_run_started(self, monkeypatch):
-        """2026-10-16: Step 5 counts the active campaigns whose ``last_updated`` is at or after the run's
+    def test_step4_counts_the_campaigns_stamped_since_the_run_started(self, monkeypatch):
+        """2026-10-16: Step 4 counts the active campaigns whose ``last_updated`` is at or after the run's
         start, read from the database's clock that Step 1 stamps with. It compared
         ``duration.between(c.last_updated, datetime()).minutes`` with 5, and ``.minutes`` is a component
         of the duration, not its length (a campaign stamped two days earlier has 0 minutes). The
         statement's semantics on Neo4j: ``tests/test_explainability_neo4j.py``."""
         _ej, sess, captured, _results = self._run_capturing(monkeypatch)
-        # Step 5 is the third statement from the end (2026-11-02: Step 6, the sector labels, follows it;
-        # 2026-11-06: then Step 7, the record of the shared-malware rule).
-        step5 = sess.run.call_args_list[-3]
-        assert "MATCH (c:Campaign)" in captured[-3] and "count(c)" in captured[-3]
-        assert "duration.between" not in captured[-3], "a duration component is not an elapsed time"
-        assert "c.last_updated >= datetime($run_start_at)" in captured[-3]
-        assert step5.kwargs.get("run_start_at") == "2026-10-15T12:00:00Z", "the database's clock, read at the start"
-        assert captured[-3] is _ej._CAMPAIGNS_STAMPED_THIS_RUN_CYPHER, "the statement the Neo4j case runs"
+        # The last statement but one (2026-11-06: Step 5, the record of the shared-malware rule, follows it).
+        step4 = sess.run.call_args_list[-2]
+        assert "MATCH (c:Campaign)" in captured[-2] and "count(c)" in captured[-2]
+        assert "duration.between" not in captured[-2], "a duration component is not an elapsed time"
+        assert "c.last_updated >= datetime($run_start_at)" in captured[-2]
+        assert step4.kwargs.get("run_start_at") == "2026-10-15T12:00:00Z", "the database's clock, read at the start"
+        assert captured[-2] is _ej._CAMPAIGNS_STAMPED_THIS_RUN_CYPHER, "the statement the Neo4j case runs"
 
     def test_every_step_reads_the_same_evidence_definition(self, monkeypatch):
         """2026-10-16: an actor qualifies, a campaign survives, a malware is a member and an indicator
@@ -890,25 +896,35 @@ class TestPRN31BuildCampaignNodesHappyPath:
         import campaign_evidence as ce
 
         _ej, _sess, captured, _results = self._run_capturing(monkeypatch)
-        prefetch, create, _backfill, delete, link_malware, prune_malware, settle_runs, link_indicators = captured[3:11]
-        assert ce.has_evidence("a") in prefetch
-        assert ce.has_evidence("a") in create and ce.member_malware("a") in create
-        assert ce.evidence_links("a") in create  # RUNS: the actor's links
+        delete, settle_runs, prune_malware, prune_unsupported, _settle, prefetch, create = captured[3:10]
+        link_malware, link_indicators = captured[12:14]
+        assert ce.has_evidence("a") in prefetch and f"NOT {ce.partner_campaign('a')}" in prefetch
+        assert ce.has_evidence("a") in create and ce.malware_of("_links") in create
+        assert create.count(ce.campaign_links("a")) == 2  # the members, and RUNS: the links the campaign rests on
         assert ce.has_evidence("a") in delete
-        assert ce.member_malware("a") in link_malware and ce.evidence_links("a", "m") in link_malware
-        assert ce.has_evidence("a", "m") in prune_malware
-        assert ce.evidence_links("a") in settle_runs and ce.own_campaign_of("a", "c") in settle_runs
-        assert ce.member_malware("a") in link_indicators
-        assert ce.indicator_paths("i", "a", level="_level") in link_indicators
+        # An open campaign cannot rest on less restricted evidence: its links are not read again (2026-12-24).
+        assert (
+            f"AND CASE WHEN {ce.level_of('c')} = {ce.OPEN_RANK} THEN true "
+            f"ELSE {ce.links_level(ce.campaign_links('a'))} >= {ce.level_of('c')} END"
+        ) in " ".join(delete.split())
+        assert ce.campaign_links("a") in link_malware and ce.links_of("_links", "m") in link_malware
+        assert ce.malware_of(ce.campaign_links("a")) in prune_malware
+        assert ce.campaign_links("a") in settle_runs and ce.own_campaign_of("a", "c") in settle_runs
+        assert ce.campaign_links("a") in link_indicators
+        # 2026-12-24: an indicator stays by the paths the next one is linked by.
+        assert ce.indicator_paths("i", "a", "_links", level="_level") in link_indicators
+        assert f"size({ce.indicator_paths('i', 'a', '_links', level='_level')}) = 0" in prune_unsupported
+        assert ce.campaign_links("a") in prune_unsupported
         # Both directions, each the way its claim is made.
-        assert "(a)<-[_ev:ATTRIBUTED_TO]-(m)" in link_malware and "(a)-[_ev:USES_MALWARE]->(m)" in link_malware
+        assert "(a)<-[_ev:ATTRIBUTED_TO]-(_em:Malware)" in link_malware
+        assert "(a)-[_ev:USES_MALWARE]->(_em:Malware)" in link_malware
         for statement in (create, link_malware, settle_runs, link_indicators):
             assert "evidence_types = apoc.coll.sort(apoc.coll.toSet(" in statement
 
     def test_malware_membership_prune_judges_the_evidence_not_the_clock(self, monkeypatch):
-        """2026-10-16: Step 2b removes a malware's membership when the campaign's actor has no link
+        """2026-10-16: Step 0c removes a malware's membership when the campaign's actor has no link
         to it, the definition Step 2 links by, whatever the time Step 2 last touched the link."""
         _ej, sess, captured, _results = self._run_capturing(monkeypatch)
-        prune_call = sess.run.call_args_list[8]
-        assert "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c:Campaign)" in captured[8]
-        assert "run_start_at" not in prune_call.kwargs and "$run_start_at" not in captured[8]
+        prune_call = sess.run.call_args_list[5]
+        assert "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c)" in captured[5]
+        assert "run_start_at" not in prune_call.kwargs and "$run_start_at" not in captured[5]

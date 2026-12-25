@@ -200,9 +200,10 @@ malware an actor is linked to by `ATTRIBUTED_TO` and `USES_MALWARE`),
 the object is built from the open ones when there are any, and carries
 nothing of a restricted one; a link another system wrote is never
 folded with EdgeGuard's: the object is then that link alone. A campaign
-and its links carry the most restrictive level of the links they rest
-on, so a campaign built on a restricted claim is exported at no less
-than the claim's level.
+rests on the least restricted links between its actor and a malware, and
+carries their level: one with an open link holds nothing of a restricted
+one, and one built on a restricted claim only is exported at no less than
+the claim's level.
 
 Each SDO built from a Neo4j node with zone tags carries
 `x_edgeguard_zones: ["healthcare", "energy"]` (a node in a sector never
@@ -820,6 +821,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — TLP: a relationship is marked with the level of the least restricted record that states it; several graph links that are one STIX relationship give an object of the open ones (it took the most restrictive marking), and a partner's link is never folded with EdgeGuard's. An actor's relationship to a malware is the same object at every `depth` and `limit`. § 4 and § 8 say when `modified` goes back, and that a restricted record moves it.
 - 2026-12-24 — Objects that only restricted records give are not exported; a request for one returns the empty bundle of an unknown identifier.
 - 2026-12-19 — The size of a `cve` bundle with its advisories is stated without the dated measurement (with the live advisories of 2026-11 a single CVE's bundle reached about 700 KB at `depth=2`, 6 KB at `depth=1`, and about a third of the advisory CVEs passed 100 KB).

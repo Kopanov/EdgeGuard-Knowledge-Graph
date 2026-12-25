@@ -64,7 +64,7 @@ flowchart LR
 | **Node** (indicator, CVE, malware, actor, tool, technique) | With an open record: the *least* restrictive of its open records. With restricted records only: the *strictest* of them | One open record is enough to publish that the thing exists. The node then shows what its open records say, and nothing of the others |
 | **Link** between two nodes | The *least* restrictive of the records that state it. White and clear are stored as no `tlp` | If one open record states the link, it is public knowledge |
 | **Report** (`ThreatReport`, `VulnerabilityAdvisory`) | The report's own level | It is one document |
-| **Campaign** and its links | The *strictest* of the links it rests on, and of their nodes when one is restricted. White and clear are stored as no `tlp` | EdgeGuard builds the campaign itself, so it must not reveal any part it was built from. It rests on the links between its actor and its malware. An indicator above its level is left out and not counted, and does not change it |
+| **Campaign** and its links | With an open link between its actor and a malware: open, and built from its open links only. Without one: the least restricted level its links have, and built from those. A link to a restricted node counts as restricted. White and clear are stored as no `tlp` | EdgeGuard builds the campaign itself, so it must not reveal any part it was built from. A malware, link or indicator above its level is left out and not counted, as if it were not there. On a white link of another system, the campaign says `white` |
 | **`SOURCED_FROM`** (node to source) | The *strictest* of that source's records, without the level of the reports they cite | Internal: it keeps every record, the restricted ones too. Not a filter for open data |
 | **Sector** | None | A word of EdgeGuard's own vocabulary |
 
@@ -94,7 +94,8 @@ An indicator, and its link to the malware family that all the records name. A te
 | What happens | Effect | When |
 |---|---|---|
 | A new open record of a restricted value arrives | The node opens and shows the values of that record | The sync that writes it |
-| A new restricted record of an open value arrives | The node and its open links stay as they are. If it states a new link that a campaign rests on, the campaign becomes as restricted as that link | The sync that writes it; the campaign at the enrichment after it |
+| A new restricted record of an open value arrives | The node and its open links stay as they are, and so does an open campaign: a restricted link between its actor and a malware adds nothing to it | The sync that writes it |
+| A restricted campaign gets an open link | The campaign is deleted and built again from its open links, so nothing of the restricted ones stays on it. Without an active indicator of the open part there is no campaign | The enrichment after that sync |
 | An analyst changes the `tlp:` tag of an attribute, or of a whole event | The record's level changes, and with it its node and links. An OTX record is never more open than the `pulse_tlp` in its comment | The next sync that reads it. An incremental sync reads what MISP marks as changed, and all records of a changed event whose own tags differ; a full sync reads everything |
 | The source makes a pulse or advisory stricter | Its report closes, and every record that cites it closes with it | The next collection that reads it again, then the next sync |
 | The source makes a pulse or advisory more open | The report opens. A record that was written as amber stays amber: EdgeGuard does not rewrite its tag or its comment in MISP | As above |
@@ -119,7 +120,7 @@ All of this happens in the same step of the sync: it reads the current levels, r
 
 **Direct database access is internal.** Whoever can log in to Neo4j, or use the raw query endpoint `/admin/query` where it is enabled, sees the internal lists too and passes no gate. Give that access only to people who may see restricted records, or filter as shown in [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md), "Reading open data with Cypher".
 
-**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's.
+**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A campaign another system created is left as it is, and EdgeGuard does not serve it.
 
 ## In practice
 
@@ -162,7 +163,9 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 - **A value can outlive its record.** When a record is made stricter or deleted while its node keeps another open record, the sources, sectors, ids and links follow at once. A single value it gave (a description, a score) stays until a source writes that value again. ATT&CK's technique and software lists are the exception: they go at once.
 - **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
 - **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
-- **A campaign is all or nothing.** One restricted link among those it rests on makes the whole campaign restricted, also when the others are open. The actor, the malware and their open links stay served.
+- **The date a value came in is EdgeGuard's own.** `first_imported_at` says when EdgeGuard first had the value, from any record. When that record was restricted and an open one came later, the date stays, and the `first_seen` of an open campaign with that indicator can be as early as it. No answer says which record it was.
+- **A campaign keeps the dates of an indicator that has expired since it was built.** A graph built from scratch reads the active indicators only, so its `first_seen` and `last_seen` can be narrower.
+- **An open campaign says nothing of its restricted part.** Its actor can have more malware and indicators in restricted records. The campaign does not hold them and does not say that they exist; an actor with only restricted links has a restricted campaign.
 - **VirusTotal and a pulse that turned amber.** A hash looked up while its pulse was open has a VirusTotal record of its own, which cites no pulse. It keeps the hash open when the pulse becomes restricted, until that attribute is restricted in MISP too.
 - **Very large events.** MISP returns no tags of the reports in an event read page by page (above 20,000 attributes). A `tlp:` tag an analyst adds to such a report is not seen; the level in the report itself and the event's tags are.
 - **MISP's own log keeps the text.** MISP logs every report edit in full, whatever its distribution. Its site administrators can read it.

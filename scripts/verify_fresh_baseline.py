@@ -186,8 +186,8 @@ for the OTX industry table, which needs ``NEO4J_PASSWORD`` and ``MISP_API_KEY``)
 Env of the deployment the checks follow (``src/campaign_evidence.py``):
   EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS  actors on open links from which a malware is shared
                    (default 7; 0 = off):
-                   the list for a campaign without the one its build recorded (a partner's, or one
-                   built before 2026-11-06), and the list the recorded ones are compared with
+                   the list for a campaign without the one its build recorded (one built before
+                   2026-11-06), and the list the recorded ones are compared with
 
 Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   set -a; . ./.env; set +a
@@ -204,8 +204,11 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
       --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --misp --json
 
-Since 2026-12-24 it fails when a campaign's level, indicator count, zones or dates are not those its evidence gives
-(18d, ``campaigns_state_what_they_rest_on``), or when an indicator member is above its campaign's level (13f).
+Since 2026-12-24 it fails when a campaign's level, counts, zones, dates or activity are not those its evidence gives, its
+tags or aliases not its actor's, a member is missing, or its RUNS or a malware link names what the links it rests on do
+not (18d, ``campaigns_state_what_they_rest_on``), or when an indicator member is above its campaign's level (13f). The
+checks of campaign links (13, 13c, 13e, 13f) judge those EdgeGuard wrote, and 13c and 13f fail on one that ends at another
+system's campaign.
 Since 2026-12-24 two warnings follow the sync's removal of what MISP no longer holds: 18f's (``link_input_events_in_misp``,
 with ``--misp``) counts the entries whose MISP event is not in MISP's event listing (a full sync removes them), and 20
 (``sync_read_events_completely``, with ``--sync-state``) is hit when the last sync read more than 1% of its events
@@ -276,6 +279,7 @@ from campaign_evidence import (  # noqa: E402
     SHARED_MALWARE_ACTORS_SETTING,
     SHARED_MALWARE_QUERY,
     edge_within,
+    is_date,
     level_of,
     open_tlp,
     shared_malware_actors,
@@ -560,9 +564,9 @@ _CVE_BEST_CVSS = (
 # first-seen claim, else the latest report (docs/TIMESTAMPS.md, "Seen dates of an indicator").
 # Written here apart from ``indicator_seen_dates``, so the check also catches a change to that shared
 # definition. The members are the indicators linked by the last build (``PART_OF_CAMPAIGN``, a sample
-# of up to 100 per campaign; each was counted by the build that linked it), and only the edges no
-# write has touched since that build count (``r.updated_at`` at or before the member link and the
-# campaign's ``last_updated``), so a sync after the build cannot fail the check. The node's
+# of up to 100 per campaign; each was counted by the build that linked it; a partner's links are not the
+# build's), and only the edges no write has touched since that build count (``r.updated_at`` at or before
+# the member link and the campaign's ``last_updated``), so a sync after the build cannot fail the check. The node's
 # ``last_updated`` (the date of an indicator no edge dates) changes with every write and is not read.
 # A missing or incomparable stored date (a String: Neo4j compares a String and a DateTime as null) fails
 # too, since a build always stores both dates of a campaign with members: first_seen whenever the
@@ -574,22 +578,25 @@ _CVE_BEST_CVSS = (
 # 2026-12-24: a campaign takes no date of a record above its level (``campaign_evidence.level_of``), so an edge that
 # holds one is not judged (``campaign_evidence.edge_within``, which reads no date); ``edges_above_level`` counts these edges, and
 # check 18d judges the dates of such members by their records. A record entry holds its dates to the second, an edge
-# with the source's fraction of one, so the last date is compared to the second.
+# with the source's fraction of one, so the last date is compared to the second. A value of a partner's that is no date
+# with a time zone dates no member, as in the build (``campaign_evidence.is_date``).
 CAMPAIGN_SEEN_DATES_CHECK_QUERY = (
     "MATCH (c:Campaign) WHERE c.edgeguard_managed = true "
-    "MATCH (i:Indicator)-[m:PART_OF_CAMPAIGN]->(c) "
+    "MATCH (i:Indicator)-[m:PART_OF_CAMPAIGN]->(c) WHERE m.edgeguard_managed = true "
     "WITH c, i, m, " + level_of("c") + " AS level "
     "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source) "
     "WHERE r.updated_at <= m.updated_at AND r.updated_at <= c.last_updated "
     "WITH c, i, r, r IS NOT NULL AND NOT coalesce(" + edge_within("r", "level") + ", false) AS above "
     "WITH c, i, CASE WHEN above THEN null ELSE r END AS r, above "
-    "WITH c, i, sum(CASE WHEN above THEN 1 ELSE 0 END) AS above, "
-    "collect(coalesce(r.source_reported_first_at, r.last_reported_at)) AS edge_firsts, "
-    "max(coalesce(r.source_reported_last_at, "
+    "WITH c, i, above, coalesce(r.source_reported_first_at, r.last_reported_at) AS edge_first, "
+    "coalesce(r.source_reported_last_at, "
     "CASE WHEN r.last_reported_at < r.last_recorded_at THEN r.last_reported_at END, "
-    "r.source_reported_first_at, r.last_reported_at)) AS member_last "
+    "r.source_reported_first_at, r.last_reported_at) AS edge_last "
+    "WITH c, i, sum(CASE WHEN above THEN 1 ELSE 0 END) AS above, "
+    "collect(CASE WHEN " + is_date("edge_first") + " THEN edge_first END) AS edge_firsts, "
+    "max(CASE WHEN " + is_date("edge_last") + " THEN edge_last END) AS member_last "
     "WITH c, i, above, member_last, size(edge_firsts) > 0 OR member_last IS NOT NULL AS edge_dated, "
-    "[d IN edge_firsts + [i.first_imported_at] WHERE d IS NOT NULL] AS firsts "
+    "[d IN edge_firsts + [i.first_imported_at] WHERE " + is_date("d") + "] AS firsts "
     "WITH c, i, above, member_last, edge_dated, "
     "reduce(e = head(firsts), d IN tail(firsts) | CASE WHEN d < e THEN d ELSE e END) AS member_first "
     "WITH c, count(i) AS members, sum(above) AS above, sum(CASE WHEN edge_dated THEN 1 ELSE 0 END) AS edge_dated_members, "
@@ -3071,16 +3078,21 @@ def run_checks(
     #    stamped only on nodes EdgeGuard created; a node a partner created first that EdgeGuard
     #    wrote to carries ``edgeguard_enriched`` instead, so neither marker on an EdgeGuard label
     #    means EdgeGuard never wrote to it (or a writer omitted the marker).
+    #    2026-12-24: a Campaign without a marker is a partner's, which EdgeGuard leaves as it is: shown and not judged,
+    #    unless it carries the count every one the builder wrote has (``malware_count``).
     nodes = _post(
         "MATCH (n) WHERE n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL "
-        "UNWIND labels(n) AS l RETURN l AS label, count(*) AS c ORDER BY c DESC"
+        "WITH n, n:Campaign AND n.malware_count IS NULL AS partner "
+        "UNWIND labels(n) AS l RETURN l AS label, count(*) AS c, "
+        "sum(CASE WHEN partner THEN 1 ELSE 0 END) AS partner ORDER BY c DESC"
     )
-    eg_nodes_missing = [x for x in nodes if x["label"] in EDGEGUARD_LABELS]
+    eg_nodes_missing = [x for x in nodes if x["label"] in EDGEGUARD_LABELS and x["c"] > (x.get("partner") or 0)]
+    partner_campaigns = sum(x.get("partner") or 0 for x in nodes if x["label"] == "Campaign")
     # 2026-11-02: every node is scanned, EdgeGuard's labels are judged (a node may carry several labels).
     rep.add(
         "ownership_marker_on_nodes",
         not eg_nodes_missing,
-        {"missing_by_label": nodes, "examined_nodes": stats.get("nodeCount")},
+        {"missing_by_label": nodes, "partner_campaigns": partner_campaigns, "examined_nodes": stats.get("nodeCount")},
     )
     # 2026-12-24 (build spec P-T4): a link of an EdgeGuard type without the marker is a partner's, shown and not judged,
     # unless it carries what every EdgeGuard writer sets (the uuids of its ends, ``source_refs``): then a writer omitted
@@ -3613,11 +3625,12 @@ def run_checks(
 
     # 13. Campaign membership (2026-10): Malware / Indicator -[:PART_OF_CAMPAIGN]-> Campaign.
     #     ``PART_OF`` is ResilMesh's (IP → Subnet, the OrganizationUnit hierarchy); EdgeGuard used
-    #     it for campaign membership until 2026-10, so none may end at a Campaign.
+    #     it for campaign membership until 2026-10, so none of its links may end at a Campaign. 2026-12-24: only
+    #     links EdgeGuard wrote are judged; what another system links to a campaign is its own.
     r = _one(
-        "RETURN COUNT { ()-[:PART_OF]->(:Campaign) } AS part_of_to_campaign, "
-        "COUNT { (n)-[:PART_OF_CAMPAIGN]->(c) WHERE NOT c:Campaign OR NOT (n:Malware OR n:Indicator) } "
-        "AS part_of_campaign_misplaced, "
+        "RETURN COUNT { ()-[p:PART_OF]->(:Campaign) WHERE p.edgeguard_managed = true } AS part_of_to_campaign, "
+        "COUNT { (n)-[p:PART_OF_CAMPAIGN]->(c) WHERE p.edgeguard_managed = true "
+        "AND (NOT c:Campaign OR NOT (n:Malware OR n:Indicator)) } AS part_of_campaign_misplaced, "
         "COUNT { ()-[:PART_OF_CAMPAIGN]->() } AS part_of_campaign, COUNT { ()-[:PART_OF]->() } AS part_of"
     )
     rep.add(
@@ -3682,16 +3695,16 @@ def run_checks(
 
     # 13c. Campaign membership follows the evidence (2026-10): a malware is part of a campaign only
     #      while it is attributed to the campaign's actor or (2026-10-16) used by it
-    #      (``campaign_evidence``; build_campaign_nodes step 2b prunes the rest); a shared malware
+    #      (``campaign_evidence``; build_campaign_nodes step 0c prunes the rest); a shared malware
     #      (2026-11-06) only while a record a link cites reported one of its indicators. Named
     #      ``campaign_malware_attributed`` until 2026-10-16, when it read ATTRIBUTED_TO only.
     r = dict(_one(MALWARE_MEMBERSHIP_CHECK_QUERY, shared_params), **shared_detail)
     rep.add("campaign_malware_has_evidence", None if not r.get("malware_links") else r.get("without_evidence") == 0, r)
 
     # 13d. No campaign without evidence (2026-10-16): every campaign EdgeGuard built has an actor with
-    #      an ATTRIBUTED_TO or USES_MALWARE link that is campaign evidence (build_campaign_nodes step 1b
+    #      an ATTRIBUTED_TO or USES_MALWARE link that is campaign evidence (build_campaign_nodes step 0
     #      deletes the others) and that actor's RUNS, and no RUNS comes from an actor that is not the
-    #      campaign's or has no campaign evidence (step 2c removes it). Informational while there is no campaign EdgeGuard built
+    #      campaign's or has no campaign evidence (step 0b removes it). Informational while there is no campaign EdgeGuard built
     #      and no RUNS without evidence: a RUNS without evidence into any campaign (a partner's or one
     #      written before) fails even on a graph without EdgeGuard campaigns.
     r = dict(_one(CAMPAIGN_EVIDENCE_CHECK_QUERY, shared_params), **shared_detail)
@@ -3721,7 +3734,7 @@ def run_checks(
     #      has a path to the campaign's actor through a member malware whose link counts for it
     #      (``campaign_evidence.indicator_paths``: an indicator of a shared malware only through a link
     #      a record reporting it cites; build_campaign_nodes step 3a links only such indicators and
-    #      step 3b removes the rest). 2026-12-24: and none is above the campaign's level (``above_level``: by its own
+    #      step 0c removes the rest). 2026-12-24: and none is above the campaign's level (``above_level``: by its own
     #      TLP, or with no ``INDICATES`` link within the level). Informational without indicator members.
     r = dict(_one(INDICATOR_MEMBERSHIP_CHECK_QUERY, shared_params), **shared_detail)
     rep.add(
@@ -3730,10 +3743,13 @@ def run_checks(
         r,
     )
 
-    # 18d. A campaign states what it rests on (2026-12-24): its TLP is the level of its evidence, its count and zones are
-    #      those of the active indicators that count for it, and its dates lie within those of its indicators, from
-    #      records within its level (``CAMPAIGN_AGGREGATES_CHECK_QUERY``). A campaign with an indicator written after the
-    #      build (a later sync) is counted, not judged; informational while none is judged.
+    # 18d. A campaign states what it rests on (2026-12-24): its TLP is the level of its evidence, its counts and zones are
+    #      those of the malware and the active indicators that count for it, its tags and aliases its actor's, its dates are
+    #      ones that an indicator of it gives, active or expired since it was built, from records within its level, and its
+    #      RUNS and malware links name only what the links they rest on name (``CAMPAIGN_AGGREGATES_CHECK_QUERY``). A
+    #      campaign with an indicator written after the build (a later sync) is counted, not judged; informational while
+    #      none is judged. Run it after the enrichment: a link, a name or tag of the actor, or an indicator that a later
+    #      sync changed or removed reads as a difference until the next enrichment.
     r = _one(CAMPAIGN_AGGREGATES_CHECK_QUERY, shared_params)
     rep.add("campaigns_state_what_they_rest_on", campaign_aggregates_verdict(r), r)
 

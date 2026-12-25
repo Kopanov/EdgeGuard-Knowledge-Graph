@@ -126,9 +126,10 @@ class TestCampaignBuild:
             "links": 0,
             "removed": 0,
             "pruned": 0,
-            "added": 0,  # 2026-11-02: Step 6, the campaigns' sector labels
+            "added": 0,  # 2026-11-02: Step 1b, the campaigns' sector labels
             "malware": [],  # 2026-11-06: the shared malware
-            "changed": 0,  # 2026-11-06: Step 3c
+            "changed": 0,  # 2026-11-06: Step 0d
+            "deactivated": 0,
         }
         driver, statements, _ = _recording_session(lambda q: {**counts, "count": 0})
         client = MagicMock()
@@ -138,16 +139,23 @@ class TestCampaignBuild:
         (create,) = [s for s in statements if "MERGE (c:Campaign" in s]
         flat = _flat(create)
         # 2026-12-24: over the indicator's records within the campaign's level (``campaign_evidence.dated``).
-        per_indicator = _flat(campaign_evidence.dated("a, malware_list, _sc", "_level"))
-        assert per_indicator.endswith(
+        per_indicator = _flat(campaign_evidence.dated("a, malware_list, _sc", "_level", "_sc"))
+        assert (
             "WITH a, malware_list, _sc, i, CASE WHEN _rf IS NULL OR i.first_imported_at < _rf "
-            "THEN i.first_imported_at ELSE _rf END AS i_first, coalesce(_rl, i.last_updated) AS i_last"
+            "THEN i.first_imported_at ELSE _rf END AS _first, coalesce(_rl, i.last_updated) AS _last"
+        ) in per_indicator
+        assert per_indicator.endswith(
+            "i, CASE WHEN _counted AND _first IS :: ZONED DATETIME NOT NULL THEN _first END AS i_first, "
+            "CASE WHEN _counted AND _last IS :: ZONED DATETIME NOT NULL THEN _last END AS i_last"
         )
         edge = [d.replace("r.", "_sd_e.") for d in (FIRST_CLAIM, LAST_DATE)]
         assert f"THEN [{{f: {edge[0]}, l: {edge[1]}}}] ELSE [] END" in per_indicator, "an edge without record entries"
         per_campaign = (
             "min(CASE WHEN _active THEN i_first END) AS first_seen, max(CASE WHEN _active THEN i_last END) AS last_seen, "
-            "min(i_first) AS earliest, max(i_last) AS latest"
+            + campaign_evidence.date_left("_sc", "first_seen", "i_first", "_active")
+            + " AS earliest, "
+            + campaign_evidence.date_left("_sc", "last_seen", "i_last", "_active")
+            + " AS latest"
         )
         assert per_indicator in flat
         assert per_campaign in flat
@@ -178,7 +186,8 @@ class TestCampaignBuild:
             "pruned": 0,
             "added": 0,
             "malware": [],  # 2026-11-06: the shared malware
-            "changed": 0,  # 2026-11-06: Step 3c
+            "changed": 0,  # 2026-11-06: Step 0d
+            "deactivated": 0,
         }
         driver, statements, _ = _recording_session(lambda q: {**counts, "count": 0})
         client = MagicMock()
@@ -188,17 +197,21 @@ class TestCampaignBuild:
         (link,) = [s for s in statements if "collect(i)[0..100] AS _top" in s]
         flat = _flat(link)
         sample = (
-            "WITH DISTINCT c, a, _level, i WITH c, a, _level, i, "
-            f"apoc.coll.max([_d IN {campaign_evidence.seen_dates('i', '_level')} | _d.l]) AS _records_last "
-            "WITH c, a, _level, i, coalesce(_records_last, i.first_imported_at) AS _sample_date "
-            "ORDER BY _sample_date DESC, i.value ASC, i.indicator_type ASC "
-            "WITH c, a, _level, collect(i)[0..100] AS _top"
+            "WITH DISTINCT c, a, _links, _level, i WITH c, a, _links, _level, i, "
+            f"apoc.coll.max([_d IN {campaign_evidence.seen_dates('i', '_level')} "
+            "WHERE _d.l IS :: ZONED DATETIME NOT NULL | _d.l]) AS _records_last "
+            "WITH c, a, _links, _level, i, [_sd IN [coalesce(_records_last, i.first_imported_at)] "
+            "WHERE _sd IS :: ZONED DATETIME NOT NULL][0] AS _sample_date "
+            "ORDER BY _sample_date IS NULL, _sample_date DESC, i.value ASC, i.indicator_type ASC "
+            "WITH c, a, _links, _level, collect(i)[0..100] AS _top"
         )
         assert sample in flat
         # The node's report time no longer orders the sample.
         assert "i.last_reported_at" not in flat
         # The inner statement is one double-quoted string: the fragments add no quote to it.
-        inner = flat.split('"MATCH (c:Campaign) RETURN c", "', 1)[1].split('", {batchSize', 1)[0]
+        inner = flat.split('"MATCH (c:Campaign) WHERE c.edgeguard_managed = true RETURN c", "', 1)[1].split(
+            '", {batchSize', 1
+        )[0]
         assert '"' not in inner and sample in inner
         # One definition: Step 1 reads the same dates of the same records.
         (create,) = [s for s in statements if "MERGE (c:Campaign" in s]

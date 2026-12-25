@@ -286,7 +286,7 @@ _ZONE_RECENCY = "coalesce(n.last_reported_at, n.first_imported_at, n.created_at)
 
 # 2026-11-29: the node lists that read ``Campaign`` nodes (``/zone/{zone}`` and the default branch of the
 # natural-language ``/query``) read a campaign only when its own ``tlp`` is open (``campaign_evidence.open_tlp``: no
-# ``tlp``, or white, clear or green). A campaign takes the most restrictive level of the links it rests on, and its
+# ``tlp``, or white, clear or green). A campaign without an open link of its actor to a malware is restricted, and its
 # counts per actor (``malware_count``, ``indicator_count``) and dates would tell what a restricted claim says; so a
 # restricted campaign is neither listed nor counted in a total. Nodes of the other labels keep their own ``tlp``.
 _OPEN_CAMPAIGN_NODE = "(NOT n:Campaign OR " + open_tlp("n") + ")"

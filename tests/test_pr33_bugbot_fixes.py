@@ -1389,18 +1389,20 @@ def test_build_campaign_nodes_backfill_heals_null_uuids_runtime(monkeypatch):
         # + errorMessages) instead of the legacy ``links`` int. Plus
         # PR-N21 Bugbot round 1 added a follow-up links-count query.
         # Order:
+        #   (0) delete_without_evidence (Step 0, 2026-10-16) — .single() = {deleted: N, ...}
+        #   (0b) settle_runs (Step 0b, 2026-10)   — .single() = {removed: N}
+        #   (0c) prune_malware, prune_unsupported (Step 0c) — .single() = {pruned: N}
+        #   (0d) settle_without_candidates (Step 0d) — .single() = {campaigns, changed, deactivated}
         #   (1) qualifying_actors_query           — returns iter of actors
         #   (2) create_cypher (Step 1)            — .single() = {campaigns: N}
         #   (3) backfill_cypher                   — .single() = {backfilled: N}
-        #   (3b) delete_without_evidence (Step 1b, 2026-10-16) — .single() = {deleted: N, ...}
+        #   (3b) the sector labels (Step 1b)      — .single() = {campaigns, added, removed}
         #   (4) link_malware (Step 2)             — .single() = {links: N}
-        #   (4b) prune_malware (Step 2b, 2026-10) — .single() = {pruned: N}
-        #   (4c) settle_runs (Step 2c, 2026-10)   — .single() = {removed: N}
         #   (5) link_indicators_batched (Step 3a) — .single() = {committedOperations, errorMessages, ...}
         #   (6) links_count_query (Step 3a')      — .single() = {links: N}  ← NEW in PR-N21 Bugbot round 1
         #   (7) prune_query (Step 3b)             — .single() = {pruned: N}
-        #   (8) cleanup_query (Step 4)            — .single() = {count: N}
-        #   (9) reactivated_query (Step 5)        — .single() = {count: N}
+        #   (8) reactivated_query (Step 4)        — .single() = {count: N}
+        #   (9) the shared-malware rule (Step 5)  — .single() = {campaigns: N}
         actors_iter = iter([{"name": "APT-Test"}])
         actors_result = MagicMock()
         actors_result.__iter__ = lambda self: actors_iter
@@ -1433,8 +1435,8 @@ def test_build_campaign_nodes_backfill_heals_null_uuids_runtime(monkeypatch):
         links_count_result.single.return_value = {"links": 0}
         prune_result = MagicMock()
         prune_result.single.return_value = {"pruned": 0}
-        cleanup_result = MagicMock()
-        cleanup_result.single.return_value = {"count": 0}
+        unsupported_result = MagicMock()
+        unsupported_result.single.return_value = {"pruned": 0}
         reactivated_result = MagicMock()
         reactivated_result.single.return_value = {"count": 0}
         now_result = MagicMock()
@@ -1446,28 +1448,28 @@ def test_build_campaign_nodes_backfill_heals_null_uuids_runtime(monkeypatch):
         sector_labels_result = MagicMock()
         sector_labels_result.single.return_value = {"campaigns": 0, "added": 0, "removed": 0}
         without_candidates_result = MagicMock()
-        without_candidates_result.single.return_value = {"campaigns": 0, "changed": 0}
+        without_candidates_result.single.return_value = {"campaigns": 0, "changed": 0, "deactivated": 0}
         record_result = MagicMock()
         record_result.single.return_value = {"campaigns": 0}
         sess.run.side_effect = [
             now_result,  # 0 — the database's clock (2026-10)
             shared_result,  # 0b — 2026-11-06 the shared malware
             shared_links_result,  # 0c — 2026-11-06 the evidence links to them, per type
+            delete_result,  # Step 0 — 2026-10-16 campaigns without evidence deleted
+            runs_result,  # Step 0b — 2026-10 RUNS follows attribution
+            malware_prune_result,  # Step 0c — 2026-10 malware membership prune
+            unsupported_result,  # Step 0c — 2026-12-24 indicator membership prune
+            without_candidates_result,  # Step 0d — 2026-11-06 campaigns without candidates
             actors_result,  # 1
             create_result,  # 2
             backfill_result,  # 3
-            delete_result,  # 3b — 2026-10-16 campaigns without evidence deleted
+            sector_labels_result,  # Step 1b — 2026-11-02 the campaigns' sector labels
             link_m_result,  # 4
-            malware_prune_result,  # 4b — 2026-10 malware membership prune
-            runs_result,  # 4c — 2026-10 RUNS follows attribution
             link_i_result,  # 5 — PR-N21 batched shape
             links_count_result,  # 6 — PR-N21 Bugbot round 1 follow-up
             prune_result,  # 7
-            without_candidates_result,  # 7b — 2026-11-06 Step 3c, campaigns without candidates
-            cleanup_result,  # 8
-            reactivated_result,  # 9
-            sector_labels_result,  # 10 — 2026-11-02 Step 6, the campaigns' sector labels
-            record_result,  # 11 — 2026-11-06 Step 7, the shared-malware rule on the campaigns
+            reactivated_result,  # 8
+            record_result,  # 9 — 2026-11-06 Step 5, the shared-malware rule on the campaigns
         ]
         client.driver.session.return_value = sess
 

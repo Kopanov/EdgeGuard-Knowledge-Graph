@@ -6,6 +6,7 @@ Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_ki
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -145,6 +146,31 @@ def test_an_open_pulse_gives_its_lists_and_an_amber_one_beside_it_none(client, r
     # Their records are open at their own level: the values stay, for the day the report opens.
     assert [_node(raw_driver, u).get("malware_family") for u in ("i2", "i3")] == ["x", "x"]
     assert _checked(client)["Indicator"]["restricted"] == 2
+
+
+def test_an_indicator_only_its_report_closes_goes_on_ageing(client, raw_driver):
+    """2026-12-24: it keeps its aging values, so the aging job retires it when its time comes: a restricted campaign
+    counts it by ``active``. One whose own record is amber lost them, and the job gives it none."""
+    old = {
+        "first_imported_at": datetime(2022, 1, 1, tzinfo=timezone.utc),
+        "last_reported_at": datetime(2022, 1, 2, tzinfo=timezone.utc),
+        "source_confidence": 0.8,
+        "aging_evaluated_at": datetime(2022, 1, 3, tzinfo=timezone.utc),
+        "active": True,
+    }
+    world = World()
+    cites = Edge(OTX, records=[record("1", "white", [f"{OTX}:p1"])])
+    world.add("Indicator", "i1", props=_seen(**old), edges=[cites])
+    own = Edge(FOX, records=[record("2", "amber")])
+    world.add("Indicator", "i2", props=_seen(**{**old, "value": "192.0.2.2"}), edges=[own])
+    world.report(f"{OTX}:p1", "amber")
+    build(raw_driver, world)
+    assert _compile(client).ok
+    enrichment_jobs.decay_ioc_confidence(client)
+    one, two = _node(raw_driver, "i1"), _node(raw_driver, "i2")
+    assert (one["tlp"], one["active"], one["retired_by"]) == ("amber", False, "decay")
+    assert (two["tlp"], two.get("active"), two.get("aging_evaluated_at")) == ("amber", None, None)
+    assert enrichment_jobs.decay_ioc_confidence(client)["changed"] == 0
 
 
 def test_a_node_without_an_open_record_loses_the_values_of_its_records(client, raw_driver):

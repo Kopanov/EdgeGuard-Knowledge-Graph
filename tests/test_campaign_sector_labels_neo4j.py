@@ -4,7 +4,7 @@ The sync labels a node by its sector zones (``:Finance`` for ``finance``, ``appl
 ``build_campaign_nodes`` runs after it and recomputes each campaign's zones from its active indicators. So
 a campaign had no label until the next sync: after the 730-day baseline of 1 Nov 2026, 0 of 533 campaigns
 carried one although 433 had a sector zone, and ``MATCH (c:Campaign:Finance)`` found none. The builder now
-sets the labels itself (Step 6, ``sector_labels.CAMPAIGN_SECTOR_LABELS_CYPHER``): it adds those of the zones,
+sets the labels itself (Step 1b, ``sector_labels.CAMPAIGN_SECTOR_LABELS_CYPHER``): it adds those of the zones,
 removes from a campaign EdgeGuard created those its zones no longer give, and leaves a partner's campaign
 its own. The acceptance check 10n (``SECTOR_LABELS_CHECK_QUERY``) passes on the result, and fails on the
 order before the fix.
@@ -161,24 +161,25 @@ def test_label_leaves_with_the_zone(client, raw_driver):
     assert check_verdict(_check(raw_driver)) is True
 
 
-def test_partner_campaign_gains_labels_and_keeps_its_own(client, raw_driver):
+def test_a_partner_s_campaign_is_left_as_it_is(client, raw_driver):
     _sync(client, raw_driver)
     with raw_driver.session() as session:
         session.run(f"CREATE (:Campaign:{LABEL}:Finance {{name: 'it-partner Campaign', zone: ['energy']}})")
     _build(client, raw_driver)
-    assert _campaign(raw_driver, "it-partner Campaign")[1] == ["Energy", "Finance"]
+    assert _campaign(raw_driver, "it-partner Campaign")[1] == ["Finance"]
 
 
 def test_check_fails_on_the_order_before_the_fix(client, raw_driver, monkeypatch):
-    """Without Step 6 the campaign has no label after a baseline (the sync labelled before it existed):
-    the check fails until a later sync labels it. A sector label the zones do not give fails it too."""
+    """Without Step 1b the campaign has no label after a baseline: the check fails until a build with the step
+    labels it (2026-12-24: the sync labels no campaign). A sector label the zones do not give fails it too."""
     import enrichment_jobs
 
-    monkeypatch.setattr(
-        enrichment_jobs, "CAMPAIGN_SECTOR_LABELS_CYPHER", "RETURN 0 AS campaigns, 0 AS added, 0 AS removed"
-    )
     _sync(client, raw_driver)
-    _build(client, raw_driver)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enrichment_jobs, "CAMPAIGN_SECTOR_LABELS_CYPHER", "RETURN 0 AS campaigns, 0 AS added, 0 AS removed"
+        )
+        _build(client, raw_driver)
     assert _campaign(raw_driver)[1] == []
     row = _check(raw_driver)
     assert check_verdict(row) is False
@@ -186,6 +187,8 @@ def test_check_fails_on_the_order_before_the_fix(client, raw_driver, monkeypatch
     assert row["examples"] == [{"label": "Campaign", "missing": ["Finance", "Healthcare"], "stray": []}]
 
     client.apply_sector_labels()  # the next sync
+    assert _campaign(raw_driver)[1] == []
+    _build(client, raw_driver)
     assert check_verdict(_check(raw_driver)) is True
 
     with raw_driver.session() as session:
