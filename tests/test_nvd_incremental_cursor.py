@@ -278,7 +278,8 @@ class TestReadingTheWindow:
         records, complete = self._read(env, nvd)
         assert complete and len(records) == 4100
         assert {r["startIndex"] for r in nvd.requests} == {0}, "no paging: each slice is one answer"
-        assert all(r["resultsPerPage"] == 2000 for r in nvd.requests)
+        assert [r["resultsPerPage"] for r in nvd.requests[:-1]] == [2000] * (len(nvd.requests) - 1)
+        assert nvd.requests[-1]["resultsPerPage"] == 1, "the last one asks only how many there are"
 
     def test_records_modified_again_while_the_window_is_read_are_not_lost(self, env):
         # Between requests NVD modifies records again (their new lastModified is after the window):
@@ -330,17 +331,52 @@ class TestReadingTheWindow:
         records, complete = self._read(env, nvd)
         assert complete is False and len(records) == 30 and len(nvd.requests) == 1
 
-    def test_a_spell_of_no_records_in_the_middle_of_the_slices_is_incomplete(self, env):
-        changes = _many(4100)  # one every 20 s, so each of the three slices of the window has some
+    @staticmethod
+    def _spread() -> list:
+        """4,100 changes, one every 20 s, so each of the three slices of the window has some."""
+        changes = _many(4100)
         for n, record in enumerate(changes):
             at = NOW - timedelta(hours=23) + timedelta(seconds=20 * n)
             record["cve"]["lastModified"] = at.strftime("%Y-%m-%dT%H:%M:%S.000")
-        nvd = FakeNvd(changes)
-        assert len(self._read(env, nvd)[0]) == 4100 and len(nvd.requests) == 4
-        nvd.requests.clear()
-        nvd.nothing = set(range(3, 300))  # the window and its first slice are answered
-        records, complete = self._read(env, nvd)
-        assert not complete and 0 < len(records) < 2050
+        return changes
+
+    @pytest.mark.parametrize(
+        "nothing, complete, all_read",
+        [
+            ((), True, True),
+            ((3, 4), True, True),  # the second slice, twice: asked again
+            ((3, 4, 5), False, False),  # three times: it looks like a slice without changes
+            ((5, 6), True, True),  # the closing count, twice
+            ((5, 6, 7), False, True),  # three times: no proof, so the next run reads again
+            (range(3, 300), False, False),
+        ],
+        ids=["none", "short", "a slice", "short at the end", "the count", "to the end"],
+    )
+    def test_a_spell_of_no_records_while_slices_are_read(self, env, nothing, complete, all_read):
+        nvd = FakeNvd(self._spread())
+        nvd.nothing = set(nothing)  # request 1 is the window, 2 to 4 its slices, 5 the count
+        records, read_whole = self._read(env, nvd)
+        assert read_whole is complete and (len(records) == 4100) is all_read and records
+
+    def test_the_count_takes_nvds_whole_seconds_into_account(self, env):
+        """NVD is asked from the full second on: a record between it and the start of the span is no missing one."""
+        c = NVDCollector.__new__(NVDCollector)
+        env.setattr(c, "_fetch_lastmod_page", lambda *_a: {"vulnerabilities": [], "totalResults": 1}, raising=False)
+        start = NOW - timedelta(hours=8)
+        span = (start + timedelta(milliseconds=600), NOW)
+        assert c._slices_gave_all(span, [start + timedelta(milliseconds=200)], NOW, 0)
+        assert not c._slices_gave_all(span, [start - timedelta(seconds=1)], NOW, 0)
+
+    def test_a_change_nvd_lists_late_makes_no_read_incomplete(self, env):
+        """It lies within the overlap, which the next run reads again; one from before it does."""
+        for minutes, complete in ((30, True), (90, False)):
+            nvd = FakeNvd(self._spread())
+            late = _many(1)[0]
+            late["cve"].update(
+                id="CVE-2026-1", lastModified=(NOW - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.000")
+            )
+            nvd.before_request = lambda number, nvd=nvd, late=late: nvd.records.append(late) if number == 5 else None
+            assert self._read(env, nvd)[1] is complete
 
     def test_a_slice_to_page_that_gives_no_record_is_incomplete(self, env):
         env.setattr(nvd_collector, "NVD_MIN_SLICE_SECONDS", 86400)

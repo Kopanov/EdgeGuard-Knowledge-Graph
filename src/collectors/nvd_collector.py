@@ -684,7 +684,13 @@ class NVDCollector:
         """
         spans = iter_nvd_lastmod_spans(start, end)
         pending = list(reversed(spans))
-        counted = returned = 0  # records NVD counted in the spans that were split, and gave for their slices
+        split: List[Tuple[datetime, datetime]] = []  # the spans read in slices
+        given: Dict[str, Optional[datetime]] = {}  # CVE id -> lastModified, of the records of all slices
+
+        def note(records: List[Dict]) -> None:
+            for cve in (vuln.get("cve") or {} for vuln in records):
+                given.setdefault(str(cve.get("id") or "").upper(), _parse_nvd_time(cve.get("lastModified")))
+
         requests_made = 0
         while pending:
             slice_start, slice_end = pending.pop()
@@ -700,8 +706,6 @@ class NVDCollector:
                 time.sleep(batch_sleep)
                 page = self._fetch_lastmod_page(0, NVD_PAGE_SIZE, params)
             batch, total = page["vulnerabilities"], page["totalResults"]
-            if total <= NVD_PAGE_SIZE:
-                returned += len(batch)
             if not batch and not total and nvd_span_is_never_empty(slice_start, slice_end):
                 logger.warning(
                     "NVD incremental: NVD answers 0 records for %s .. %s, which cannot be — slice incomplete",
@@ -710,6 +714,8 @@ class NVDCollector:
                 )
                 yield [], False
                 continue
+            if total <= NVD_PAGE_SIZE:
+                note(batch)
             if total <= len(batch):
                 yield batch, True
                 continue
@@ -738,22 +744,53 @@ class NVDCollector:
                 time.sleep(batch_sleep)
                 requests_made += 1
                 paged, paged_complete = self._read_lastmod_span(slice_start, slice_end, batch_sleep)
-                returned += len(paged)
+                note(paged)
                 yield paged, paged_complete
                 continue
             if (slice_start, slice_end) in spans:
-                counted += total
+                split.append((slice_start, slice_end))
             step = (slice_end - slice_start) / parts
             bounds = [slice_start + step * i for i in range(parts)] + [slice_end]
             pending.extend(reversed(list(zip(bounds, bounds[1:], strict=False))))
-        if returned * 2 < counted:
-            # 2026-12-25: a few records leave a window while it is read, not most of them.
+        for span in split:
+            time.sleep(batch_sleep)
+            if not self._slices_gave_all(span, list(given.values()), end, batch_sleep):
+                yield [], False
+
+    def _slices_gave_all(
+        self, span: Tuple[datetime, datetime], given: List[Optional[datetime]], end: datetime, batch_sleep: float
+    ) -> bool:
+        """Whether the slices of *span* gave every record NVD counts in it now; *given*: the ``lastModified`` of
+        those they gave (2026-12-25).
+
+        A slice NVD answered with "0 records" looks like one without changes. Records only leave a span of the
+        past (a change moves them after ``end``), so NVD counts no more of them than were read. The last
+        ``EDGEGUARD_NVD_CURSOR_OVERLAP_SEC`` are left out: NVD can list a change late, and the next run reads
+        them again.
+        """
+        first, last = span[0], min(span[1], end - timedelta(seconds=nvd_cursor_overlap_seconds()))
+        if last <= first:
+            return True
+        params = {"lastModStartDate": _to_nvd_pub_iso(first), "lastModEndDate": _to_nvd_pub_iso(last)}
+        # NVD is asked to the second, so a record it counts can lie less than one before ``first``.
+        read = sum(1 for at in given if at is None or first - timedelta(seconds=1) <= at <= last)
+        counted = 0
+        for attempt in range(NVD_EMPTY_PAGE_TRIES):
+            if attempt:
+                time.sleep(batch_sleep)
+            counted = self._fetch_lastmod_page(0, 1, params)["totalResults"]
+            if counted:
+                break
+        if counted > read or (read and not counted):
             logger.warning(
-                "NVD incremental: NVD counted %d records and returned %d for the slices — read incomplete",
+                "NVD incremental: NVD counts %d records modified %s .. %s and the slices gave %d — read incomplete",
                 counted,
-                returned,
+                params["lastModStartDate"],
+                params["lastModEndDate"],
+                read,
             )
-            yield [], False
+            return False
+        return True
 
     def _fetch_modified_cves(self, start: datetime, end: datetime) -> Tuple[List[Dict], bool]:
         """Every CVE NVD modified in [start, end], oldest modification first, and whether the read is
