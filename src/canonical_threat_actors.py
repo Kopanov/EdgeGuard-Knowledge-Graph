@@ -127,7 +127,7 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # 2026-10: the OTX pulses whose actors are several actors, as the graph records them (``build_relationships`` step 2d,
 # the acceptance check). This finds the pulses a baseline wrote; on regular updates MISP drops an actor it already
 # holds, so the OTX collector decides it per pulse instead (``several_actor_pulses``). One row always: ``reports`` (the
-# pulses naming two or more nodes, with the names), ``pulses`` (how many pulses name an actor) and ``actors`` (below),
+# pulses naming two or more nodes, or one left without a source, with the names), ``pulses`` (how many pulses name an actor) and ``actors`` (below),
 # so an empty answer is a failed read, not "no such pulse".
 # 2026-11-30 (build spec L4-3): a pulse's actors are the union of two sets of ``{pulse id, actor name}`` rows, then
 # grouped per pulse as before: (a) the actors an ``alienvault_otx`` report links with an EdgeGuard ``REPORTS_ACTOR``,
@@ -154,7 +154,8 @@ REPORT_ACTORS_QUERY = (
     "} "
     "WITH pid, collect(DISTINCT name) AS names, "
     "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
-    "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names, left: left} END) AS reports, "
+    "WITH collect(CASE WHEN size(names) > 1 OR size(left) > 0 THEN {pid: pid, names: names, left: left} END) "
+    "AS reports, "
     "count(pid) AS pulses "
     f"CALL () {{ MATCH (a:ThreatActor) WHERE NOT {cypher_left_without_source('a')} "
     f"RETURN collect({{name: a.name, merged_from: {cypher_folded_names('a')}}}) AS actors }} "
@@ -265,7 +266,8 @@ def counted_actors(row: Mapping[str, Any], reference: Optional[CanonicalReferenc
     names once the actors left without a source are gone, as in a graph built from the records of today. Such an actor
     (``left``) counts as every node that a name its report states for it leads to without it (``resolve_actor_name`` over
     ``actors``), and not at all when none does. A folded name counts although its record may be gone too, and one that
-    several nodes hold counts as itself: both only withhold an attribution."""
+    several nodes hold counts as itself: a pulse then names one actor more, never one fewer. A restricted report states
+    no name on its links, so only the actor's own name is read there; its attributions stay at the report's level."""
     reports = [dict(r) for r in row.get("reports") or []]
     if not any(r.get("left") for r in reports):
         return reports

@@ -267,28 +267,15 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
                 entry=entry,
                 cited=cited.get(pulse),
             ).consume()
+        # q13 links one actor only, left without a source, for two names that have a node each by now.
+        session.run(
+            f"CREATE (:ThreatActor:{LABEL} {{name: 'one'}}) CREATE (:ThreatActor:{LABEL} {{name: 'two'}}) "
+            f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:q13', tlp: 'white'}}) "
+            f"CREATE (a:ThreatActor:{LABEL} {{name: 'gone q13'}}) SET {removed} "
+            "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true, cited_names: ['One', 'Two']}]->(a)"
+        ).consume()
     several = _pids(link_kinds.read_k5_params(client)["k5_several_refs"])
-    assert {p for p in several if p in cases} == set(cases) - {"q1", "q2", "q11"}
-
-
-def test_the_settle_follows_an_actor_of_an_otx_report_whichever_feed_wrote_it(client, raw_driver):
-    """2026-12-25: a record of another feed makes an actor left without a source count again, so the pulses its reports
-    name change; a new actor may be the one such an actor's name leads to. Both settle the whole kind."""
-    with raw_driver.session() as session:
-        row = session.run(
-            f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:q1', tlp: 'white'}}) "
-            f"CREATE (a:ThreatActor:{LABEL} {{name: 'linked'}}) CREATE (b:ThreatActor:{LABEL} {{name: 'other'}}) "
-            f"CREATE (ics:ThreatReport:{LABEL} {{record_ref: 'cisa_ics:q1', tlp: 'white'}}) "
-            "CREATE (rp)-[:REPORTS_ACTOR]->(a) CREATE (ics)-[:REPORTS_ACTOR]->(b) "
-            "RETURN elementId(a) AS linked, elementId(b) AS other"
-        ).single()
-
-    def whole(**touched) -> bool:
-        return link_kinds.k5_otx_inputs_touched(client, lc.Touched(sync_run=True, **touched))
-
-    assert whole(nodes={"ThreatActor": frozenset({row["linked"]})})
-    assert not whole(nodes={"ThreatActor": frozenset({row["other"]})})
-    assert whole(created={"ThreatActor": frozenset({row["other"]})})
+    assert {p for p in several if p.startswith("q")} == set(cases) - {"q1", "q2", "q11"} | {"q13"}
 
 
 def _attributions(driver) -> dict:

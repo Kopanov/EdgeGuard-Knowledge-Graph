@@ -330,7 +330,8 @@ class TestReportActorsQuery:
         assert (
             "WITH pid, collect(DISTINCT name) AS names, "
             "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
-            "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names, left: left} END) AS reports, "
+            "WITH collect(CASE WHEN size(names) > 1 OR size(left) > 0 "
+            "THEN {pid: pid, names: names, left: left} END) AS reports, "
             "count(pid) AS pulses CALL () { MATCH (a:ThreatActor) WHERE NOT "
         ) in q
         assert q.endswith("AS actors } RETURN reports, pulses, actors")

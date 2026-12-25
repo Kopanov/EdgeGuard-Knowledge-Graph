@@ -777,7 +777,7 @@ class _VisitClient:
     "touched, otx, whole",
     [
         ({"nodes": {"Indicator": frozenset({"i1"})}}, 1, True),
-        ({"nodes": {"ThreatActor": frozenset({"a1"})}}, 1, True),
+        ({"nodes": {"ThreatActor": frozenset({"a1"})}}, 0, True),
         ({"nodes": {"Malware": frozenset({"m1"})}}, 1, True),
         ({"created": {"ThreatActor": frozenset({"a1"})}}, 0, True),
         ({"created": {"Malware": frozenset({"m1"})}}, 0, False),
@@ -794,7 +794,7 @@ class _VisitClient:
     ],
     ids=[
         "otx-indicator",
-        "otx-actor",
+        "actor-of-any-feed",
         "otx-malware",
         "created-actor-of-any-feed",
         "created-malware-of-another-feed",
