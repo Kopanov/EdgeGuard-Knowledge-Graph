@@ -474,12 +474,16 @@ class BatchRowsOutcome(NamedTuple):
 
 def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
     """Whether *exc* says the database cannot be reached at all (2026-11-28): the driver's ``ServiceUnavailable``
-    (``IncompleteCommit`` and the routing and write-service variants included), a connection or socket error, or a
-    Neo4j code naming an unavailable database or a member that is not the leader. A ``TransientError`` such as a lock
-    timeout or a deadlock is retryable but not this: it belongs to one statement and its rows."""
+    (``IncompleteCommit`` and the routing and write-service variants included), its ``SessionExpired`` (what a lost
+    connection raises at a ``neo4j://`` address, where ``bolt://`` gives ``ServiceUnavailable``; 2026-12-26), a
+    connection or socket error, or a Neo4j code naming an unavailable database or a member that is not the leader. A
+    ``TransientError`` such as a lock timeout or a deadlock is retryable but not this: it belongs to one statement and
+    its rows."""
     if exc is None:
         return False
-    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, ConnectionError, OSError)):
+    if isinstance(
+        exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.SessionExpired, ConnectionError, OSError)
+    ):
         return True
     code = getattr(exc, "code", None) or ""
     return isinstance(code, str) and ("General.DatabaseUnavailable" in code or "Cluster.NotALeader" in code)
@@ -2172,8 +2176,11 @@ def _is_retryable_neo4j_error(exc: BaseException) -> bool:
     handlers — same classification both places so the retry decision
     is consistent across layers.
     """
-    # Transient classes are always retryable.
-    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.TransientError)):
+    # Transient classes are always retryable. SessionExpired is a lost connection at a ``neo4j://`` address
+    # (``_neo4j_unreachable``): the next attempt opens a new session.
+    if isinstance(
+        exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.SessionExpired, neo4j_exceptions.TransientError)
+    ):
         return True
     if isinstance(exc, (ConnectionError, TimeoutError)):
         return True

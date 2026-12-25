@@ -24,7 +24,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from neo4j import READ_ACCESS
-from neo4j import exceptions as neo4j_exceptions
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -123,7 +122,7 @@ def _failed_query_reason(exc: BaseException) -> str:
     The answer is meant for partners. The driver's own text names the server's host and port and can quote the
     statement, so it goes to the log only.
     """
-    if _neo4j_unreachable(exc) or isinstance(exc, neo4j_exceptions.SessionExpired):
+    if _neo4j_unreachable(exc):
         return "Graph database unavailable"
     code = getattr(exc, "code", None)
     return f"Enrichment query failed ({code})" if isinstance(code, str) and code else "Enrichment query failed"

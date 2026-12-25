@@ -93,6 +93,14 @@ class TestFix1RetryableClassifier:
         exc = neo4j_exc.ServiceUnavailable("leader gone")
         assert _is_retryable_neo4j_error(exc) is True
 
+    def test_a_lost_connection_of_a_routed_address_is_retryable(self):
+        """What the driver raises for it at ``neo4j://``, where ``bolt://`` gives ServiceUnavailable."""
+        from neo4j import exceptions as neo4j_exc
+
+        from neo4j_client import _is_retryable_neo4j_error
+
+        assert _is_retryable_neo4j_error(neo4j_exc.SessionExpired("Failed to read from defunct connection")) is True
+
     def test_connection_error_is_retryable(self):
         from neo4j_client import _is_retryable_neo4j_error
 

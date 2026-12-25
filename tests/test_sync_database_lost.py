@@ -209,8 +209,7 @@ class TestTheCveWriter:
         client.up = False
         client._write_cve_batch.side_effect = error
         fallbacks: list = []
-        results = client.merge_cves_batch(self.RECORDS, on_fallback=fallbacks.append)
-        assert len(results) == 5 and all(isinstance(result, ServiceUnavailable) for result in results)
+        assert client.merge_cves_batch(self.RECORDS, on_fallback=fallbacks.append) == [error] * 5
         assert (client._write_cve_batch.call_count, client.merge_cve.call_count, fallbacks) == (1, 0, [])
 
     @pytest.mark.parametrize("answer", [ServiceUnavailable("gone"), False], ids=["raises", "returns False"])
@@ -254,7 +253,11 @@ class TestTheCveWriter:
 ATTRIBUTE = "11111111-1111-4111-8111-111111111111"
 
 
-@pytest.mark.parametrize("error", [ServiceUnavailable("gone"), ConnectionRefusedError("refused")], ids=lambda e: str(e))
+@pytest.mark.parametrize(
+    "error",
+    [ServiceUnavailable("gone"), SessionExpired("lost"), ConnectionRefusedError("refused")],
+    ids=lambda e: str(e),
+)
 @pytest.mark.parametrize("kind", ["indicators", "claims", "claims, subjects read"])
 def test_a_batch_that_met_no_database_is_lost_also_when_neo4j_answers_again(monkeypatch, kind, error):
     """The real writers of a batch: they counted the lost rows as errors, which a refused batch does too, and the
