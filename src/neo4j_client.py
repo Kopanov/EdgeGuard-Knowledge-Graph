@@ -349,6 +349,7 @@ def _execute_batch_with_retry(
     max_retries: int = 3,
     base_delay: float = 2.0,
     rows_out: Optional[List[Dict[str, Any]]] = None,
+    raise_unreachable: bool = False,
 ):
     """PR-N15 (2026-04-21 pre-baseline audit Fix #2 + #3): run a batch
     MERGE with retry-on-transient semantics, inspect result counters,
@@ -381,6 +382,10 @@ def _execute_batch_with_retry(
 
     ``rows_out`` (2026-12-19, S1b): a list that receives the rows the statement returns (as dicts) on the attempt
     that succeeded (``_link_input_sizes_return``).
+
+    ``raise_unreachable`` (2026-12-25): when Neo4j could not be reached at the last attempt, raise that error after
+    the failure is logged and counted, instead of returning it as a number: the caller could no longer tell it from
+    a refused batch once Neo4j answers again.
     """
     last_exc: Optional[BaseException] = None
     for attempt in range(max_retries + 1):
@@ -417,6 +422,8 @@ def _execute_batch_with_retry(
                     e,
                 )
                 _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
+                if raise_unreachable and _neo4j_unreachable(e):
+                    raise
                 return False, batch_len
             if attempt >= max_retries:
                 break
@@ -446,6 +453,8 @@ def _execute_batch_with_retry(
         last_exc,
     )
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
+    if raise_unreachable and last_exc is not None and _neo4j_unreachable(last_exc):
+        raise last_exc
     return False, batch_len
 
 
@@ -474,6 +483,14 @@ def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
         return True
     code = getattr(exc, "code", None) or ""
     return isinstance(code, str) and ("General.DatabaseUnavailable" in code or "Cluster.NotALeader" in code)
+
+
+def _outage(failure: Union[bool, Exception]) -> Exception:
+    """The error of the records left out because Neo4j did not answer after *failure* (2026-12-25): *failure* itself
+    when it says so, else a new one."""
+    if isinstance(failure, Exception) and _neo4j_unreachable(failure):
+        return failure
+    return neo4j_exceptions.ServiceUnavailable("Neo4j did not answer after a failed write")
 
 
 def _execute_batch_with_retry_rows(
@@ -5779,7 +5796,8 @@ class Neo4jClient:
         """For the subject names *values* that no node of *label* has: the node an enrichment merge folded the name into
         (``merged_from``; a name two nodes hold is left out), by the rules the report links and the family links read
         (``report_links.merged_actor_names``, ``folded_family_names``; 2026-12-24). None when a read failed for good
-        (logged by its type only). Only ``ThreatActor`` and ``Malware`` nodes are merged."""
+        (logged by its type only); an error that says Neo4j cannot be reached is raised. Only ``ThreatActor`` and
+        ``Malware`` nodes are merged."""
         reads = {
             "ThreatActor": (report_links.CYPHER_LINK_ACTORS_READ, {}),
             "Malware": (report_links.CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": report_links.MITRE_SOURCE}),
@@ -5793,6 +5811,8 @@ class Neo4jClient:
             folded = self.run_strict(*reads[label]) if missing else []
         except Exception as e:  # noqa: BLE001 — named by its type only
             logger.error("[CURATED-FACTS] the %s subjects could not be read: %s", label, type(e).__name__)
+            if _neo4j_unreachable(e):
+                raise
             return None
         if label == "Malware":
             into = report_links.folded_family_names(folded)
@@ -5820,7 +5840,7 @@ class Neo4jClient:
         after a merge. A row whose subject is not in the graph adds nothing (counted in ``attributes_subject_missing``
         and, by its facts, ``claims_subject_missing``). A list left above a bound of 0.2.4 is logged
         (``_note_link_input_sizes``). Returns the counts (and ``attributes_failed`` for the rows of a batch that
-        failed for good). Never logs a name, a fact or a claim."""
+        failed for good); raises when Neo4j could not be reached. Never logs a name, a fact or a claim."""
         out = {
             "attributes_written": 0,
             "attributes_subject_missing": 0,
@@ -5871,6 +5891,7 @@ class Neo4jClient:
                 batch_len=len(batch),
                 query_kwargs={"rows": batch, **link_records.ENTRY_PARAMS},
                 rows_out=sizes,
+                raise_unreachable=True,
             )
             if not ok:
                 out["attributes_failed"] += len(batch)
@@ -6227,10 +6248,11 @@ class Neo4jClient:
         ``records`` are ``(data, source_id)`` pairs, written in their order. Returns, per record, what
         ``merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)`` returns (True or False)
         or the exception it raises, so the caller keeps its accounting per CVE. When Neo4j does not answer after a
-        failed write (``is_reachable``, 2026-12-25), the records after it get that failure without a try: each would
-        only use up its retries. ``on_fallback`` is called
-        with the number of CVEs of each batch whose transaction failed, before they are written one by one
-        (the sync's ``cve_batch_fallbacks`` statistics).
+        failed write (``is_reachable``, 2026-12-25), the records after it are not tried, each would only use up its
+        retries: they get an error that says Neo4j cannot be reached (``_outage``), whatever the failed write
+        answered, so the caller takes them for lost, not for refused. ``on_fallback`` is called with the number of
+        CVEs of each batch whose transaction failed, before they are written one by one (the sync's
+        ``cve_batch_fallbacks`` statistics).
 
         Up to ``CVE_BATCH_SIZE`` records of different CVEs are written together (``_write_cve_batch``): one
         transaction of one UNWIND statement per write ``merge_cve`` makes, with the values ``merge_cve``
@@ -6249,7 +6271,7 @@ class Neo4jClient:
         reported: ``merge_cve`` refuses it and logs it as before.
         """
         results: List[Union[bool, Exception, None]] = [None] * len(records)
-        gone: List[Union[bool, Exception]] = []  # the failure after which Neo4j did not answer
+        gone: List[Exception] = []  # set once Neo4j did not answer after a failed write
 
         def write_one(index: int) -> None:
             if gone:
@@ -6263,7 +6285,7 @@ class Neo4jClient:
                 result = exc
             results[index] = result
             if result is not True and not self.is_reachable():
-                gone.append(result)
+                gone.append(_outage(result))
 
         batch: List[Tuple[int, Dict[str, Any]]] = []
         batch_ids: set = set()
@@ -6303,13 +6325,13 @@ class Neo4jClient:
         batch: List[Tuple[int, Dict[str, Any]]],
         results: List[Union[bool, Exception, None]],
         write_one: Callable[[int], None],
-        gone: List[Union[bool, Exception]],
+        gone: List[Exception],
         refresh_raw_data: bool,
         on_fallback: Optional[Callable[[int], None]] = None,
     ) -> None:
         """Write one batch of ``merge_cves_batch`` and record each record's result; on a failed
         transaction, count the fallback and write its records one by one. Without a database (*gone*, noted here
-        when Neo4j does not answer after the failure) every record gets the failure (``write_one``)."""
+        when Neo4j does not answer after the failure) every record gets that error (``write_one``)."""
         if gone:
             for index, _ in batch:
                 write_one(index)
@@ -6329,7 +6351,7 @@ class Neo4jClient:
                 if on_fallback is not None:
                     on_fallback(len(batch))
             else:
-                gone.append(exc)
+                gone.append(_outage(exc))
             for index, _ in batch:
                 write_one(index)
             return
@@ -6781,6 +6803,9 @@ class Neo4jClient:
 
         Returns:
             Tuple of (success_count, error_count)
+
+        Raises the error of a batch that could not reach Neo4j after its retries, as the single writes do
+        (2026-12-25): counted as errors, it looked like a refused batch when Neo4j answered again a moment later.
         """
         if not self.driver or not items:
             return 0, len(items) if items else 0
@@ -7165,6 +7190,7 @@ class Neo4jClient:
                         **link_records.ENTRY_PARAMS,
                     },
                     rows_out=sizes,
+                    raise_unreachable=True,
                 )
                 if ok:
                     self._note_link_input_sizes(sizes)
@@ -7175,6 +7201,8 @@ class Neo4jClient:
                     error_count += rows_attempted
 
             except Exception as e:
+                if _neo4j_unreachable(e):
+                    raise  # logged and counted by the helper
                 # Per-batch unexpected (e.g. Cypher-string construction
                 # bug above the retry helper). Keep the wide catch to
                 # preserve the invariant that one bad batch doesn't

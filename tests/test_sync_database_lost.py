@@ -209,7 +209,8 @@ class TestTheCveWriter:
         client.up = False
         client._write_cve_batch.side_effect = error
         fallbacks: list = []
-        assert client.merge_cves_batch(self.RECORDS, on_fallback=fallbacks.append) == [error] * 5
+        results = client.merge_cves_batch(self.RECORDS, on_fallback=fallbacks.append)
+        assert len(results) == 5 and all(isinstance(result, ServiceUnavailable) for result in results)
         assert (client._write_cve_batch.call_count, client.merge_cve.call_count, fallbacks) == (1, 0, [])
 
     @pytest.mark.parametrize("answer", [ServiceUnavailable("gone"), False], ids=["raises", "returns False"])
@@ -225,8 +226,21 @@ class TestTheCveWriter:
             raise answer
 
         client.merge_cve.side_effect = merge_cve
-        assert client.merge_cves_batch(self.RECORDS) == [True] + [answer] * 4
+        results = client.merge_cves_batch(self.RECORDS)
+        assert results[:2] == [True, answer]
+        assert all(isinstance(result, ServiceUnavailable) for result in results[2:]), "not tried: lost, not refused"
         assert (client._write_cve_batch.call_count, client.merge_cve.call_count) == (1, 2)
+
+    @pytest.mark.parametrize("where", ["batch", "single write"])
+    def test_cves_that_were_not_tried_are_lost_also_when_neo4j_answers_again(self, client, monkeypatch, where):
+        """Neo4j misses one question after a refused write and answers the next: the event has to be written again."""
+        answers = iter([False] if where == "batch" else [True, False])
+        monkeypatch.setattr(client, "is_reachable", lambda: next(answers, True))
+        client.merge_cve.return_value = False
+        sync = rm.MISPToNeo4jSync(neo4j_client=client)
+        with pytest.raises(ConnectionError, match="Neo4j connection lost"):
+            sync.sync_to_neo4j([{**data, "tag": source} for data, source in self.RECORDS])
+        assert client.merge_cve.call_count == (0 if where == "batch" else 1)
 
     def test_a_refused_write_is_the_cve_s_own(self, client):
         """The control: Neo4j answers, so every batch and every CVE is tried."""
@@ -235,6 +249,40 @@ class TestTheCveWriter:
         results = client.merge_cves_batch(self.RECORDS, on_fallback=fallbacks.append)
         assert results[:2] == [True, False] and isinstance(results[2], ClientError) and results[3:] == [True, True]
         assert (client._write_cve_batch.call_count, client.merge_cve.call_count, fallbacks) == (3, 5, [2, 2, 1])
+
+
+ATTRIBUTE = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.parametrize("error", [ServiceUnavailable("gone"), ConnectionRefusedError("refused")], ids=lambda e: str(e))
+@pytest.mark.parametrize("kind", ["indicators", "claims", "claims, subjects read"])
+def test_a_batch_that_met_no_database_is_lost_also_when_neo4j_answers_again(monkeypatch, kind, error):
+    """The real writers of a batch: they counted the lost rows as errors, which a refused batch does too, and the
+    question after it was answered."""
+    client = _client(error)
+    monkeypatch.setattr(neo4j_client.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client, "is_reachable", lambda: True)
+    if kind == "claims":
+        monkeypatch.setattr(client, "_curated_subjects", lambda *_args: {})
+    item = {"indicator_type": "ipv4", "value": "203.0.113.1", "tag": "urlhaus"}
+    if kind != "indicators":
+        subject = {"subject": ["Malware", "name", "x"], "facts": []}
+        item = {"curated": True, "tag": "misp", "misp_attribute_id": ATTRIBUTE, "curated_facts": subject}
+    with pytest.raises(ConnectionError, match="Neo4j connection lost"):
+        rm.MISPToNeo4jSync(neo4j_client=client).sync_to_neo4j([item])
+
+
+@pytest.mark.parametrize("kind", ["indicators", "claims"])
+def test_a_batch_the_database_refused_is_counted(monkeypatch, kind):
+    """The control: the rows are errors of the event, and nothing is raised."""
+    client = _client(ClientError("refused"))
+    monkeypatch.setattr(client, "_curated_subjects", lambda *_args: {})
+    if kind == "indicators":
+        item = {"indicator_type": "ipv4", "value": "203.0.113.1", "tag": "urlhaus"}
+        assert client.merge_indicators_batch([item], source_id="urlhaus") == (0, 1)
+    else:
+        row = {"a": ATTRIBUTE, "subject": ["Malware", "name", "x"], "facts": []}
+        assert client.merge_curated_claim_facts([row])["attributes_failed"] == 1
 
 
 def test_a_large_event_ends_soon_when_the_database_is_gone(monkeypatch):

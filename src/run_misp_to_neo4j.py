@@ -5689,7 +5689,11 @@ class MISPToNeo4jSync:
         stats["curated_claims_read"] = int(stats.get("curated_claims_read", 0) or 0) + sum(
             len(r["facts"]) for r in rows
         )
-        result = writer(rows)
+        try:
+            result = writer(rows)
+        except Exception as error:
+            self._raise_if_neo4j_is_gone(error)
+            raise
         failed = result.get("attributes_failed") if isinstance(result, dict) else None
         if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
             self._raise_if_neo4j_is_gone()
