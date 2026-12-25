@@ -101,6 +101,35 @@ def test_no_records_for_a_window_that_is_never_empty_fail_the_baseline(monkeypat
     assert asked == [0] * 3
 
 
+def test_no_baseline_of_a_week_or_more_has_a_window_that_could_be_empty():
+    """365 days left an oldest window of 5 days, which an outage closed as a window without records."""
+    now = nc.datetime(2026, 12, 25, 10, tzinfo=nc.timezone.utc)
+    for days in range(7, 1100):
+        windows = list(nc.iter_nvd_published_windows(now - nc.timedelta(days=days), now))
+        assert windows[0][1] == now and windows[-1][0] == now - nc.timedelta(days=days)
+        assert all(newer[0] == older[1] for newer, older in zip(windows, windows[1:], strict=False))
+        assert all(nc.timedelta(days=7) <= end - start <= nc.timedelta(days=120) for start, end in windows), days
+        assert len(windows) == -(-days // 120), "no more requests than before"
+
+
+def test_a_named_cve_is_asked_for_again_when_nvd_gives_no_record(monkeypatch, caplog):
+    monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
+    monkeypatch.setenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", "CVE-2017-0144,CVE-2017-0145")
+    asked: List[str] = []
+
+    def fetch(_self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
+        asked.append(extra_params["cveId"])
+        if asked.count("CVE-2017-0144") == 3 and asked[-1] == "CVE-2017-0144":
+            return {"vulnerabilities": [{"cve": {"id": "CVE-2017-0144"}}], "totalResults": 1}
+        return {"vulnerabilities": [], "totalResults": 0}
+
+    with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
+        found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
+    assert [r["cve"]["id"] for r in found] == ["CVE-2017-0144"]
+    assert asked == ["CVE-2017-0144"] * 3 + ["CVE-2017-0145"] * 3
+    assert "CVE-2017-0145: NVD gives no record (asked 3 times)" in caplog.text
+
+
 def test_a_span_before_nvds_steady_years_can_be_empty():
     day = nc.datetime(1995, 1, 1, tzinfo=nc.timezone.utc)
     assert not nc.nvd_span_is_never_empty(day, day + nc.timedelta(days=100))

@@ -278,8 +278,10 @@ class TestReadingTheWindow:
         records, complete = self._read(env, nvd)
         assert complete and len(records) == 4100
         assert {r["startIndex"] for r in nvd.requests} == {0}, "no paging: each slice is one answer"
-        assert [r["resultsPerPage"] for r in nvd.requests[:-1]] == [2000] * (len(nvd.requests) - 1)
-        assert nvd.requests[-1]["resultsPerPage"] == 1, "the last one asks only how many there are"
+        sizes = [r["resultsPerPage"] for r in nvd.requests]
+        assert sizes[-3:] == [1] * 3 and set(sizes[:-3]) == {2000}, (
+            "then the counts: before the changes, after them, all"
+        )
 
     def test_records_modified_again_while_the_window_is_read_are_not_lost(self, env):
         # Between requests NVD modifies records again (their new lastModified is after the window):
@@ -363,9 +365,40 @@ class TestReadingTheWindow:
         c = NVDCollector.__new__(NVDCollector)
         env.setattr(c, "_fetch_lastmod_page", lambda *_a: {"vulnerabilities": [], "totalResults": 1}, raising=False)
         start = NOW - timedelta(hours=8)
-        span = (start + timedelta(milliseconds=600), NOW)
-        assert c._slices_gave_all(span, [start + timedelta(milliseconds=200)], NOW, 0)
-        assert not c._slices_gave_all(span, [start - timedelta(seconds=1)], NOW, 0)
+        for at, whole in ((start + timedelta(milliseconds=200), True), (start - timedelta(seconds=1), False)):
+            read = nvd_collector._LastmodRead(slices=2, times={NEW: at})
+            assert c._slices_gave_all(read, start + timedelta(milliseconds=600), NOW, 0) is whole
+
+    def test_empty_slices_in_a_row_are_one_span_of_at_most_120_days(self):
+        read, day = nvd_collector._LastmodRead(), timedelta(days=1)
+        for first, last in ((0, 50), (50, 120), (120, 121), (130, 131)):
+            read.note_empty(NOW + first * day, NOW + last * day)
+        assert read.empty == [(NOW + a * day, NOW + b * day) for a, b in ((0, 120), (120, 121), (130, 131))]
+
+    def test_an_empty_slice_is_asked_for_again_when_the_counts_agree(self, env):
+        """As many records leave the window during the read as the slice held that NVD answered with 0 records."""
+        nvd = FakeNvd(self._spread())
+        nvd.nothing = {3, 4, 5}  # the second slice
+
+        def leave(number):
+            if number == 7:  # after the last slice
+                for record in nvd.records[:1500]:
+                    record["cve"]["lastModified"] = (NOW + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000")
+
+        nvd.before_request = leave
+        records, complete = self._read(env, nvd)
+        assert 0 < len(records) < 4100 and not complete
+
+    def test_a_span_of_the_window_that_came_in_one_answer_is_checked_too(self, env):
+        """130 days are read as 10 and 120: the older span, answered with 0 records, holds a change."""
+        old = nvd_record(NEW, lastModified=(NOW - timedelta(days=125)).strftime("%Y-%m-%dT%H:%M:%S.000"))
+        nvd = FakeNvd([old, nvd_record(KEV_OLD, lastModified="2026-10-14T06:00:00.000")])
+        nvd.nothing = {1, 2, 3}
+        env.setattr(nvd_collector, "request_with_rate_limit_retries", nvd)
+        c = NVDCollector.__new__(NVDCollector)
+        c.api_key, c.base_url = None, "https://nvd.test"
+        records, complete = c._fetch_modified_cves(NOW - timedelta(days=130), NOW)
+        assert [r["cve"]["id"] for r in records] == [KEV_OLD] and not complete
 
     def test_a_change_nvd_lists_late_makes_no_read_incomplete(self, env):
         """It lies within the overlap, which the next run reads again; one from before it does."""
@@ -389,9 +422,7 @@ class TestReadingTheWindow:
         c = NVDCollector.__new__(NVDCollector)
         c.api_key = None
         record = nvd_record(NEW)
-        env.setattr(
-            NVDCollector, "_iter_lastmod_slices", lambda self, s, e, b: iter([([record], True), ([record], True)])
-        )
+        env.setattr(NVDCollector, "_iter_lastmod_slices", lambda self, *_a: iter([([record], True), ([record], True)]))
         records, _ = c._fetch_modified_cves(NOW - timedelta(days=1), NOW)
         assert [r["cve"]["id"] for r in records] == [NEW]
 
@@ -731,11 +762,15 @@ class TestIncrementalRun:
         for _ in range(6):
             first_request = len(nvd.requests)
             status = run(env, nvd, misp, store)
-            starts.append([r["lastModStartDate"] for r in nvd.requests[first_request:]])
+            starts.append(
+                [r["lastModStartDate"] for r in nvd.requests[first_request:] if r["resultsPerPage"] > 1]  # no counts
+            )
+            assert status["success"] is True, "a stop at the cap is no incomplete read"
             if not status["nvd_incremental"]["stopped_at_cap"]:
                 break
         assert len(set(misp.added_values())) == 3000
         leaf_starts = starts[0][1:]
+        assert len(leaf_starts) > 2
         assert leaf_starts == sorted(leaf_starts), "slices are requested oldest first"
 
     def test_spans_of_a_window_longer_than_120_days_are_handled_oldest_first(self, env):
@@ -765,9 +800,7 @@ class TestIncrementalRun:
 
     def test_a_record_in_two_slices_is_written_once(self, env):
         record = nvd_record(NEW)
-        env.setattr(
-            NVDCollector, "_iter_lastmod_slices", lambda self, s, e, b: iter([([record], True), ([record], True)])
-        )
+        env.setattr(NVDCollector, "_iter_lastmod_slices", lambda self, *_a: iter([([record], True), ([record], True)]))
         nvd, misp, store = FakeNvd([]), FakeMisp(), CursorStore("2026-10-14T12:00:00+00:00")
         status = run(env, nvd, misp, store)
         assert misp.added_values() == [NEW] and status["nvd_incremental"]["records_read"] == 1
@@ -804,6 +837,37 @@ class TestIncrementalRun:
             nvd.nothing = set()
             run(env, nvd, misp, store)
             assert misp.added_values() == [NEW] and store.data[NVD_CURSOR_KEY] == NOW.isoformat()
+
+    def test_a_run_that_stops_at_the_cap_passes_no_slice_nvd_gave_wrongly_empty(self, env):
+        env.setattr(nvd_collector, "NVD_PAGE_SIZE", 20)
+        env.setattr(nvd_collector, "NVD_SLICE_TARGET", 15)
+        env.setenv("EDGEGUARD_NVD_MAX_PER_RUN", "50")
+        env.setenv("EDGEGUARD_BASELINE_DAYS", "3650")
+        changes = _many(90)
+        for n, record in enumerate(changes):
+            at = NOW - timedelta(hours=22) + timedelta(minutes=14 * n)
+            record["cve"]["lastModified"] = at.strftime("%Y-%m-%dT%H:%M:%S.000")
+        before = (NOW - timedelta(hours=22)).isoformat()
+        nvd, misp, store = FakeNvd(changes), FakeMisp(), CursorStore(before)
+        nvd.nothing = {3, 4, 5}  # the second slice
+        first = run(env, nvd, misp, store)
+        assert first["nvd_incremental"]["stopped_at_cap"] is True and first["nvd_incremental"]["added"] == 50
+        assert first["success"] is False and store.data[NVD_CURSOR_KEY] == before
+        nvd.nothing = set()
+        for _ in range(3):
+            assert run(env, nvd, misp, store)["success"] is True
+        assert (
+            set(misp.added_values()) == {r["cve"]["id"] for r in changes}
+            and store.data[NVD_CURSOR_KEY] == NOW.isoformat()
+        )
+
+    def test_an_old_span_without_records_is_no_incomplete_read(self, env):
+        """Every record of it can have been changed since; only the newest span always has some."""
+        env.setenv("EDGEGUARD_NVD_INCREMENTAL_DAYS", "365")
+        nvd, misp, store = FakeNvd([nvd_record(NEW)]), FakeMisp(), CursorStore()
+        status = run(env, nvd, misp, store)
+        assert status["success"] is True and misp.added_values() == [NEW]
+        assert store.data[NVD_CURSOR_KEY] == NOW.isoformat()
 
     def test_no_records_for_a_week_fail_the_run_and_keep_the_cursor(self, env):
         nvd, misp, store = FakeNvd([]), FakeMisp(), CursorStore("2026-10-07T12:00:00+00:00")

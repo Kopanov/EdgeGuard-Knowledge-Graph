@@ -232,7 +232,7 @@ Unpause the scheduled DAGs (`edgeguard_pipeline`, `edgeguard_medium_freq`, etc.)
 
 | Source | Baseline mode | Note |
 |--------|--------------|------|
-| NVD | `baseline=True` — date-range paged, up to `BASELINE_DAYS` back; then the records of every KEV CVE and of `EDGEGUARD_NVD_EXTRA_CVE_IDS`, whatever their age | Resumes from checkpoint on restart |
+| NVD | `baseline=True` — date-range paged, up to `BASELINE_DAYS` back; then the records of every KEV CVE and of `EDGEGUARD_NVD_EXTRA_CVE_IDS`, whatever their age | Reads every window again on a retry; nothing is pushed before all are read |
 | OTX | `baseline=True` — date-range paged, up to `BASELINE_DAYS` back | Resumes from checkpoint on restart |
 | CISA / MITRE | Full catalog fetch | Already returns complete list |
 | ThreatFox / URLhaus / Feodo / etc. | Full current feed (ThreatFox: last 7 days, at most `EDGEGUARD_THREATFOX_MAX_PER_RUN`; URLhaus: the `recent.csv` export, at most `EDGEGUARD_URLHAUS_MAX_PER_RUN`; Feodo Tracker: the complete C2 history, at most `EDGEGUARD_FEODO_MAX_PER_RUN`; SSL Blacklist: the whole blacklist, at most `EDGEGUARD_SSLBL_MAX_PER_RUN`; AbuseIPDB: one blacklist request of at most `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` addresses) | Flat feeds, no history API |
@@ -519,10 +519,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — An NVD baseline that is tried again reads every window.
 - 2026-12-24 — Airflow 3.4.1.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — Technique edge types: `EMPLOYS_TECHNIQUE` starts at an actor only (no writer gives a campaign one).
