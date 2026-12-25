@@ -317,8 +317,10 @@ The `CVE` node as EdgeGuard writes it (`merge_cve`); the ResilMesh view of the s
   indicator_type: STRING,   // Type of indicator
   malware: STRING,          // Related malware
   cve: STRING,              // Related CVE
-  enriched: BOOLEAN,        // Enrichment status
+  enriched: BOOLEAN,        // true once every enrichment query answered; false before, and when one failed
+  enrichment_data: STRING,  // JSON: the answer's query_metadata (as metadata) and enrichment; metadata.error = why a query failed
   enrichment_latency_ms: FLOAT,
+  enrichment_timestamp: DATETIME, // When the enrichment was stored
   received_at: DATETIME,    // When received
   last_updated: DATETIME    // Last update
 })
@@ -1075,9 +1077,16 @@ CVE the alert names is listed with `"source": "alert"`, a malware the alert name
 description `From alert (not in graph)`. `known_malware[].family` is always null: no writer sets a `family`
 property on `Malware` nodes (the family a feed gives an indicator is `Indicator.malware_family`). `assets` and
 `users` stay empty: no code path writes
-`(Alert)-[:TARGETS]->(Asset)` or `(Alert)-[:INVOLVES_USER]->(User)`. A failed enrichment query is
-reported in `query_metadata.error`; `process_alert` keeps `enriched: true` then, while the read-only
-`enrich_alert_read_only` of the demo answers `enriched: false` ([DEMO.md](DEMO.md)).
+`(Alert)-[:TARGETS]->(Asset)` or `(Alert)-[:INVOLVES_USER]->(User)`.
+
+`enriched` is `true` only when every enrichment query answered. When one failed, the answer is
+`enriched: false` with the reason in `query_metadata.error`, from `process_alert` and from the read-only
+`enrich_alert_read_only` of the demo ([DEMO.md](DEMO.md)) alike, and the `Alert` node stores both. The parts of
+`enrichment` that were not read then hold their defaults (empty lists, confidence `0.0`), so read `enriched` before
+taking an empty list as "nothing known". The reason is fixed text: `Graph database unavailable`, or
+`Enrichment query failed` with Neo4j's status code when the server gave one; the driver's own message goes to the log
+only, because it names the server. An alert that is rejected, that names no indicator, or that finds no database is
+`enriched: false` with its reason and an empty `enrichment`.
 
 ---
 
@@ -1199,6 +1208,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — Alert enrichment: a failed query answers and stores `enriched: false` with a reason that names no server (`process_alert` said `true`).
 - 2026-12-25 — The REST and the GraphQL API start without Neo4j and connect when it is there; `/admin/query` answers with nodes, relationships, paths and times.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — `EMPLOYS_TECHNIQUE` starts at an actor only.

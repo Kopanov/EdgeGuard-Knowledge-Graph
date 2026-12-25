@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from neo4j import READ_ACCESS
+from neo4j import exceptions as neo4j_exceptions
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +34,7 @@ import link_tlp
 from campaign_evidence import open_tlp
 from ioc_normalize import canonicalize_lookup
 from link_records import ENTRY_PARAMS
-from neo4j_client import ALERT_CONFIDENCE, Neo4jClient, _normalise_zone_list
+from neo4j_client import ALERT_CONFIDENCE, Neo4jClient, _neo4j_unreachable, _normalise_zone_list
 from package_meta import package_version
 
 logging.basicConfig(level=logging.INFO)
@@ -113,6 +114,19 @@ def _invalid_payload_reason(alert_data: Dict) -> Optional[str]:
     if threat is not None and not isinstance(threat, dict):
         return "threat is not an object"
     return None
+
+
+def _failed_query_reason(exc: BaseException) -> str:
+    """``query_metadata.error`` for an enrichment query that raised *exc*: fixed text, with Neo4j's status code when
+    the server gave one.
+
+    The answer is meant for partners. The driver's own text names the server's host and port and can quote the
+    statement, so it goes to the log only.
+    """
+    if _neo4j_unreachable(exc) or isinstance(exc, neo4j_exceptions.SessionExpired):
+        return "Graph database unavailable"
+    code = getattr(exc, "code", None)
+    return f"Enrichment query failed ({code})" if isinstance(code, str) and code else "Enrichment query failed"
 
 
 # What each link from an indicator to a CVE says (2026-10-18), by (relationship type, ``match_type``):
@@ -209,7 +223,7 @@ class EnrichedAlert:
         "indicator_found": <true | false>, "malware_found": <true | false>,
         "actor_found": <true | false>, "techniques_found": <count>, "cves_found": <count>,
         "assets_found": 0, "users_found": 0,
-        "error": "<only when a query failed or the alert was rejected>"
+        "error": "<the reason, only when enriched is false>"
       },
       "enrichment": {
         "indicator": "<canonical value>", "indicator_type": "<graph type>",
@@ -258,7 +272,8 @@ class AlertProcessor:
       - Multi-zone: tags array
 
     What ``process_alert`` writes (``Neo4jClient.process_complete_resilmesh_alert``):
-      - the Alert node (alert fields as properties, ``enriched`` and the enrichment once done)
+      - the Alert node (alert fields as properties; ``enriched`` and the enrichment once done,
+        ``enriched`` false with the reason in it when a query failed)
       - the alert's Indicator node (MERGE on ``indicator_type`` + ``value``; the alert's zones)
       - (Alert)-[:INVOLVES]->(Indicator)
 
@@ -309,6 +324,11 @@ class AlertProcessor:
         4. Returns the enriched alert response
 
         ``enrich_alert_read_only`` runs steps 2 and 4 only (2026-10).
+
+        ``enriched`` is true only when every enrichment query answered. When one failed, the answer
+        and the Alert node both say false: ``_enrich_indicator`` then returns its defaults for every
+        part it had not read yet, which would otherwise read as "the graph holds nothing on this
+        indicator". ``query_metadata.error`` gives the reason (``_failed_query_reason``).
 
         Args:
             alert_data: Raw alert JSON from ResilMesh
@@ -395,14 +415,15 @@ class AlertProcessor:
         latency_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
 
         # Step 9: Update Alert with enrichment status
+        enriched = "error" not in enrichment_data["metadata"]
         self.neo4j.update_alert_enrichment_status(
-            alert_id=alert.alert_id, enrichment_data=enrichment_data, latency_ms=latency_ms
+            alert_id=alert.alert_id, enrichment_data=enrichment_data, latency_ms=latency_ms, enriched=enriched
         )
 
         # Build response
         return EnrichedAlert(
             alert_id=alert.alert_id,
-            enriched=True,
+            enriched=enriched,
             edgeguard_version=self.VERSION,
             latency_ms=round(latency_ms, 2),
             query_metadata=enrichment_data["metadata"],
@@ -431,10 +452,8 @@ class AlertProcessor:
         comes from the indicator's stored zones, to which ``process_alert`` first adds the alert's
         zones when no source record names the indicator (2026-12-24).
 
-        ``enriched`` is false when an enrichment query failed (2026-10): ``_enrich_indicator`` then
-        returns its defaults for every part it had not read yet, with ``query_metadata.error`` set,
-        which would otherwise read as "the graph holds nothing more on this indicator" although
-        those parts were never read. ``process_alert`` keeps ``enriched: true`` in that case.
+        ``enriched`` is false when an enrichment query failed, with the reason in
+        ``query_metadata.error``, as in ``process_alert``.
 
         A client that already holds a driver (``neo4j.driver``) is used as it is; otherwise the
         processor connects as ``process_alert`` does.
@@ -803,7 +822,7 @@ class AlertProcessor:
 
         except Exception as e:
             logger.error(f"Error enriching indicator {indicator}: {e}")
-            metadata["error"] = str(e)
+            metadata["error"] = _failed_query_reason(e)
 
         # Generate recommendations
         enrichment["recommendations"] = self._generate_recommendations(indicator, indicator_type, alert, enrichment)

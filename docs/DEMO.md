@@ -80,7 +80,7 @@ How the read-only answer differs from a `process_alert` answer, because nothing 
 | `enrichment.sectors_affected` | the indicator's stored zones (the alert's `zone` when the graph does not hold the indicator), plus the alert's `tags` | the indicator's zones after the alert's zones (its `tags`, else its `zone`) were added to them, plus the alert's `tags` |
 | `enrichment.known_malware`, `query_metadata.malware_found` | a malware the alert names is listed even when the graph does not hold the indicator, so `malware_found` can be `true` from the alert alone | the same |
 | `enrichment.assets`, `users` | empty | empty: no code path writes `(Alert)-[:TARGETS]->(Asset)` or `(Alert)-[:INVOLVES_USER]->(User)` |
-| `enriched` when an enrichment query fails | `false`, with `query_metadata.error` | `true`, with `query_metadata.error` |
+| `enriched` when an enrichment query fails | `false`, with the reason in `query_metadata.error` | the same; the Alert node stores both |
 
 ### Prerequisites
 
@@ -217,7 +217,9 @@ A JSON array with one response per alert, the `EnrichedAlert` of `src/alert_proc
 ```
 
 A failed enrichment query gives `enriched: false` with `query_metadata.error` and the defaults in
-`enrichment`; a rejected alert is `enriched: false` with `query_metadata.error` and an empty
+`enrichment`. The reason is `Graph database unavailable`, or `Enrichment query failed` with Neo4j's
+status code when the server gave one; the driver's own message, which names the server, is in the
+error line on stderr only. A rejected alert is `enriched: false` with `query_metadata.error` and an empty
 `enrichment`. A CVE the alert names is listed as `{"cve_id": "<CVE id>", "source": "alert"}`. A CVE
 the graph links to the indicator is listed as `{"cve_id", "cvss_score", "severity", "evidence"}`, with
 the score and severity of one node: the `CVE` node's (a null score with severity `UNKNOWN` when the
@@ -353,10 +355,11 @@ lines were written, how many keys were skipped (URL and IPv6 keys contain `:`) a
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — `process_alert` answers a failed enrichment query with `enriched: false` too (it said `true`) and stores that; the reason is fixed text without the server's address.
 - 2026-12-24 — The selection query of `--from-graph` reads open nodes and links only.
 - 2026-12-22 — The same-report CVE of an alert: an indicator its OTX report no longer lists keeps the link while its own record cites the report.
 - 2026-12-19 — The same-report CVE of an alert: the link compiler writes the link from the OTX report's links (the per-pulse caps of the sync are gone; link compiler S2c).

@@ -9369,12 +9369,15 @@ class Neo4jClient:
             logger.warning(f"Failed to link Alert to Indicator: {e}")
             return False
 
-    def update_alert_enrichment_status(self, alert_id: str, enrichment_data: dict, latency_ms: float) -> bool:
-        """Update an Alert node with enrichment results."""
+    def update_alert_enrichment_status(
+        self, alert_id: str, enrichment_data: dict, latency_ms: float, *, enriched: bool
+    ) -> bool:
+        """Update an Alert node with enrichment results; ``enriched`` is false when a query of the enrichment failed
+        (``enrichment_data`` then holds the reason in ``metadata.error``)."""
         try:
             query = """
             MATCH (a:Alert {alert_id: $alert_id})
-            SET a.enriched = true,
+            SET a.enriched = $enriched,
                 a.enrichment_latency_ms = $latency_ms,
                 a.enrichment_data = $enrichment_data,
                 a.enrichment_timestamp = datetime()
@@ -9383,6 +9386,7 @@ class Neo4jClient:
                 session.run(
                     query,
                     alert_id=alert_id,
+                    enriched=enriched,
                     enrichment_data=json.dumps(enrichment_data),
                     latency_ms=latency_ms,
                     timeout=NEO4J_READ_TIMEOUT,
