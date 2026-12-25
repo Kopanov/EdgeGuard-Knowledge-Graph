@@ -524,7 +524,7 @@ class AlertProcessor:
             "confidence": 0.0,
             "first_seen": None,
             "last_updated": None,
-            "sectors_affected": [alert.zone],
+            "sectors_affected": list(alert.zone) if isinstance(alert.zone, list) else [alert.zone],
             "cross_zone_detected": False,
             "recommendations": [],
         }

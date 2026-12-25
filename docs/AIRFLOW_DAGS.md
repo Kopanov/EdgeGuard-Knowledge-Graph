@@ -761,7 +761,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
-- 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; in `EDGEGUARD_COLLECT_SOURCES` it is an unknown name.
+- 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; `EDGEGUARD_COLLECT_SOURCES` still reads it, as `virustotal`, with a warning.
 - 2026-12-25 — The enrichment and postcheck tasks fail when Neo4j refuses the connection; the MISP preflight takes only a JSON answer.
 - 2026-12-24 — Airflow 3.3.2 → 3.4.1: two advisories of the connections API are fixed only there. The base image is Debian 13; no package of the base is upgraded in the image any more. New: how to upgrade the metadata database and the database driver. `scripts/preflight_ci.sh` loads the DAGs again (it stopped at that step on Airflow 3.3).
 - 2026-12-24 — The sync writes no links itself any more, so it has no relationship batches and no `relationships_failed` count.

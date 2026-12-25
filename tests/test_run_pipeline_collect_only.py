@@ -50,7 +50,7 @@ import run_pipeline  # noqa: E402
 FIXTURE = ROOT / "tests" / "fixtures" / "collector_results_2026_11_01.jsonl"
 
 # The collector classes ``EdgeGuardPipeline`` builds, by the task of the 730-day DAG run whose result is in the
-# fixture (AbuseIPDB and the two VirusTotal collectors returned none there: no key).
+# fixture (AbuseIPDB and the VirusTotal collector returned none there: no key).
 _TASK_COLLECTOR = {
     "tier1_core.collect_cisa": "CISACollector",
     "tier1_core.collect_mitre": "MITRECollector",
@@ -90,7 +90,7 @@ def _collector_classes() -> dict[str, type]:
                 value = getattr(module, alias.name)
                 if alias.name.endswith("Collector") and hasattr(value, "collect"):
                     classes[alias.name] = value
-    assert len(classes) == 14, sorted(classes)
+    assert len(classes) == 13, sorted(classes)
     return classes
 
 

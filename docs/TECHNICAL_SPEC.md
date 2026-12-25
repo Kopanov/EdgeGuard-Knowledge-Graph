@@ -1081,7 +1081,7 @@ property on `Malware` nodes (the family a feed gives an indicator is `Indicator.
 
 `enriched` is `true` only when every enrichment query answered. When one failed, the answer is
 `enriched: false` with the reason in `query_metadata.error`, from `process_alert` and from the read-only
-`enrich_alert_read_only` of the demo ([DEMO.md](DEMO.md)) alike, and the `Alert` node stores both. The parts of
+`enrich_alert_read_only` of the demo ([DEMO.md](DEMO.md)) alike, and the `Alert` node stores both (`enriched: false` and no answer when the database is gone by then). The parts of
 `enrichment` that were not read then hold their defaults (empty lists, confidence `0.0`), so read `enriched` before
 taking an empty list as "nothing known". The reason is fixed text: `Graph database unavailable`, or
 `Enrichment query failed` with Neo4j's status code when the server gave one; the driver's own message goes to the log

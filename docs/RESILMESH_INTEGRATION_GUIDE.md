@@ -326,7 +326,8 @@ response = processor.process_alert(alert_data)
 #        or green, or a link without tlp): a restricted record adds nothing and no count
 # Returns: an EnrichedAlert; response.to_dict() is the JSON (TECHNICAL_SPEC.md § Output)
 #   response.enriched is False when a query failed (query_metadata["error"] says why): an empty list then
-#   means "not read", not "nothing known"; the Alert node stores the same
+#   means "not read", not "nothing known"; the Alert node stores the same (enriched false alone when
+#   the database is gone)
 # Without recording the alert: processor.enrich_alert_read_only(alert_data)
 #   (demo/alert_enrichment_demo.py, DEMO.md)
 

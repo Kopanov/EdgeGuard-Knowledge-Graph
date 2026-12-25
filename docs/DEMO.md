@@ -80,7 +80,7 @@ How the read-only answer differs from a `process_alert` answer, because nothing 
 | `enrichment.sectors_affected` | the indicator's stored zones (the alert's `zone` when the graph does not hold the indicator), plus the alert's `tags` | the indicator's zones after the alert's zones (its `tags`, else its `zone`) were added to them, plus the alert's `tags` |
 | `enrichment.known_malware`, `query_metadata.malware_found` | a malware the alert names is listed even when the graph does not hold the indicator, so `malware_found` can be `true` from the alert alone | the same |
 | `enrichment.assets`, `users` | empty | empty: no code path writes `(Alert)-[:TARGETS]->(Asset)` or `(Alert)-[:INVOLVES_USER]->(User)` |
-| `enriched` when an enrichment query fails | `false`, with the reason in `query_metadata.error` | the same; the Alert node stores both |
+| `enriched` when an enrichment query fails | `false`, with the reason in `query_metadata.error` | the same; the Alert node stores both, or `enriched: false` alone when the database is gone |
 
 ### Prerequisites
 

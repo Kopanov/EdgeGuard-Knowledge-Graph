@@ -1716,3 +1716,13 @@ def test_an_alert_whose_lookup_failed_is_stored_as_not_enriched(alerts, monkeypa
     answer, alert, _indicator = alerts("it-alert-2", "203.0.113.5")
     assert answer.enriched is True and alert["enriched"] is True
     assert "error" not in json.loads(alert["enrichment_data"])["metadata"]
+
+
+def test_an_alert_that_comes_again_does_not_keep_its_former_answer(alerts, client, monkeypatch):
+    """The database is gone from the lookup on, so the failure cannot be stored either: the Alert node says
+    ``enriched`` false and holds no answer, not the one of the first delivery."""
+    _answer, alert, _indicator = alerts("it-alert-3", "203.0.113.5")
+    assert alert["enriched"] is True and alert["enrichment_data"]
+    monkeypatch.setattr(client, "update_alert_enrichment_status", lambda **_kw: False)
+    _answer, alert, _indicator = alerts("it-alert-3", "203.0.113.5")
+    assert alert["enriched"] is False and alert["enrichment_data"] is None

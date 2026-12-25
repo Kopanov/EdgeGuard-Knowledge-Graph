@@ -9269,7 +9269,8 @@ class Neo4jClient:
     # ============================================================
 
     def create_alert_node(self, alert_data: dict) -> bool:
-        """Create an Alert node from a ResilMesh alert.
+        """Create an Alert node from a ResilMesh alert, or update it when the alert comes again: the answer an earlier
+        delivery stored is taken off with ``enriched``, so it never stands beside ``enriched`` false.
 
         PR #34 round 23: stamps deterministic ``n.uuid`` so Alert nodes
         participate in the cross-environment delta-sync contract.
@@ -9309,6 +9310,9 @@ class Neo4jClient:
                 a.malware = $malware,
                 a.cve = $cve,
                 a.enriched = false,
+                a.enrichment_data = null,
+                a.enrichment_latency_ms = null,
+                a.enrichment_timestamp = null,
                 a.received_at = coalesce(a.received_at, datetime()),
                 a.last_updated = datetime(),
                 a.uuid = coalesce(a.uuid, $node_uuid)

@@ -260,21 +260,22 @@ def _connected_processor(graph: _Graph) -> AlertProcessor:
     return AlertProcessor(neo4j_client=client)
 
 
-def _answer(graph: _Graph, path: str):
+def _answer(graph: _Graph, path: str, alert: Optional[Dict[str, Any]] = None):
     """The answer of ``process_alert`` or of its read-only twin for one alert, and what ``process_alert`` stored for
     the alert as ``(alert id, enriched, enrichment data)``."""
+    alert = alert or _alert()
     client = _Client(graph)
     client.connect()
     stored: List[Any] = []
     if path == "read only":
-        return AlertProcessor(neo4j_client=client).enrich_alert_read_only(_alert()), stored
+        return AlertProcessor(neo4j_client=client).enrich_alert_read_only(alert), stored
     client.process_complete_resilmesh_alert = lambda alert_data: None
 
     def store(*, alert_id, enrichment_data, latency_ms, enriched):
         stored.append((alert_id, enriched, enrichment_data))
 
     client.update_alert_enrichment_status = store
-    return AlertProcessor(neo4j_client=client).process_alert(_alert()), stored
+    return AlertProcessor(neo4j_client=client).process_alert(alert), stored
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +520,18 @@ class TestEnrichAlertReadOnly:
         assert response.enrichment["sectors_affected"] == ["energy"]
         assert response.enrichment["cross_zone_detected"] is False
         assert not [text for text in response.enrichment["recommendations"] if "Cross-zone" in text]
+
+    @pytest.mark.parametrize("path", ["read only", "process_alert"])
+    def test_an_alert_with_a_list_of_zones(self, path):
+        """The Alert node takes a list as well (``_normalise_zone_list``); the answer adds its zones one by one."""
+        alert = {**_alert(), "zone": ["energy", "finance"], "tags": ["healthcare"]}
+        response, _stored = _answer(_Graph(), path, alert)
+        assert response.enriched is True
+        assert response.enrichment["sectors_affected"] == ["energy", "healthcare"]
+        graph = _Graph()
+        graph.enrichment_error = ServiceUnavailable(_DRIVER_TEXT)
+        response, _stored = _answer(graph, path, alert)
+        assert response.enrichment["sectors_affected"] == ["energy", "finance"]
 
     def test_the_sectors_stay_names_when_a_later_query_fails(self):
         """The indicator's zones are a list. The last query sets the whole answer again, so only an answer that ends
