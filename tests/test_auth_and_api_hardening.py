@@ -21,7 +21,10 @@ Closes Tier S/A items from the proactive Red Team audit:
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+
+import pytest
 
 _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
@@ -185,33 +188,47 @@ def test_graphql_introspection_left_on_in_dev(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_query_api_refuses_to_start_unauthenticated_on_external_bind(monkeypatch):
-    """Source-grep pin: query_api.py must refuse to start (raise
-    RuntimeError) when EDGEGUARD_API_KEY is unset AND the bind host
-    is not loopback AND EDGEGUARD_ALLOW_UNAUTH is not set.
+@pytest.mark.parametrize(
+    "module, host_variable, other_host_variable",
+    [
+        ("query_api", "EDGEGUARD_API_HOST", "EDGEGUARD_GRAPHQL_HOST"),
+        ("graphql_api", "EDGEGUARD_GRAPHQL_HOST", "EDGEGUARD_API_HOST"),
+    ],
+    ids=["rest", "graphql"],
+)
+@pytest.mark.parametrize(
+    "host, opt_in, starts",
+    [("0.0.0.0", None, False), ("127.0.0.1", None, True), ("0.0.0.0", "1", True)],
+    ids=["network", "loopback", "network-opt-in"],
+)
+def test_an_api_without_a_key_starts_only_on_loopback_or_with_the_opt_in(
+    tmp_path, module, host_variable, other_host_variable, host, opt_in, starts
+):
+    """Without ``EDGEGUARD_API_KEY`` the whole graph is open to whoever reaches the port, so an API that would
+    listen on the network does not start. Each API goes by its own host variable, never by the other's.
 
-    Direct import-time check would also work but is harder to test in
-    isolation because importing query_api boots the full Neo4j driver
-    and FastAPI app. Source-grep is the practical pin."""
-    path = os.path.join(_SRC, "query_api.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "Refusing to start an unauthenticated REST API" in src, (
-        "query_api.py must refuse to start when EDGEGUARD_API_KEY is unset "
-        "AND bound to a non-loopback host (without explicit EDGEGUARD_ALLOW_UNAUTH=1)"
+    The check runs at import, so each case imports the module in an interpreter of its own."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "PYTHONPATH": os.path.abspath(_SRC),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "NEO4J_PASSWORD": "test-password",
+        "MISP_API_KEY": "test-key",
+        "EDGEGUARD_ENV": "dev",
+        host_variable: host,
+        other_host_variable: "127.0.0.1" if host == "0.0.0.0" else "0.0.0.0",
+    }
+    if opt_in is not None:
+        env["EDGEGUARD_ALLOW_UNAUTH"] = opt_in
+    done = subprocess.run(
+        [sys.executable, "-c", f"import {module}"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
-    assert "EDGEGUARD_ALLOW_UNAUTH" in src, "must offer the explicit opt-in escape hatch"
-
-
-def test_graphql_api_refuses_to_start_unauthenticated_on_external_bind():
-    """Same contract for graphql_api.py."""
-    path = os.path.join(_SRC, "graphql_api.py")
-    with open(path) as fh:
-        src = _code_only(fh.read())
-    assert "Refusing to start an unauthenticated GraphQL endpoint" in src, (
-        "graphql_api.py must refuse to start when EDGEGUARD_API_KEY is unset AND bound to a non-loopback host"
-    )
-    assert "EDGEGUARD_ALLOW_UNAUTH" in src
+    if starts:
+        assert done.returncode == 0, done.stderr
+    else:
+        assert done.returncode == 1
+        assert "RuntimeError: EDGEGUARD_API_KEY is unset AND the bind host ('0.0.0.0') is not loopback" in done.stderr
 
 
 def test_graphql_api_security_check_reads_same_env_as_actual_bind():
@@ -310,8 +327,6 @@ def test_parse_attribute_rejects_oversized_value(monkeypatch):
         drop_modules_for_test(monkeypatch, "run_misp_to_neo4j")
         import run_misp_to_neo4j
     except Exception:
-        import pytest
-
         pytest.skip("run_misp_to_neo4j not importable in this env")
 
     sync = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
@@ -360,8 +375,6 @@ def test_parse_attribute_accepts_normal_value(monkeypatch):
         drop_modules_for_test(monkeypatch, "run_misp_to_neo4j")
         import run_misp_to_neo4j
     except Exception:
-        import pytest
-
         pytest.skip("run_misp_to_neo4j not importable in this env")
 
     sync = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
