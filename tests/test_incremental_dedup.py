@@ -117,11 +117,11 @@ def test_mitre_download_returns_bundle_on_200():
         headers = {"ETag": '"abc"'}
 
         def json(self):
-            return {"objects": []}
+            return {"objects": [{"type": "identity"}]}
 
     with patch.object(mc, "request_with_rate_limit_retries", return_value=Resp()):
         c = mc.MITRECollector.__new__(mc.MITRECollector)
         c.attack_url = "https://example.com/bundle.json"
         bundle, new_etag = mc.MITRECollector._download_stix_bundle(c, etag=None)
-        assert bundle == {"objects": []}
+        assert bundle == {"objects": [{"type": "identity"}]}
         assert new_etag == '"abc"'

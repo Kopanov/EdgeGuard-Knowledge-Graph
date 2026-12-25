@@ -883,3 +883,27 @@ def test_the_source_statement_counts_item_and_report_edges_apart(graph):
         "item_sourced_from": otx["item_sourced_from"],
         "report_sourced_from": 2,
     }
+
+
+def test_the_actor_name_check_judges_names_as_the_sync_writes_them(graph, monkeypatch):
+    """2026-12-25: a company name with its legal form is one actor to the sync, and failed the check for its comma."""
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(graph, statement, params))
+
+    def check() -> Dict[str, Any]:
+        rep = vfb.run_checks(False, False, False, False)
+        return next(c for c in rep.checks if c["check"] == "no_composite_actor_names")
+
+    before = check()["detail"]
+    add = f"UNWIND $names AS name CREATE (:ThreatActor:{LABEL} {{name: name, edgeguard_managed: true}})"
+    one = ["integrity technology group, inc.", "stealth mango and tangelo", "smith & co."]
+    _write(graph, add, names=one)
+    verdict = check()
+    assert verdict["ok"] is True
+    assert verdict["detail"]["judged_nodes"] == before["judged_nodes"] + 3
+    assert verdict["detail"]["one_name_with_a_separator"] == before["one_name_with_a_separator"] + 3
+
+    _write(graph, add, names=["apt28, fancy bear"])
+    verdict = check()
+    assert verdict["ok"] is False
+    assert verdict["detail"]["c"] == 1 and verdict["detail"]["examples"] == ["apt28, fancy bear"]

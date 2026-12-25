@@ -691,7 +691,7 @@ and never fails; the others (`claims_with_target`) are the claims judged.
 | `ATTRIBUTED_TO` edges without a `match_type` (`attributed_to_has_match_type`; median actors per malware `attributed_to_fanout_plausible`) | 0; median actors per malware ≤ 10. Informational without an `ATTRIBUTED_TO` link / an attributed malware |
 | NVD-sourced `CVE` nodes carrying `cwe` / `ref_tags` / `cpe_type` / `result_impacts` (`cve_resilmesh_properties_present`) | judged only on CVEs published > 45 days ago (NVD assigns reference tags and CPE configurations during analysis, weeks after publication — day-old CVEs have neither); thresholds 50 / 20 / 20 / 50 %. Informational when fewer than 100 analysed CVEs are present (short smoke baselines) |
 | ATT&CK entries named "Windows …" (`mangled_attack_entries_present`): `T1059.003`, `T1047`, `T1021.006`, `T1543.003`, `T1222.001`, `T1546.003`, `T1555.004`, `T1686.003`, Tool `S0005` | present. A missing entry points to a value MISP stored rewritten: grep the sync log for `[ATTACK-VALUE]` and see § [6], step 1 |
-| `ThreatActor` names containing `,`, ` and ` or ` & ` (`no_composite_actor_names`) | 0 |
+| `ThreatActor` names that are a list of names (`no_composite_actor_names`) | 0. Judged by the rule the sync names actors with (`actor_name_hygiene.split_composite_actor_name`): a company name with its legal form (`Integrity Technology Group, Inc.`) or one name with ` and ` in it is one actor and is counted in `one_name_with_a_separator` |
 | `tlp` property (`tlp_on_every_node`) | on every EdgeGuard node parsed from a MISP attribute. The sync gives an attribute without a `tlp:` tag the level `EDGEGUARD_DEFAULT_TLP` and logs `[TLP] MISP attribute <uuid> has no tlp: tag`, so lost tags show in the sync log, not in this check |
 | `edgeguard_managed` (`ownership_marker_on_nodes`, `ownership_marker_on_edges`) | on every node EdgeGuard created and every EdgeGuard edge; a node a partner created first that EdgeGuard wrote to carries `edgeguard_enriched = true` instead; a link of an EdgeGuard type with neither the marker nor the uuids or `source_refs` EdgeGuard writes is a partner's: listed in `partner_edges`, not judged; so is a `Campaign` without either marker and without the `malware_count` the builder writes (`partner_campaigns`) |
 | `Vulnerability` label (`vulnerability_schema`, always judged) | the label is ResilMesh's scanner finding, of which several share one `cve_id`, and checks 7 and 8 do not judge it. EdgeGuard's old key `vulnerability_key` (UNIQUE on `cve_id`, or on `(cve_id, tag)`) is gone; an ONLINE RANGE index on `Vulnerability(cve_id)` alone exists, under any name (`vulnerability_cve`, or ResilMesh's own index or constraint on `cve_id`; a composite one that starts with `cve_id` does not count, since Neo4j plans a lookup by `cve_id` alone on it as a label scan); no `Vulnerability` node carries `edgeguard_managed = true` (a build of 2026-03-28 to 2026-04-01 wrote CVEs under the label: `scripts/clear_neo4j.py --label Vulnerability` deletes only those, or run a fresh baseline). The detail lists the other constraints on the label and the nodes judged. After a deploy, run it after the first sync of the new build: that sync's schema setup drops the old key and creates the index |
@@ -803,10 +803,11 @@ live graph via [`scripts/run_cypher_catalog_http.py`](../scripts/run_cypher_cata
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — `no_composite_actor_names` judges by the rule the sync names actors with, so a company name with its legal form no longer fails.
 - 2026-12-24 — Item [6]: Airflow 3.4.1.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only. Check 18d also judges `active`, `malware_count`, `tags`, `aliases` and what the campaign's `RUNS` and malware links name, `campaign_malware_has_evidence` and `campaign_indicators_have_evidence` fail on a link EdgeGuard wrote to another system's campaign, and no check judges a campaign or campaign link another system created.
 - 2026-12-24 — `ownership_marker_on_edges` lists a partner's links apart and does not fail on them.

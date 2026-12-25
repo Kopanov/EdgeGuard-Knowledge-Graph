@@ -355,6 +355,16 @@ def test_a_claim_whose_object_a_later_event_creates_has_its_link_in_the_same_run
     assert "[CURATED] 1 of 1 curated claim(s) have their link" in [r.getMessage() for r in caplog.records]
 
 
+@pytest.mark.parametrize("answer, said", [(True, "Neo4j reconnected successfully"), (False, "Neo4j reconnect failed")])
+def test_the_log_says_whether_the_reconnect_worked(monkeypatch, caplog, answer, said):
+    """2026-12-25: ``connect`` returns ``False`` when it does not raise; the log said "reconnected" for both."""
+    sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+    sync.neo4j.connect.return_value = answer
+    with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+        _run(monkeypatch, [_row(KEV), _row(NVD)], {}, dead={KEV}, sync=sync)
+    assert [m for r in caplog.records if (m := r.getMessage()).startswith("Neo4j reconnect")] == [said]
+
+
 def test_connection_failures_of_an_earlier_run_do_not_skip_the_packages(monkeypatch, caplog):
     """The counter of consecutive Neo4j connection failures is the run's own: an instance whose earlier run ended with
     three of them still syncs a run that lists only a package (the check before the package group reads it)."""

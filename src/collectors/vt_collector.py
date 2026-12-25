@@ -964,7 +964,16 @@ class VTCollector:
                     skip_reason=f"VirusTotal answered HTTP 429 before any lookup succeeded ({budget.summary()})",
                     skip_reason_class="virustotal_rate_limited",
                 )
-            if not unique:
+            if not unique and summary["errors"] and not summary["not_found"]:
+                # 2026-12-25: no lookup was answered (every one timed out, failed or came back unusable).
+                # That was a run without items, so an outage moved the source's last success. Skipped, not
+                # failed: a retry would spend the same lookups again, and the hashes stay eligible.
+                status = make_skipped_optional_source(
+                    "virustotal",
+                    skip_reason=f"VirusTotal answered none of the lookups ({summary['errors']} error(s); {budget.summary()})",
+                    skip_reason_class="virustotal_unavailable",
+                )
+            elif not unique:
                 status = self._return_status(True, 0, failed=0)
             else:
                 try:

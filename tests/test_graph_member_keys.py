@@ -55,6 +55,7 @@ import neo4j_client  # noqa: E402
 import report_records as rr  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
 from collectors import otx_collector as oc  # noqa: E402
+from collectors.misp_writer import sanitize_value  # noqa: E402
 
 LIVE = TESTS / "fixtures" / "report_records_live_2026_11_27"
 VALUES = json.loads((TESTS / "fixtures" / "otx_pulse_values_and_lists_2026_11_08.json").read_text("utf-8"))
@@ -222,7 +223,7 @@ def _pre_318_pairs(pulse: Dict[str, Any]) -> List[List[str]]:
         if not isinstance(ind, dict) or ind.get("type") in oc._NON_FILE_HASH_TYPES:
             continue
         raw = ind.get("indicator")
-        value = oc.sanitize_value(raw, max_length=1024) if isinstance(raw, str) else ""
+        value = sanitize_value(raw, max_length=1024) if isinstance(raw, str) else ""
         if not value:
             continue
         misp_type = oc._misp_attribute_type(map_type(ind.get("type"), raw), value)

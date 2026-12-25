@@ -110,7 +110,10 @@ NAME_MAX_CHARS = 200
 _ID_MAX_CHARS = 200
 _ATTACK_ID_MAX_CHARS = 32
 _INDICATOR_TYPE_MAX_CHARS = 64
-_INDICATOR_VALUE_MAX_CHARS = 4096
+# What MISP's ``value1`` column (TEXT, 65,535 bytes) can hold. Which values a record names is the collector's
+# choice: the ones it sends (``EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES``). A reader accepts any of them, so a record
+# written under a larger setting still reads (2026-12-25; it was 4,096, the setting's default).
+_INDICATOR_VALUE_MAX_CHARS = 65535
 _CVE_SUMMARY_MAX_CHARS = 20000
 _REMEDIATION_CATEGORY_MAX_CHARS = 64
 _REMEDIATION_DETAILS_MAX_CHARS = 8000
@@ -354,8 +357,8 @@ def _cves(values: Any, max_items: int) -> List[str]:
 
 def _pairs(values: Any) -> List[List[str]]:
     """Distinct ``[misp_type, value]`` pairs in (type, value) order. A pair whose value is empty, holds a
-    character MISP cannot store (the writer never stores such a value) or is longer than 4,096 characters
-    is left out; type and value are trimmed and otherwise kept as given."""
+    character MISP cannot store (the writer never stores such a value) or is longer than an attribute's value
+    can be is left out; type and value are trimmed and otherwise kept as given."""
     if not isinstance(values, (list, tuple, set, frozenset)):
         return []
     kept = set()

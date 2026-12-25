@@ -36,6 +36,7 @@ import os
 import re
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -104,6 +105,16 @@ NVD_MAX_PUBLISHED_DATE_RANGE_DAYS = 120
 # requests in a row — each failure has already spent its rate-limit back-off, so a long list
 # during an NVD outage would otherwise hold the baseline (and its lock) for hours.
 NVD_EXTRA_MAX_CONSECUTIVE_FAILURES = 3
+
+# 2026-12-25: reads of one baseline window, from its start, before the baseline fails because NVD's count of
+# the window keeps falling while it is paged.
+NVD_WINDOW_READS = 3
+# 2026-12-25: requests for a page that comes back empty before it is taken as empty.
+NVD_EMPTY_PAGE_TRIES = 3
+# NVD publishes and changes CVEs every week (dozens in 2010, hundreds now), so an answer without records for a
+# span this long is an outage and no empty span.
+NVD_NEVER_EMPTY_DAYS = 7
+NVD_NEVER_EMPTY_SINCE = datetime(2010, 1, 1, tzinfo=timezone.utc)
 
 # 2026-10: incremental runs keep a lastModified cursor in ``checkpoints[nvd].incremental``: the end
 # of the last window that was read completely and written to MISP without a failure.
@@ -187,15 +198,27 @@ def iter_nvd_published_windows(
     """
     Cover [overall_start, overall_end] with contiguous windows of at most *max_days* each.
     Yields newest window first (pub_end toward "today"), then older chunks — NVD-compliant.
+    The oldest window is not shorter than ``NVD_NEVER_EMPTY_DAYS`` unless the whole span is: a rest that would be
+    is shared with the window before it (365 days are 120 + 120 + 62.5 + 62.5, not 3 * 120 + 5), so an answer
+    without records is an outage for every window (2026-12-25).
     """
     overall_start, overall_end = _ensure_utc(overall_start), _ensure_utc(overall_end)
     if overall_start >= overall_end:
         return
     seg_end = overall_end
     while seg_end > overall_start:
-        seg_start = max(overall_start, seg_end - timedelta(days=max_days))
+        left, longest = seg_end - overall_start, timedelta(days=max_days)
+        if longest < left < longest + timedelta(days=NVD_NEVER_EMPTY_DAYS):
+            longest = left / 2
+        seg_start = max(overall_start, seg_end - longest)
         yield (seg_start, seg_end)
         seg_end = seg_start
+
+
+def nvd_span_is_never_empty(start: datetime, end: datetime) -> bool:
+    """Whether NVD has records for [start, end] for certain (``NVD_NEVER_EMPTY_DAYS``)."""
+    start, end = _ensure_utc(start), _ensure_utc(end)
+    return start >= NVD_NEVER_EMPTY_SINCE and end - start >= timedelta(days=NVD_NEVER_EMPTY_DAYS)
 
 
 def iter_nvd_lastmod_spans(
@@ -473,6 +496,26 @@ class NvdIncrementalUnavailable(NvdBatchFetchError, TransientServerError):
     """
 
 
+@dataclass
+class _LastmodRead:
+    """What the slices of one incremental read gave (``NVDCollector._slices_gave_all``)."""
+
+    slices: int = 0
+    times: Dict[str, Optional[datetime]] = field(default_factory=dict)  # CVE id -> its lastModified
+    empty: List[Tuple[datetime, datetime]] = field(default_factory=list)  # what NVD answered with "0 records"
+
+    def note(self, records: List[Dict]) -> None:
+        for cve in (vuln.get("cve") or {} for vuln in records):
+            self.times.setdefault(str(cve.get("id") or "").upper(), _parse_nvd_time(cve.get("lastModified")))
+
+    def note_empty(self, start: datetime, end: datetime) -> None:
+        """Slices in a row are kept as one span, which one request asks for again."""
+        longest = timedelta(days=NVD_MAX_PUBLISHED_DATE_RANGE_DAYS)
+        if self.empty and self.empty[-1][1] == start and end - self.empty[-1][0] <= longest:
+            start = self.empty.pop()[0]
+        self.empty.append((start, end))
+
+
 class NVDCollector:
     """
     NVD (National Vulnerability Database) Collector.
@@ -645,10 +688,11 @@ class NVDCollector:
             if idx >= total:
                 break
             time.sleep(batch_sleep)
-        return list(records.values()), complete
+        # Only a span NVD counted more than one answer of records in is paged, so none at all is no complete read.
+        return list(records.values()), complete and bool(records)
 
     def _iter_lastmod_slices(
-        self, start: datetime, end: datetime, batch_sleep: float
+        self, start: datetime, end: datetime, batch_sleep: float, read: _LastmodRead
     ) -> Iterator[Tuple[List[Dict], bool]]:
         """The records NVD lists as modified in [start, end], one time slice at a time, oldest first;
         with each slice, whether its read is complete.
@@ -663,7 +707,8 @@ class NVDCollector:
         ``lastModStartDate`` / ``lastModEndDate`` as for the publication dates). A slice narrower than
         ``NVD_MIN_SLICE_SECONDS`` that still holds more than one answer is paged
         (``_read_lastmod_span``). Adjacent slices share their boundary second, so a record can come
-        twice; callers keep the first.
+        twice; callers keep the first. *read* takes note of the slices for ``_slices_gave_all``, which the
+        caller asks after the last slice it took.
         """
         pending = list(reversed(iter_nvd_lastmod_spans(start, end)))
         requests_made = 0
@@ -674,7 +719,27 @@ class NVDCollector:
             requests_made += 1
             params = {"lastModStartDate": _to_nvd_pub_iso(slice_start), "lastModEndDate": _to_nvd_pub_iso(slice_end)}
             page = self._fetch_lastmod_page(0, NVD_PAGE_SIZE, params)
+            for _again in range(NVD_EMPTY_PAGE_TRIES - 1):
+                if page["vulnerabilities"] or page["totalResults"]:
+                    break
+                # 2026-12-25: one answer of "0 records" moved the cursor past every change of the slice.
+                time.sleep(batch_sleep)
+                page = self._fetch_lastmod_page(0, NVD_PAGE_SIZE, params)
             batch, total = page["vulnerabilities"], page["totalResults"]
+            read.slices += 1
+            if not total:
+                read.note_empty(slice_start, slice_end)
+            # Of an older span every record can have been changed since; ``_slices_gave_all`` counts it again.
+            if not total and slice_end == end and nvd_span_is_never_empty(slice_start, slice_end):
+                logger.warning(
+                    "NVD incremental: NVD answers 0 records for %s .. %s, which cannot be — slice incomplete",
+                    params["lastModStartDate"],
+                    params["lastModEndDate"],
+                )
+                yield [], False
+                continue
+            if total <= NVD_PAGE_SIZE:
+                read.note(batch)
             if total <= len(batch):
                 yield batch, True
                 continue
@@ -702,11 +767,56 @@ class NVDCollector:
                 )
                 time.sleep(batch_sleep)
                 requests_made += 1
-                yield self._read_lastmod_span(slice_start, slice_end, batch_sleep)
+                paged, paged_complete = self._read_lastmod_span(slice_start, slice_end, batch_sleep)
+                read.note(paged)
+                yield paged, paged_complete
                 continue
             step = (slice_end - slice_start) / parts
             bounds = [slice_start + step * i for i in range(parts)] + [slice_end]
             pending.extend(reversed(list(zip(bounds, bounds[1:], strict=False))))
+
+    def _slices_gave_all(self, read: _LastmodRead, start: datetime, end: datetime, batch_sleep: float) -> bool:
+        """Whether the slices of [start, end] gave every record of it, asked of NVD after the last one (2026-12-25).
+
+        A slice NVD answered with "0 records" by mistake looks like one without changes. So each of those is asked
+        for again, and NVD's count of the whole is compared with what was read: records only leave a span of the
+        past (a change moves them after ``end``), so it counts no more than that. The last
+        ``EDGEGUARD_NVD_CURSOR_OVERLAP_SEC`` are left out: NVD can list a change late, and the next run reads them
+        again. A window that came with one answer needs no check.
+        """
+        if read.slices < 2:
+            return True
+        until = end - timedelta(seconds=nvd_cursor_overlap_seconds())
+        for first, last in read.empty:
+            if first < until and self._count_modified(first, min(last, until), batch_sleep, tries=1):
+                logger.warning(
+                    "NVD incremental: NVD answered 0 records from %s on, and now has some", _to_nvd_pub_iso(first)
+                )
+                return False
+        for first, last in iter_nvd_lastmod_spans(start, until):
+            counted = self._count_modified(first, last, batch_sleep, tries=NVD_EMPTY_PAGE_TRIES)
+            # NVD is asked to the second, so a record it counts can lie less than one before ``first``.
+            gave = sum(1 for at in read.times.values() if at is None or first - timedelta(seconds=1) <= at <= last)
+            if counted > gave or (gave and not counted):
+                logger.warning(
+                    "NVD incremental: NVD counts %d records modified %s .. %s and the slices gave %d — read incomplete",
+                    counted,
+                    _to_nvd_pub_iso(first),
+                    _to_nvd_pub_iso(last),
+                    gave,
+                )
+                return False
+        return True
+
+    def _count_modified(self, first: datetime, last: datetime, batch_sleep: float, *, tries: int) -> int:
+        """How many records NVD counts as modified in [first, last]; a count of 0 is asked for *tries* times."""
+        params = {"lastModStartDate": _to_nvd_pub_iso(first), "lastModEndDate": _to_nvd_pub_iso(last)}
+        for _try in range(tries):
+            time.sleep(batch_sleep)
+            counted = int(self._fetch_lastmod_page(0, 1, params)["totalResults"])
+            if counted:
+                return counted
+        return 0
 
     def _fetch_modified_cves(self, start: datetime, end: datetime) -> Tuple[List[Dict], bool]:
         """Every CVE NVD modified in [start, end], oldest modification first, and whether the read is
@@ -714,9 +824,11 @@ class NVDCollector:
         batch_sleep = 0.7 if self.api_key else 6.5
         records: Dict[str, Dict] = {}
         complete = True
-        for batch, slice_complete in self._iter_lastmod_slices(start, end, batch_sleep):
+        read = _LastmodRead()
+        for batch, slice_complete in self._iter_lastmod_slices(start, end, batch_sleep, read):
             self._keep_first(records, batch)
             complete = complete and slice_complete
+        complete = complete and self._slices_gave_all(read, start, end, batch_sleep)
         ordered = sorted(records.values(), key=_record_order)
         logger.info(
             "[FETCH] NVD: %d CVE(s) modified %s .. %s%s",
@@ -792,7 +904,7 @@ class NVDCollector:
         #
         # Fix: distinguish the two failure modes.
         #   - API returned 200 with ``vulnerabilities: []`` → legit empty.
-        #     Return ``[]`` (caller may increment consecutive_empty).
+        #     Return ``[]`` (the caller compares it with ``totalResults``).
         #   - API returned non-200 AFTER rate-limit retries → raise
         #     NvdBatchFetchError so caller aborts the window.
         #   - Exception inside the HTTP call → raise NvdBatchFetchError.
@@ -859,10 +971,11 @@ class NVDCollector:
             )
             raise NvdBatchFetchError(f"NVD response JSON is {type(data).__name__}, expected dict")
 
-        vulnerabilities = data.get("vulnerabilities", [])
+        # 2026-12-25: NVD sends both fields in every answer, an empty one included. A body without them
+        # (``{}``, an error object) read as "no records" and closed a window or a KEV sweep unread.
+        vulnerabilities = data.get("vulnerabilities")
         # Defense-in-depth: confirm ``vulnerabilities`` is a list.
-        # A legitimate empty response returns ``[]`` (caller's
-        # consecutive_empty counter handles end-of-window). A bad
+        # A legitimate empty response returns ``[]``. A bad
         # payload with ``vulnerabilities: "some string"`` would
         # otherwise propagate as a non-list into downstream iteration.
         if not isinstance(vulnerabilities, list):
@@ -874,8 +987,8 @@ class NVDCollector:
                 f"NVD ``vulnerabilities`` field is {type(vulnerabilities).__name__}, expected list"
             )
         try:
-            total_results = int(data.get("totalResults", len(vulnerabilities)) or 0)
-        except (TypeError, ValueError):
+            total_results = int(data["totalResults"])
+        except (KeyError, TypeError, ValueError):
             logger.error(
                 "[NVD-BATCH-FETCH-ERROR] ``totalResults`` is %r, expected an integer", data.get("totalResults")
             )
@@ -893,26 +1006,42 @@ class NVDCollector:
         """
         records: List[Dict] = []
         if nvd_baseline_kev_sweep():
-            idx = 0
+            idx = counted = 0
+            consecutive_empty = 0
             while True:
                 try:
-                    batch = self._fetch_cves_batch(start_index=idx, limit=2000, extra_params={"hasKev": ""})
+                    page = self._fetch_cves_page(start_index=idx, limit=2000, extra_params={"hasKev": ""})
                 except NvdBatchFetchError as e:
                     logger.warning("[NVD-KEV-SWEEP] stopped at startIndex %d: %s — KEV records so far kept", idx, e)
                     break
-                records.extend(batch)
-                if len(batch) < 2000:
-                    break
-                idx += 2000
+                batch, listed = page["vulnerabilities"], page["totalResults"]
+                counted = max(counted, listed)
+                if batch:
+                    consecutive_empty = 0
+                    records.extend(batch)
+                    idx += len(batch)
+                    if idx >= listed:
+                        break
+                else:
+                    # As in the windows: an empty page is asked for up to three times.
+                    consecutive_empty += 1
+                    if consecutive_empty >= NVD_EMPTY_PAGE_TRIES:
+                        break
                 time.sleep(batch_sleep)
+            if idx < counted or not idx:
+                logger.warning("[NVD-KEV-SWEEP] NVD counted %d KEV records and returned %d", counted, idx)
             logger.info("  NVD KEV sweep: %d KEV CVE record(s) (any publication date)", len(records))
         extra_ids = nvd_extra_cve_ids()
         fetched_extra = 0
         consecutive_failures = 0
         for position, cve_id in enumerate(extra_ids):
-            time.sleep(batch_sleep)
+            batch: List[Dict] = []
             try:
-                batch = self._fetch_cves_batch(limit=1, extra_params={"cveId": cve_id})
+                for _try in range(NVD_EMPTY_PAGE_TRIES):
+                    time.sleep(batch_sleep)
+                    batch = self._fetch_cves_batch(limit=1, extra_params={"cveId": cve_id})
+                    if batch:
+                        break
             except NvdBatchFetchError as e:
                 logger.warning("[NVD-EXTRA-CVE] %s not fetched: %s", cve_id, e)
                 consecutive_failures += 1
@@ -929,7 +1058,7 @@ class NVDCollector:
                 continue
             consecutive_failures = 0
             if not batch:
-                logger.warning("[NVD-EXTRA-CVE] %s: NVD has no record", cve_id)
+                logger.warning("[NVD-EXTRA-CVE] %s: NVD gives no record (asked %d times)", cve_id, NVD_EMPTY_PAGE_TRIES)
                 continue
             records.extend(batch)
             fetched_extra += 1
@@ -1061,7 +1190,8 @@ class NVDCollector:
         complete = True
         stopped_at: Optional[datetime] = None
         try:
-            for batch, slice_complete in self._iter_lastmod_slices(start, now, batch_sleep):
+            read = _LastmodRead()
+            for batch, slice_complete in self._iter_lastmod_slices(start, now, batch_sleep, read):
                 complete = complete and slice_complete
                 for vuln in sorted(batch, key=_record_order):
                     cve_id = str((vuln.get("cve") or {}).get("id") or "").upper()
@@ -1098,6 +1228,7 @@ class NVDCollector:
                         to_add.append(item)
                 if stopped_at is not None:
                     break
+            complete = complete and self._slices_gave_all(read, start, stopped_at or now, batch_sleep)
         except NvdBatchFetchError as e:
             raise NvdIncrementalUnavailable(
                 f"NVD did not serve the window {window}: {e}; nothing was written and the cursor stays"
@@ -1164,7 +1295,9 @@ class NVDCollector:
                     time.sleep(pause)
         failed = add_failed + update_failed
 
-        new_cursor = stopped_at or now
+        # 2026-12-25: a read without any record is no proof that nothing changed (NVD answers "0 records" at
+        # times), so the next run reads the same span again; NVD_NEVER_EMPTY_DAYS ends that.
+        new_cursor = stopped_at or (now if records_read else cursor or start)
         cursor_moved = False
         cursor_stuck = ""
         if failed == 0 and complete:
@@ -1644,15 +1777,59 @@ class NVDCollector:
                     resume_index = 0
                     consecutive_empty = 0
                     window_aborted = False
+                    window_total = 0  # the highest number of records NVD counted since startIndex 0
+                    has_records = nvd_span_is_never_empty(w_start, w_end)
+                    reads_left = NVD_WINDOW_READS
 
-                    while consecutive_empty < 3:
+                    # 2026-12-25: a window is read when as many records came as NVD counts in it
+                    # (``totalResults``). It ended at the first page shorter than ``batch_size``, so
+                    # an NVD that answers with shorter pages, or with none although it counts some,
+                    # left CVEs out of a baseline that ended as completed. An empty page is asked for
+                    # up to three times whatever it counts, and a window that has records (NVD
+                    # counted some, or its span is never empty) does not end with one. A count that
+                    # falls while the window is paged means records left it and those behind them
+                    # moved past a page boundary: the window is read again from its start.
+                    while True:
                         try:
-                            cves = self._fetch_cves_batch(
+                            page = self._fetch_cves_page(
                                 pub_start_iso=pub_start_iso,
                                 pub_end_iso=pub_end_iso,
                                 start_index=idx,
                                 limit=batch_size,
                             )
+                            cves, listed = page["vulnerabilities"], page["totalResults"]
+                            fell = listed < window_total
+                            window_total = max(listed, window_total)
+                            has_records = has_records or window_total > 0
+                            if not cves and not (fell and listed):
+                                consecutive_empty += 1
+                                if consecutive_empty < NVD_EMPTY_PAGE_TRIES:
+                                    time.sleep(batch_sleep)
+                                    continue
+                                if has_records and not fell:
+                                    raise NvdBatchFetchError(
+                                        f"NVD counts {listed} records in the window and returned none "
+                                        f"from startIndex {idx} on, {consecutive_empty} times in a row"
+                                    )
+                            if fell:
+                                reads_left -= 1
+                                if not reads_left:
+                                    raise NvdBatchFetchError(
+                                        f"NVD's count of the window fell from {window_total} to {listed} while "
+                                        f"it was read, {NVD_WINDOW_READS} times in a row"
+                                    )
+                                logger.warning(
+                                    "  Window %d/%d @ startIndex %d: NVD's count fell from %d to %d — reading the "
+                                    "window again from its start",
+                                    wi + 1,
+                                    len(windows),
+                                    idx,
+                                    window_total,
+                                    listed,
+                                )
+                                idx = window_total = consecutive_empty = 0
+                                time.sleep(batch_sleep)
+                                continue
                         except NvdBatchFetchError as fetch_err:
                             # PR-N17 Fix #1+#2: fetch errored (not a
                             # legit empty response). DO NOT advance
@@ -1661,9 +1838,9 @@ class NVDCollector:
                             # picks up where the failure happened.
                             logger.error(
                                 "[NVD-WINDOW-ABORT] window %d/%d @ startIndex %d — "
-                                "aborting due to fetch error: %s. Checkpoint NOT "
-                                "advanced; next baseline run will resume at this "
-                                "position. Affected date range: %s to %s.",
+                                "aborting due to fetch error: %s. Nothing of this "
+                                "attempt is pushed; the next one reads every window "
+                                "again. Affected date range: %s to %s.",
                                 wi + 1,
                                 len(windows),
                                 idx,
@@ -1685,10 +1862,7 @@ class NVDCollector:
                             )
                             break  # stop the inner while loop for this window
                         if not cves:
-                            consecutive_empty += 1
-                            if consecutive_empty >= 3:
-                                break
-                            continue
+                            break  # nothing in the window
                         consecutive_empty = 0
                         for v in cves:
                             cve_block = v.get("cve") or {}
@@ -1710,14 +1884,14 @@ class NVDCollector:
                             items_collected=len(all_cves),
                             extra={"nvd_window_idx": wi, "nvd_start_index": next_idx},
                         )
-                        if len(cves) < batch_size:
+                        if next_idx >= window_total:
                             break
                         idx = next_idx
                         time.sleep(batch_sleep)
 
                     # PR-N17 Fix #2: only mark this window complete
                     # (advance ``nvd_window_idx`` to wi+1) if the
-                    # window actually finished via consecutive-empty.
+                    # window was read to NVD's own count.
                     # If it aborted due to fetch error, leave the
                     # checkpoint at (wi, idx) so resume retries.
                     if not window_aborted:
@@ -1761,10 +1935,9 @@ class NVDCollector:
                     # otherwise hide the partial-baseline state.
                     raise NvdBatchFetchError(
                         f"NVD baseline partial: {len(aborted_windows)} window(s) aborted "
-                        f"(indices {aborted_windows}). Checkpoint preserved at first abort "
-                        f"(per cursor-bugbot 2026-04-22 #1, the outer for-loop now breaks "
-                        f"on first abort to prevent later windows from overwriting the "
-                        f"checkpoint). Re-run baseline to resume."
+                        f"(indices {aborted_windows}), nothing pushed. The next attempt "
+                        f"reads every window again; the reason is on the "
+                        f"[NVD-WINDOW-ABORT] line above."
                     )
 
                 # PR-M1 §7-H3: defensive guard against a run-level ``limit``

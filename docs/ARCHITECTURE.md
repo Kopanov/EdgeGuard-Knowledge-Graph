@@ -452,7 +452,7 @@ EdgeGuard exposes a GraphQL endpoint on port 4001, the port of ResilMesh's ISIM 
 ```
 POST http://localhost:4001/graphql     # queries and mutations
 GET  http://localhost:4001/graphql     # GraphiQL only if EDGEGUARD_GRAPHQL_PLAYGROUND=true (default false; docs/CONFIGURATION.md)
-GET  http://localhost:4001/health      # liveness: HTTP 200 if Neo4j ping+APOC OK, else 503 (REST /health on :8000 behaves the same; docs/TECHNICAL_SPEC.md)
+GET  http://localhost:4001/health      # liveness: HTTP 200 if Neo4j ping+APOC OK, else 503, also while it waits for Neo4j (REST /health on :8000 behaves the same; docs/TECHNICAL_SPEC.md)
 ```
 
 ### Example queries
@@ -536,10 +536,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The GraphQL API connects to a Neo4j that starts after it.
 - 2026-12-24 — The sync writes no links itself any more: `EDGEGUARD_REL_BATCH_SIZE` and the relationship batches are gone. `EMPLOYS_TECHNIQUE` starts at an actor only.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.

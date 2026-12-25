@@ -27,6 +27,7 @@ from baseline_config import resolve_baseline_days
 # Shared utilities (rate limiter, retry, HTTP rate-limit retries)
 from collectors.collector_utils import (
     RateLimiter,
+    UnexpectedFeedAnswer,
     is_auth_or_access_denied,
     make_skipped_optional_source,
     make_status,
@@ -135,46 +136,46 @@ class CISACollector:
     @retry_with_backoff(max_retries=MAX_RETRIES)
     def _fetch_kev(self, limit: Optional[int]) -> List[Dict]:
         """
-        Fetch KEV from CISA with retry logic, circuit breaker, and rate limiting.
+        Fetch KEV from CISA with retry logic and rate limiting.
+
+        2026-12-25: the circuit breaker is read and fed by ``collect``, once per run. It was read here,
+        inside the retries: the third failed try opened it and the fourth returned an empty list, so a
+        CISA outage ended as a successful, skipped run.
 
         Args:
             limit: Not used: the catalogue is one download, and every run takes all of it (2026-10)
 
         Returns:
             List of vulnerability dicts
-        """
-        # Check circuit breaker
-        if not CISA_CIRCUIT_BREAKER.can_execute():
-            logger.warning("CISA circuit breaker open - skipping")
-            return []
 
+        Raises:
+            requests.exceptions.RequestException: CISA did not answer with the catalogue
+            (``UnexpectedFeedAnswer`` when an HTTP 200 answer holds no ``vulnerabilities`` list)
+        """
         # Rate limiting
         CISA_RATE_LIMITER.wait_if_needed()
 
         logger.info("Fetching KEV from CISA...")
 
-        try:
-            response = request_with_rate_limit_retries(
-                "GET",
-                self.base_url,
-                session=None,
-                timeout=(CISA_CONNECT_TIMEOUT, CISA_REQUEST_TIMEOUT),
-                verify=SSL_VERIFY,
-                max_rate_limit_retries=3,
-                fallback_delay_sec=60.0,
-                retry_on_403=False,
-                context="CISA",
-            )
+        response = request_with_rate_limit_retries(
+            "GET",
+            self.base_url,
+            session=None,
+            timeout=(CISA_CONNECT_TIMEOUT, CISA_REQUEST_TIMEOUT),
+            verify=SSL_VERIFY,
+            max_rate_limit_retries=3,
+            fallback_delay_sec=60.0,
+            retry_on_403=False,
+            context="CISA",
+        )
 
-            if response.status_code != 200:
-                raise requests.exceptions.HTTPError(f"CISA API error: {response.status_code}")
-
-            CISA_CIRCUIT_BREAKER.record_success()
-        except Exception:
-            CISA_CIRCUIT_BREAKER.record_failure()
-            raise
+        if response.status_code != 200:
+            raise requests.exceptions.HTTPError(f"CISA API error: {response.status_code}")
 
         data = response.json()
+        vulnerabilities = data.get("vulnerabilities") if isinstance(data, dict) else None
+        if not isinstance(vulnerabilities, list):
+            raise UnexpectedFeedAnswer("CISA KEV: the answer holds no 'vulnerabilities' list")
 
         # Log catalog-level metadata for operator visibility
         catalog_version = data.get("catalogVersion", "unknown")
@@ -182,8 +183,6 @@ class CISACollector:
         logger.info(f"CISA KEV catalog: version={catalog_version}, dateReleased={date_released}")
         # 2026-10: named in the run's summary line and status (``kev_update.catalogue_version``).
         self.catalog_version = f"{catalog_version} ({date_released})"
-
-        vulnerabilities = data.get("vulnerabilities", [])
 
         # Sort newest-first by dateAdded so limit/slicing takes the most recent entries
         vulnerabilities.sort(key=lambda v: v.get("dateAdded", ""), reverse=True)
@@ -228,7 +227,18 @@ class CISACollector:
         try:
             if baseline:
                 logger.info("📜 Baseline mode: Collecting all CISA KEV data...")
-            entries = self._fetch_kev(limit=None)  # the whole catalogue (one download)
+            if not CISA_CIRCUIT_BREAKER.can_execute():
+                error = "CISA KEV: circuit breaker open after repeated failures; the catalogue was not requested"
+                logger.warning(error)
+                if push_to_misp:
+                    return self._return_status(False, 0, error)
+                raise requests.exceptions.ConnectionError(error)
+            try:
+                entries = self._fetch_kev(limit=None)  # the whole catalogue (one download)
+            except Exception:
+                CISA_CIRCUIT_BREAKER.record_failure()  # once per run, after the last retry
+                raise
+            CISA_CIRCUIT_BREAKER.record_success()
             scope = self._scope(entries, baseline, baseline_days)
             items = [self._kev_item(entry) for entry in scope]
             logger.info(f"[OK] CISA KEV: Processed {len(items)} vulnerabilities")
@@ -236,12 +246,9 @@ class CISACollector:
             if not push_to_misp:
                 return items if limit is None else items[:limit]
             if not entries:
-                # An empty answer (or an open circuit breaker) never means "every entry was removed":
-                # nothing is compared and nothing is written.
-                logger.warning(
-                    "CISA KEV: no catalogue entries were received; nothing was compared with MISP (circuit breaker %s)",
-                    CISA_CIRCUIT_BREAKER.state.name,
-                )
+                # An empty catalogue never means "every entry was removed": nothing is compared and
+                # nothing is written.
+                logger.warning("CISA KEV: the catalogue holds no entries; nothing was compared with MISP")
                 st = make_skipped_optional_source(
                     "cisa_kev",
                     skip_reason="CISA KEV: no catalogue entries received; nothing compared with MISP",
@@ -277,7 +284,7 @@ class CISACollector:
         except requests.exceptions.HTTPError as e:
             if push_to_misp and is_auth_or_access_denied(e):
                 logger.warning(f"CISA KEV: auth/access denied — skipping (optional public feed): {e}")
-                # _fetch_kev() records record_failure() before re-raising; treat skip as non-failure.
+                # The failed fetch was recorded as a failure above; a refused key is no outage.
                 CISA_CIRCUIT_BREAKER.record_success()
                 st = make_skipped_optional_source(
                     "cisa_kev",

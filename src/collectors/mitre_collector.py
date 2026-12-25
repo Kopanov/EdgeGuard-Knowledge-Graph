@@ -19,6 +19,7 @@ from baseline_checkpoint import get_source_incremental, update_source_incrementa
 from collectors.collector_utils import (
     MISP_PUSH_FAILURE_CAUSES,
     RateLimiter,
+    UnexpectedFeedAnswer,
     is_auth_or_access_denied,
     make_skipped_optional_source,
     make_status,
@@ -409,7 +410,12 @@ class MITRECollector:
         new_etag = response.headers.get("ETag") or response.headers.get("etag")
         if new_etag:
             new_etag = new_etag.strip()
-        return response.json(), new_etag
+        bundle = response.json()
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("objects"), list) or not bundle["objects"]:
+            # 2026-12-25: a body without objects was a run without items that stored the answer's ETag, so
+            # the runs after it were told "not modified" and never read the bundle.
+            raise UnexpectedFeedAnswer("MITRE ATT&CK: the answer is not a STIX bundle (no 'objects')")
+        return bundle, new_etag
 
     def detect_sectors(self, text):
         """Detect ALL sectors from technique/actor description using common zone detection.

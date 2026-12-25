@@ -217,14 +217,17 @@ class MISPClearer:
 
         # Filter by age
         old_events = []
+        undated = 0
         for event in events:
             try:
                 event_date = datetime.strptime(event["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
                 if event_date < cutoff_date:
                     old_events.append(event)
             except (ValueError, KeyError, TypeError):
-                # If date parsing fails, include it to be safe
-                old_events.append(event)
+                # 2026-12-25: kept. Its age is unknown, and a deletion cannot be undone.
+                undated += 1
+        if undated:
+            logger.warning(f"{undated} EdgeGuard event(s) without a readable date are kept")
 
         if not old_events:
             logger.info(f"No EdgeGuard events older than {days} days found")

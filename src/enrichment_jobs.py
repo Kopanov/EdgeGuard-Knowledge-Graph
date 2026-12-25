@@ -2975,6 +2975,9 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     client = Neo4jClient()
-    client.connect()
-    run_all_enrichment_jobs(client)
-    client.close()
+    if not client.connect():
+        raise SystemExit("cannot connect to Neo4j: no enrichment job ran")
+    try:
+        run_all_enrichment_jobs(client)
+    finally:
+        client.close()

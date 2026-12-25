@@ -65,7 +65,7 @@ class TestRestHealth:
     @pytest.fixture(autouse=True)
     def _guard(self, monkeypatch):
         monkeypatch.setattr(query_api, "_API_KEY", None)
-        monkeypatch.setattr(query_api, "_reconnect_in_progress", False)
+        monkeypatch.setattr(query_api._neo4j, "attempt_in_flight", False)
 
     def test_healthy_response_names_the_commit(self, monkeypatch):
         monkeypatch.setenv("EDGEGUARD_GIT_SHA", "6b6ea3f")

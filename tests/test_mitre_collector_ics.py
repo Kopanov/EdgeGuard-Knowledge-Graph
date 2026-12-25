@@ -503,7 +503,7 @@ def test_download_stix_bundle_defaults_to_enterprise_url(monkeypatch):
 
     def fake(method, url, **kwargs):
         seen.append(url)
-        return _Resp({"objects": []})
+        return _Resp({"objects": [{"type": "identity"}]})
 
     monkeypatch.setattr(mc, "request_with_rate_limit_retries", fake)
     c = mc.MITRECollector.__new__(mc.MITRECollector)

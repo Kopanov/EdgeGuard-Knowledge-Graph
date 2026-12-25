@@ -321,6 +321,74 @@ def test_the_other_natural_language_branches_read_no_campaign(text):
     assert "Campaign" not in query_api._parse_natural_language(text, "energy").replace(node_open("n"), "")
 
 
+_KINDS = {
+    "cves": "(n:Vulnerability OR n:CVE)",
+    "actors": "MATCH (n:ThreatActor)",
+    "indicators": "MATCH (n:Indicator)",
+    "any": "n:Campaign",
+}
+
+
+@pytest.mark.parametrize(
+    "text, kind, narrowed",
+    [
+        ("show vulnerabilities in energy", "cves", None),
+        ("one vulnerability", "cves", None),
+        ("CVEs with high severity", "cves", "['HIGH', 'CRITICAL']"),
+        ("medium cves", "cves", "'MEDIUM'"),
+        ("low cvss", "cves", "'LOW'"),
+        ("cves of the last few slow weeks", "cves", None),  # "slow" is not "low"
+        ("threat actors", "actors", None),
+        ("what does APT29 do", "actors", None),
+        ("apt-41 and apt 28", "actors", None),
+        ("malicious IPs", "indicators", "['ipv4', 'ipv6']"),
+        ("ipv6 addresses", "indicators", "['ipv4', 'ipv6']"),
+        ("domains", "indicators", "'domain'"),
+        ("file hashes", "indicators", "'hash'"),
+        ("indicators", "indicators", None),
+        # the forms and field names people write
+        ("CVSSv3 above 9", "cves", None),
+        ("cvss_score above 9", "cves", None),
+        ("CVE2021-44228", "cves", None),
+        ("cve_id with high_severity", "cves", "['HIGH', 'CRITICAL']"),
+        ("Show the highest severity CVEs", "cves", "['HIGH', 'CRITICAL']"),
+        ("CVEs with the lowest score", "cves", "'LOW'"),
+        ("ThreatActors in energy", "actors", None),
+        ("show threat_actors", "actors", None),
+        ("APT_29 and apt29s", "actors", None),
+        ("threat groups", "actors", None),
+        ("aptgroups", "actors", None),
+        ("actorname", "actors", None),
+        ("ipaddresses", "indicators", "['ipv4', 'ipv6']"),
+        ("ip_addresses", "indicators", "['ipv4', 'ipv6']"),
+        ("all ipv4s", "indicators", "['ipv4', 'ipv6']"),
+        ("malicious_ip", "indicators", "['ipv4', 'ipv6']"),
+        ("subdomains", "indicators", "'domain'"),
+        ("domain_names", "indicators", "'domain'"),
+        ("file_hashes", "indicators", "'hash'"),
+        ("sha256hashes", "indicators", "'hash'"),
+        ("indicator_type url", "indicators", None),
+        ("indicators_of_compromise", "indicators", None),
+        # words that hold one of the words, and ask for none of the kinds
+        ("a description of shipping and equipment", "any", None),
+        ("captured adapters", "any", None),
+        ("how operators adapt group policies", "any", None),
+        ("risk factors and chapters", "any", None),
+        ("thigh injuries of vulnerabilities", "cves", None),
+        ("highlight the cves that follow", "cves", None),
+        ("campaigns", "any", None),
+    ],
+)
+def test_the_natural_language_query_reads_words_not_parts_of_others(text, kind, narrowed):
+    """2026-12-25: the words were looked up inside other words ("description" asked for IP addresses), and
+    "vulnerabilities" was none of them."""
+    cypher = query_api._parse_natural_language(text)
+    without_gate = cypher.replace(node_open("n"), "")
+    assert [k for k, part in _KINDS.items() if part in without_gate] == [kind]
+    assert ("indicator_type" in cypher or "severity" in cypher) is (narrowed is not None)
+    assert narrowed is None or narrowed in cypher
+
+
 @pytest.mark.parametrize(
     "query", ["{ campaigns { name } }", '{ campaigns(filter: {zone: "energy", limit: 500}) { name tlp } }']
 )

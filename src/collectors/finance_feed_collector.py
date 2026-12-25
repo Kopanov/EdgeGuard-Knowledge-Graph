@@ -22,6 +22,7 @@ from collector_failure_alerts import is_transient_external_error
 from collectors.collector_utils import (
     RateLimiter,
     TransientServerError,
+    feed_has_header,
     feed_time,
     is_auth_or_access_denied,
     lower_limit,
@@ -29,6 +30,7 @@ from collectors.collector_utils import (
     make_status,
     newest_first,
     request_with_rate_limit_retries,
+    require_http_200,
     retry_with_backoff,
     source_run_cap,
     status_after_misp_push,
@@ -64,8 +66,16 @@ def _feed_text(response: requests.Response, context: str) -> str:
     code = response.status_code
     if code == 429 or code >= 500:
         raise FeedTransientError(f"{context} download HTTP {code}", response=response)
-    response.raise_for_status()
-    return response.text
+    return require_http_200(response, context).text
+
+
+def _require_the_list(raw_text: str, rows: List[Any], first_column: str, context: str) -> None:
+    """Raise :class:`FeedTransientError` when an HTTP 200 download without a single row is not the list.
+
+    2026-12-25: a maintenance page, an empty body or a JSON error answered with HTTP 200 was a successful
+    run without items. An empty list still holds its header row and stays one."""
+    if not rows and not feed_has_header(raw_text, first_column):
+        raise FeedTransientError(f"{context}: the download is not the list (no rows, no {first_column!r} header)")
 
 
 def _feed_failure(
@@ -117,6 +127,9 @@ FEODO_CONFIDENCE_ACTIVE = 0.7
 FEODO_CONFIDENCE_HISTORICAL = 0.4
 # The download header carries "# Last updated: <timestamp> UTC"; older than this many days is logged.
 FEODO_STALE_FEED_DAYS = 7
+# The value of a listing of the SSL blacklist.
+_SHA1_RE = re.compile(r"[0-9a-fA-F]{40}")
+
 _FEODO_LAST_UPDATED_RE = re.compile(r"^#\s*Last updated:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", re.MULTILINE)
 
 
@@ -329,6 +342,8 @@ class FeodoCollector:
                     not_an_address,
                     "" if rows else "; the download does not look like the Feodo CSV",
                 )
+
+            _require_the_list(raw_text, rows, "first_seen_utc", "Feodo")
 
             records = feodo_merge_rows(rows)
             # 2026-10: the source's own cap (``EDGEGUARD_FEODO_MAX_PER_RUN``) replaces the generic
@@ -550,9 +565,12 @@ class SSLBlacklistCollector:
             for line in lines:
                 # Two splits: the reason (the last column) is kept whole, a comma inside it included.
                 parts = [part.strip().strip('"') for part in line.split(",", 2)]
-                if len(parts) < 3 or parts[0].lower() == "listingdate" or not parts[1]:
+                # A row is a listing when its second field is a SHA-1 fingerprint (2026-12-25): a line of
+                # another page with two commas in it was sent to MISP as a certificate.
+                if len(parts) < 3 or not _SHA1_RE.fullmatch(parts[1]):
                     continue
                 rows.append(parts)
+            _require_the_list(raw_text, rows, "Listingdate", "SSL Blacklist")
 
             # 2026-10: the source's own cap (``EDGEGUARD_SSLBL_MAX_PER_RUN``) replaces the generic
             # incremental default, which reported only the first 200 fingerprints of the list; a run

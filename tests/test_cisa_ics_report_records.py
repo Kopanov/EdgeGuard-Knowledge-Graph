@@ -484,7 +484,7 @@ class TestCollectPushesRecords:
     def test_a_run_without_records_still_settles_the_list_once(self, monkeypatch):
         spy = MagicMock(wraps=rr.note_report_push)
         monkeypatch.setattr(rr, "note_report_push", spy)
-        http = _HTTP({"changes.csv": ""})
+        http = _HTTP({"changes.csv": changes((COMOS, "2020-01-01T00:00:00.000000Z"))})  # nothing changed lately
         c = collector(monkeypatch, http)
         st = c.collect(push_to_misp=True, baseline=False)
         c.misp_writer.push_reports.assert_not_called()
@@ -592,12 +592,10 @@ class TestPendingRecords:
         before = pending()["cisa_ics:ICSA-25-317-15"]
         http = _HTTP({"changes.csv": listing})
         c = collector(monkeypatch, http)
-        with caplog.at_level("WARNING"):
-            st = c.collect(push_to_misp=True, baseline=False)
+        with pytest.raises(mod.CISAICSTransientError, match="changes.csv lists no advisory"):
+            c.collect(push_to_misp=True, baseline=False)
         assert pending() == {"cisa_ics:ICSA-25-317-15": before}
-        assert st["stats"]["pending_not_listed"] == 0 and st["report_counts"]["reports_failed"] == 0
         assert http.advisories() == []
-        assert any("[REPORT-PENDING]" in r.getMessage() and "no advisory" in r.getMessage() for r in caplog.records)
 
     def test_a_pending_advisory_that_cannot_be_fetched_counts_as_a_try_and_holds_nothing(self, monkeypatch):
         put_on_pending("cisa_ics:ICSA-25-317-15")

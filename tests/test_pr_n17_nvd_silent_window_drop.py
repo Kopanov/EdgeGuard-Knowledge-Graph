@@ -104,7 +104,7 @@ class TestFix1FetchBatchDistinguishesEmptyFromError:
 
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {"vulnerabilities": []}
+        response.json.return_value = {"vulnerabilities": [], "totalResults": 0}
 
         with patch("collectors.nvd_collector.request_with_rate_limit_retries", return_value=response):
             result = collector._fetch_cves_batch(
@@ -245,7 +245,7 @@ class TestFix1FetchBatchDistinguishesEmptyFromError:
         fake_cve = {"cve": {"id": "CVE-2024-0001", "descriptions": []}}
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {"vulnerabilities": [fake_cve]}
+        response.json.return_value = {"vulnerabilities": [fake_cve], "totalResults": 1}
 
         with patch("collectors.nvd_collector.request_with_rate_limit_retries", return_value=response):
             result = collector._fetch_cves_batch(
@@ -263,21 +263,6 @@ class TestFix1FetchBatchDistinguishesEmptyFromError:
 
 
 class TestFix2BaselineLoopAbortsWindowOnError:
-    def test_baseline_loop_catches_nvdbatchfetcherror(self):
-        """AST pin: the baseline loop must catch NvdBatchFetchError."""
-        src = (SRC / "collectors" / "nvd_collector.py").read_text()
-        # Find the baseline for loop. The try/except must be structural.
-        idx = src.find("while consecutive_empty < 3:")
-        assert idx != -1
-        # Scan forward for the try/except around _fetch_cves_batch.
-        block = src[idx : idx + 4000]
-        assert "except NvdBatchFetchError" in block, (
-            "baseline loop must catch NvdBatchFetchError to abort window without advancing checkpoint"
-        )
-        assert "[NVD-WINDOW-ABORT]" in block, (
-            "abort path must emit [NVD-WINDOW-ABORT] log marker for on-call visibility"
-        )
-
     def test_aborted_windows_tracked_and_raised(self):
         """Baseline must track aborted windows and raise at end if any."""
         src = (SRC / "collectors" / "nvd_collector.py").read_text()

@@ -756,6 +756,23 @@ class TestPush:
         assert importer.main([str(path), "--push"]) == 0
         assert importlib.import_module("pymisp").PyMISP.call_args.kwargs["ssl"] is expected
 
+    @pytest.mark.parametrize(
+        "answer",
+        [{"errors": (500, {"message": "search failed"})}, "Too many requests", None],
+        ids=["errors", "text", "none"],
+    )
+    def test_nothing_is_created_when_misp_does_not_say_whether_the_event_exists(
+        self, importer, monkeypatch, tmp_path, capsys, answer
+    ):
+        """2026-12-25: the refused lookup read as "no such event", and the package was created twice."""
+        client = _fake_misp(monkeypatch, {"Event": {"id": "124"}})
+        client.search_index.return_value = answer
+        path = tmp_path / "pkg.json"
+        path.write_text(json.dumps(_package()))
+        assert importer.main([str(path), "--push"]) == 1
+        assert "nothing created" in capsys.readouterr().err
+        client.add_event.assert_not_called()
+
     def test_an_event_of_the_same_name_is_not_created_again(self, importer, monkeypatch, tmp_path, capsys):
         client = _fake_misp(monkeypatch, {"Event": {"id": "124"}})
         client.search_index.return_value = [{"id": "123", "info": "2026-10-20_EdgeGuard_CoreIdeas_package"}]

@@ -2607,6 +2607,16 @@ def run_build_relationships(**context):
     return {"built": True, "returncode": returncode}
 
 
+def _connect_or_fail(client) -> None:
+    """Connect *client*, or fail the task (2026-12-25).
+
+    ``Neo4jClient.connect`` raises when the server cannot be reached and returns ``False`` for every other
+    failure (a rejected password, a missing database). The tasks ignored the ``False``: the jobs then found no
+    driver, did nothing and the task could end green."""
+    if not client.connect():
+        raise AirflowException("cannot connect to Neo4j (see the error above): nothing was read or written")
+
+
 def run_enrichment_jobs(**context):
     """Run the post-sync enrichment jobs (merges, indicator aging, campaigns, EPSS).
 
@@ -2620,7 +2630,7 @@ def run_enrichment_jobs(**context):
 
     client = Neo4jClient()
     try:
-        client.connect()
+        _connect_or_fail(client)
         summary = run_all_enrichment_jobs(client)
         logger.info(f"Enrichment summary: {summary}")
     except LinkCompileFailed as e:
@@ -3445,7 +3455,7 @@ def run_baseline_enrichment(**context):
 
     client = Neo4jClient()
     try:
-        client.connect()
+        _connect_or_fail(client)
         summary = run_all_enrichment_jobs(client)
         logger.info(f"[BASELINE] Enrichment complete: {summary}")
     except LinkCompileFailed as e:
@@ -4179,7 +4189,7 @@ def assert_baseline_postconditions(**context):
     client = Neo4jClient()
     violations = []
     try:
-        client.connect()
+        _connect_or_fail(client)
         with client.driver.session() as session:
             # INV-1: Campaign > 0 iff there are QUALIFYING ThreatActors.
             #

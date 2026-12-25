@@ -1092,12 +1092,12 @@ def retry_pending_collections():
         health = ac.airflow_health()
         if "error" not in health:
             # Airflow is reachable — use the API (not implemented yet, suggest UI)
-            return True, "Airflow is reachable but CLI trigger failed — use Airflow UI at http://localhost:8082"
+            return False, "Airflow is reachable but CLI trigger failed — use Airflow UI at http://localhost:8082"
     except Exception:
         pass
 
     return (
-        True,
+        False,
         "Could not trigger DAG — use Airflow UI at http://localhost:8082 or 'docker compose exec airflow airflow dags trigger edgeguard_pipeline'",
     )
 
@@ -1112,6 +1112,7 @@ def cmd_heal(args):
     section("EdgeGuard Heal - Auto-Repair")
 
     healed_items: list[str] = []
+    not_done: list[str] = []
 
     # Reset circuit breakers
     info("Resetting circuit breakers...")
@@ -1137,9 +1138,14 @@ def cmd_heal(args):
     # Retry pending collections
     info("Checking for pending collections...")
     ok_flag, msg = retry_pending_collections()
-    ok(msg)
-    if ok_flag and "Retried" in msg:
-        healed_items.append("pending collections retried")
+    # 2026-12-25: a trigger that failed was printed as done, and one that worked was not in the summary.
+    if ok_flag:
+        ok(msg)
+        if msg.startswith("Triggered"):
+            healed_items.append("collection run triggered")
+    else:
+        warn(msg)
+        not_done.append("collection run not triggered")
 
     # Clear circuit breaker state file if exists
     cb_file = get_circuit_breaker_state_file()
@@ -1152,14 +1158,15 @@ def cmd_heal(args):
             pass
 
     section("Heal Complete")
-    kept = len(locks["kept"])
+    if locks["kept"]:
+        not_done.insert(0, f"{len(locks['kept'])} lock file(s) kept")
     if healed_items:
         ok(f"EdgeGuard healed: {', '.join(healed_items)}")
-        if kept:
-            warn(f"{kept} lock file(s) kept (see above)")
+        if not_done:
+            warn(f"{', '.join(not_done)} (see above)")
         info("Note: Some changes may require restarting the pipeline")
-    elif kept:
-        warn(f"Nothing repaired; {kept} lock file(s) kept (see above)")
+    elif not_done:
+        warn(f"Nothing repaired; {', '.join(not_done)} (see above)")
     else:
         ok("No issues found — EdgeGuard is healthy")
     return 0

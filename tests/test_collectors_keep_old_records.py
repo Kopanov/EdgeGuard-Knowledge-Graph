@@ -34,6 +34,8 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from nvd_pages import one_page  # noqa: E402
+
 from collectors import nvd_collector, otx_collector  # noqa: E402
 from collectors.nvd_collector import NVDCollector  # noqa: E402
 from collectors.otx_collector import OTXCollector  # noqa: E402
@@ -175,25 +177,29 @@ class TestNvdKeepsOldCves:
         published = (datetime.now(timezone.utc) - timedelta(days=900)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
         published_at = datetime.fromisoformat(published).replace(tzinfo=timezone.utc)
         record = _nvd_record(published + zone)
+        others: list = []
 
-        def fake_batch(self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, **_filters):
+        def fake_batch(self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
             if pub_start_iso is None:  # requests without a publication window: nothing here
                 return []
             start = datetime.fromisoformat(pub_start_iso)
             end = datetime.fromisoformat(pub_end_iso)
-            return [record] if start_index == 0 and start <= published_at <= end else []
+            others.append(copy.deepcopy(record))  # every window has a record, as NVD's do
+            others[-1]["cve"].update(id=f"CVE-2026-{len(others):05d}", published=pub_start_iso[:-1] + zone)
+            return [others[-1], *([record] if start <= published_at <= end else [])]
 
         with (
             patch.object(NVDCollector, "check_service_available", return_value=True),
-            patch.object(NVDCollector, "_fetch_cves_batch", fake_batch),
+            patch.object(NVDCollector, "_fetch_cves_page", one_page(fake_batch)),
             patch.object(nvd_collector, "get_source_checkpoint", return_value={}),
             patch.object(nvd_collector, "update_source_checkpoint"),
             patch.object(nvd_collector.time, "sleep"),
         ):
             items = _nvd_collector().collect(push_to_misp=False, baseline=True, baseline_days=1095)
 
-        assert [i["cve_id"] for i in items] == ["CVE-2021-44228"]
-        assert datetime.fromisoformat(items[0]["published"]) == published_at
+        by_id = {i["cve_id"]: i for i in items}
+        assert set(by_id) == {"CVE-2021-44228"} | {r["cve"]["id"] for r in others} and len(others) == 10
+        assert datetime.fromisoformat(by_id["CVE-2021-44228"]["published"]) == published_at
 
 
 # --------------------------------------------------------------------------- OTX

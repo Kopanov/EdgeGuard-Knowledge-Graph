@@ -3,12 +3,11 @@ FastAPI Query Engine for GraphRAG
 REST endpoints for threat intelligence queries
 """
 
-import asyncio
 import hmac
 import logging
 import os
+import re
 import sys
-import threading
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, NoReturn, Optional, Tuple
 
@@ -16,6 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from neo4j import exceptions as _neo4j_exceptions
+from neo4j import graph as _neo4j_graph
 from neo4j import time as _neo4j_time
 
 # OpenTelemetry imports
@@ -46,6 +46,7 @@ from ioc_normalize import (
     normalize_mitre_technique_id,
 )
 from neo4j_client import Neo4jClient
+from neo4j_connection import ApiNeo4jConnection
 from package_meta import deployed_git_sha, package_version
 from report_nodes import API_FIELDS, API_ONLY_KEYS, api_projection, is_report_node
 from report_records import tlp_level
@@ -65,8 +66,9 @@ _NEO4J_QUERY_TIMEOUT = 300
 trace.set_tracer_provider(TracerProvider())
 tracer = trace.get_tracer(__name__)
 
-# Global Neo4j client
+# Global Neo4j client, and the background task's view of its connection
 neo4j_client: Optional[Neo4jClient] = None
+_neo4j = ApiNeo4jConnection(logger)
 
 
 @asynccontextmanager
@@ -74,31 +76,10 @@ async def lifespan(app: FastAPI):
     """Manage application lifespan - connect/disconnect Neo4j."""
     global neo4j_client
 
-    # Startup
-    logger.info("🔌 Connecting to Neo4j...")
+    # The data routes answer 503 until the connection stands (``neo4j_connection``).
     neo4j_client = Neo4jClient()
-    reconnect_task = None
-    if not neo4j_client.connect():
-        # Keep trying in the background (off the event loop, every _RECONNECT_INTERVAL_SEC): the
-        # data routes answer 503 at once while disconnected and recover without a restart.
-        logger.error("[ERR] Failed to connect to Neo4j on startup — retrying in the background")
-        reconnect_task = asyncio.create_task(_reconnect_until_connected(neo4j_client))
-    else:
-        logger.info("[OK] Connected to Neo4j")
-
-    yield
-
-    if reconnect_task is not None:
-        # Cancel and wait for the task to acknowledge; the awaited future resolves at once, the
-        # daemon worker thread (if a connect attempt is in flight) ends with the process.
-        reconnect_task.cancel()
-        await asyncio.gather(reconnect_task, return_exceptions=True)
-
-    # Shutdown. While a connect attempt is still in flight the driver may be assigned or closed
-    # by the worker thread; nothing is closed here in that case (the process is exiting).
-    if neo4j_client and not _reconnect_in_progress:
-        logger.info("🔌 Closing Neo4j connection...")
-        neo4j_client.close()
+    async with _neo4j.held(neo4j_client):
+        yield
 
 
 ADMIN_QUERY_ENABLED = os.getenv("EDGEGUARD_ENABLE_ADMIN_QUERY", "false").lower() == "true"
@@ -220,11 +201,17 @@ _NEO4J_TEMPORAL_TYPES = (_neo4j_time.DateTime, _neo4j_time.Date, _neo4j_time.Tim
 
 
 def _jsonable(value: Any) -> Any:
-    """Make one Neo4j property value JSON-friendly: temporal types become ISO-8601 strings."""
+    """Make one Neo4j value JSON-friendly: temporal types become ISO-8601 strings, inside lists, maps, nodes,
+    relationships and paths too (a node or a relationship becomes the map of its properties, a path the lists of
+    its nodes and relationships)."""
     if isinstance(value, _NEO4J_TEMPORAL_TYPES):
         return value.iso_format()
-    if isinstance(value, list):
+    if isinstance(value, _neo4j_graph.Path):
+        return {"nodes": _jsonable(value.nodes), "relationships": _jsonable(value.relationships)}
+    if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
     return value
 
 
@@ -828,72 +815,10 @@ class SearchResponse(BaseModel):
 # ============================================================================
 
 
-# Background reconnect (2026-10): when the client failed to connect at startup, every request used
-# to fail with 503 until the process was restarted. ``connect()`` retries with backoff and a 60 s
-# connection timeout, so it must never run on the event loop; the lifespan runs it in a worker
-# thread every ``_RECONNECT_INTERVAL_SEC`` until it succeeds, and the request guard only reads the
-# connection state.
-_RECONNECT_INTERVAL_SEC = 30.0
-# True while a background ``connect()`` attempt is in flight. ``connect()`` assigns the driver
-# before its verification query and closes it again on failure, so requests must not use the
-# client during that window; the guard and ``/health`` answer 503 instead.
-_reconnect_in_progress = False
-
-
-def _run_in_daemon_thread(fn):
-    """Run ``fn`` in a daemon thread and return a future that resolves on the event loop.
-
-    A daemon thread (not the default executor) so that a connect attempt still waiting on the
-    driver's connection timeout cannot delay process exit; a cancelled future simply drops the
-    result when the thread finishes.
-    """
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-
-    def _deliver(setter, value) -> None:
-        if not future.done():
-            setter(value)
-
-    def _target() -> None:
-        try:
-            result = fn()
-        except BaseException as exc:  # delivered to the awaiting task as an exception
-            payload, setter = exc, future.set_exception
-        else:
-            payload, setter = result, future.set_result
-        try:
-            loop.call_soon_threadsafe(_deliver, setter, payload)
-        except RuntimeError:  # event loop already closed (process exiting)
-            pass
-
-    threading.Thread(target=_target, name="neo4j-reconnect", daemon=True).start()
-    return future
-
-
-async def _reconnect_until_connected(client, interval: float = _RECONNECT_INTERVAL_SEC) -> None:
-    """Retry ``client.connect()`` off the event loop until it succeeds (cancelled on shutdown)."""
-    global _reconnect_in_progress
-    while True:
-        _reconnect_in_progress = True
-        try:
-            ok = await _run_in_daemon_thread(client.connect)
-        except asyncio.CancelledError:
-            raise  # the flag stays True: the worker may still touch the driver
-        except Exception as exc:  # the driver already logged; keep retrying
-            ok = False
-            logger.warning("Neo4j reconnect attempt failed: %s", exc)
-        _reconnect_in_progress = False
-        if ok:
-            logger.info("[OK] Connected to Neo4j (startup connection had failed)")
-            return
-        await asyncio.sleep(interval)
-
-
 def _require_neo4j() -> None:
     """Raise 503 unless the Neo4j client is connected and no connect attempt is in flight.
     Never blocks: reconnection is the lifespan's background task."""
-    client = neo4j_client
-    if client is None or _reconnect_in_progress or not client.is_connected():
+    if not _neo4j.usable(neo4j_client):
         raise HTTPException(status_code=503, detail="Neo4j not connected")
 
 
@@ -907,7 +832,7 @@ async def health():
     """
     global neo4j_client
 
-    if neo4j_client is None or _reconnect_in_progress:
+    if neo4j_client is None or _neo4j.attempt_in_flight:
         # No client, or a background connect attempt is assigning/closing the driver right now.
         neo4j_ok = False
     else:
@@ -2812,7 +2737,7 @@ async def admin_query(
         # slips through the keyword check.
         with neo4j_client.driver.session(default_access_mode="READ") as session:
             result = session.run(query.cypher, **query.parameters, timeout=_NEO4J_QUERY_TIMEOUT)
-            records = [dict(r) for r in result]
+            records = [{key: _jsonable(value) for key, value in dict(r).items()} for r in result]
             return {"results": records, "count": len(records)}
 
     except Exception as e:
@@ -2824,24 +2749,42 @@ async def admin_query(
 # ============================================================================
 
 
+# The words ``_parse_natural_language`` knows, looked up in the lower-cased text (2026-12-25). Each was found inside
+# any word, so "description" and "shipping" asked for IP addresses, "factor" and "capture" for actors and "follow" for
+# a low severity. A word another word can hold counts only on its own (or with the endings and field names people
+# write: "ipv4s", "ip_addresses", "apt29", "highest"); the others count anywhere ("subdomains", "cvss_score").
+_ASKS_FOR_CVES = re.compile(r"cve|cvss|vulnerabilit(?:y|ies)")
+_ASKS_FOR_ACTORS = re.compile(
+    r"(?<![a-z])(?:threat)?actor|(?<![a-z])apts?(?![a-z])|(?<![a-z])(?:threat|apt)[ _-]?group"
+)
+_ASKS_FOR_IPS = re.compile(r"(?<![a-z])ip(?:v?[46])?(?:s|addr(?:ess(?:es)?)?)?(?![a-z])")
+_ASKS_FOR_DOMAINS = re.compile(r"domain")
+_ASKS_FOR_HASHES = re.compile(r"hash")
+_ASKS_FOR_INDICATORS = re.compile(r"indicator|malicious")
+_ASKS_FOR_HIGH = re.compile(r"(?<![a-z])high(?!light)|critical")
+_ASKS_FOR_MEDIUM = re.compile(r"medium")
+_ASKS_FOR_LOW = re.compile(r"(?<![a-z])low")
+
+
 def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
     """
     Parse natural language query to Cypher.
 
-    This is a simple keyword-based parser. In production, this would use
-    an LLM or more sophisticated NLP to generate Cypher queries.
+    This is a simple keyword-based parser: a word (``_ASKS_FOR_*``) decides the kind of node, and names in
+    the question are not read. In production, this would use an LLM or more sophisticated NLP to generate
+    Cypher queries.
     """
     query_lower = query.lower()
 
     # CVE/Vulnerability queries
-    if any(kw in query_lower for kw in ["cve", "vulnerability", "cvss"]):
+    if _ASKS_FOR_CVES.search(query_lower):
         base_query = "MATCH (n) WHERE (n:Vulnerability OR n:CVE) AND " + link_tlp.node_served("n") + ""
 
-        if "high" in query_lower or "critical" in query_lower:
+        if _ASKS_FOR_HIGH.search(query_lower):
             base_query += " AND (n.severity IN ['HIGH', 'CRITICAL'] OR n.cvss_score >= 7.0)"
-        elif "medium" in query_lower:
+        elif _ASKS_FOR_MEDIUM.search(query_lower):
             base_query += " AND n.severity = 'MEDIUM'"
-        elif "low" in query_lower:
+        elif _ASKS_FOR_LOW.search(query_lower):
             base_query += " AND n.severity = 'LOW'"
 
         if zone:
@@ -2850,22 +2793,25 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
         return base_query + " RETURN n LIMIT $limit"
 
     # Actor queries
-    if any(kw in query_lower for kw in ["actor", "apt", "threat group", "actor"]):
+    if _ASKS_FOR_ACTORS.search(query_lower):
         base_query = "MATCH (n:ThreatActor) WHERE " + link_tlp.node_served("n") + ""
         if zone:
             base_query += " AND $zone IN n.zone"
         return base_query + " RETURN n LIMIT $limit"
 
     # Indicator queries
-    if any(kw in query_lower for kw in ["indicator", "ip", "domain", "hash", "malicious"]):
+    if any(
+        words.search(query_lower)
+        for words in (_ASKS_FOR_INDICATORS, _ASKS_FOR_IPS, _ASKS_FOR_DOMAINS, _ASKS_FOR_HASHES)
+    ):
         base_query = "MATCH (n:Indicator)"
 
-        if "ip" in query_lower:
+        if _ASKS_FOR_IPS.search(query_lower):
             # Both address families: the sync types IPv6 addresses ``ipv6`` (2026-10).
             base_query += " WHERE n.indicator_type IN ['ipv4', 'ipv6'] AND " + link_tlp.node_served("n") + ""
-        elif "domain" in query_lower:
+        elif _ASKS_FOR_DOMAINS.search(query_lower):
             base_query += " WHERE n.indicator_type = 'domain' AND " + link_tlp.node_served("n") + ""
-        elif "hash" in query_lower:
+        elif _ASKS_FOR_HASHES.search(query_lower):
             base_query += " WHERE n.indicator_type = 'hash' AND " + link_tlp.node_served("n") + ""
         else:
             base_query += " WHERE " + link_tlp.node_served("n") + ""
