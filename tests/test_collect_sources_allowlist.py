@@ -8,7 +8,6 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from collector_allowlist import (  # noqa: E402
-    COLLECT_SOURCES_CANONICAL,
     collect_sources_allowlist_from_env,
     is_collector_enabled_by_allowlist,
 )
@@ -47,11 +46,6 @@ def test_subset_allowlist(monkeypatch):
 def test_case_insensitive(monkeypatch):
     monkeypatch.setenv("EDGEGUARD_COLLECT_SOURCES", "OTX, NVD")
     assert collect_sources_allowlist_from_env() == frozenset({"otx", "nvd"})
-
-
-def test_virustotal_enrich_in_canonical():
-    assert "virustotal_enrich" in COLLECT_SOURCES_CANONICAL
-    assert "virustotal" in COLLECT_SOURCES_CANONICAL
 
 
 def test_unknown_tokens_dropped_fail_open(monkeypatch):

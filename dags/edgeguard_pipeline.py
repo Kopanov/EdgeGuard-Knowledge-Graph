@@ -70,8 +70,7 @@ Core Intelligence:
 ✅ mitre_collector.py - ATT&CK framework (daily)
 
 VirusTotal:
-✅ vt_collector.py - NEW: VirusTotal → MISP (4 hours)
-✅ virustotal_collector.py - Enrichment collector (daily)
+✅ vt_collector.py - VirusTotal → MISP (4 hours)
 
 IP Reputation:
 ✅ abuseipdb_collector.py - NEW: AbuseIPDB blacklist (daily)
@@ -1329,21 +1328,12 @@ def run_cisa_ics_collection(**context):
 
 
 def run_vt_collection(**context):
-    """Run NEW VirusTotal collector (vt_collector.py) with metrics."""
+    """Run VirusTotal collector (vt_collector.py) with metrics."""
     from collectors.misp_writer import MISPWriter
     from collectors.vt_collector import VTCollector
 
     limit = get_effective_limit("virustotal")
     return run_collector_with_metrics("virustotal", VTCollector, MISPWriter(), limit=limit)
-
-
-def run_virustotal_enrichment_collection(**context):
-    """Run VirusTotal enrichment collector with metrics."""
-    from collectors.misp_writer import MISPWriter
-    from collectors.virustotal_collector import VirusTotalCollector
-
-    limit = get_effective_limit("virustotal")
-    return run_collector_with_metrics("virustotal_enrich", VirusTotalCollector, MISPWriter(), limit=limit)
 
 
 def run_abuseipdb_collection(**context):

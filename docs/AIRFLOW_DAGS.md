@@ -239,7 +239,7 @@ Every baseline, a 7-day smoke run or the 730-day run, additive or fresh, runs th
 | NVD | `NVDCollector` | `nvd_collector.py` | `detect_zones_from_item()` + CVE description + flattened CPE criteria (`configurations_to_zone_text`) |
 | CISA KEV | `CISACollector` | `cisa_collector.py` | Keyword-based |
 | MITRE ATT&CK | `MITRECollector` | `mitre_collector.py` | N/A (TTPs) |
-| VirusTotal | `VTCollector` | `vt_collector.py` | Scheduled on `edgeguard_medium_freq` (`virustotal_collector.py` / `VirusTotalCollector` exists for optional enrichment — not on a default DAG) |
+| VirusTotal | `VTCollector` | `vt_collector.py` | Scheduled on `edgeguard_medium_freq` |
 | AbuseIPDB | `AbuseIPDBCollector` | `abuseipdb_collector.py` | Confidence-based |
 | ThreatFox | `ThreatFoxCollector` | `global_feed_collector.py` | Malware family |
 | URLhaus | `URLhausCollector` | `global_feed_collector.py` | Tags |
@@ -694,7 +694,7 @@ Cost of one check: OTX and NVD requests are outside any quota; VirusTotal one lo
 
 **Other optional HTTP feeds** (no API key required, but if the upstream returns **401/403**, the task **skips** instead of failing): **NVD** (`nvd_auth_denied`; a rejected `NVD_API_KEY` is HTTP 404 and **fails** the task with `NVD rejected NVD_API_KEY`), **CISA KEV** (`cisa_auth_denied`), **MITRE** (`mitre_auth_denied`, e.g. GitHub), **Feodo** (`feodo_auth_denied`; `feodo_circuit_breaker_open`; outages → `transient_external_error`), **SSL Blacklist** (`sslbl_auth_denied`; `sslbl_circuit_breaker_open`; outages → `transient_external_error`).
 
-**Collector allowlist (`EDGEGUARD_COLLECT_SOURCES`):** Optional comma-separated list of which collectors may run (e.g. `otx,nvd,cisa,mitre`). **Unset or empty** → all collectors run (subject to optional-key skips above). **`none`**, **`-`**, or **`0`** alone → no external collectors run; each collection task **succeeds** with **`skipped: true`** and **`skip_reason_class=collector_disabled_by_config`**. Unknown names are **logged and ignored**; if no valid names remain, behavior matches **unset** (fail-open). Applies to **Airflow** (`run_collector_with_metrics`) and [`run_pipeline.py`](../src/run_pipeline.py) (same canonical source keys as scheduled tasks, including both `virustotal` and `virustotal_enrich`). Implementation: [`src/collector_allowlist.py`](../src/collector_allowlist.py).
+**Collector allowlist (`EDGEGUARD_COLLECT_SOURCES`):** Optional comma-separated list of which collectors may run (e.g. `otx,nvd,cisa,mitre`). **Unset or empty** → all collectors run (subject to optional-key skips above). **`none`**, **`-`**, or **`0`** alone → no external collectors run; each collection task **succeeds** with **`skipped: true`** and **`skip_reason_class=collector_disabled_by_config`**. Unknown names are **logged and ignored**; if no valid names remain, behavior matches **unset** (fail-open). Applies to **Airflow** (`run_collector_with_metrics`) and [`run_pipeline.py`](../src/run_pipeline.py) (same canonical source keys as scheduled tasks). Implementation: [`src/collector_allowlist.py`](../src/collector_allowlist.py).
 
 ### MISP → Neo4j Sync Issues
 
@@ -761,6 +761,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; in `EDGEGUARD_COLLECT_SOURCES` it is an unknown name.
 - 2026-12-25 — The enrichment and postcheck tasks fail when Neo4j refuses the connection; the MISP preflight takes only a JSON answer.
 - 2026-12-24 — Airflow 3.3.2 → 3.4.1: two advisories of the connections API are fixed only there. The base image is Debian 13; no package of the base is upgraded in the image any more. New: how to upgrade the metadata database and the database driver. `scripts/preflight_ci.sh` loads the DAGs again (it stopped at that step on Airflow 3.3).
 - 2026-12-24 — The sync writes no links itself any more, so it has no relationship batches and no `relationships_failed` count.

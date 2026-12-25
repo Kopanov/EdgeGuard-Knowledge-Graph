@@ -268,7 +268,6 @@ def test_paged_fetch_shortfall_alert_reads_the_sync_gauge():
 # source.
 _JOB_LABELS = {
     "misp_to_neo4j": None,  # the MISP → Neo4j sync (edgeguard_last_success_timestamp, failures)
-    "virustotal_enrich": "virustotal",  # VirusTotal's re-enrichment of hashes already in MISP
 }
 # Collector modules no DAG task runs (docs/DATA_SOURCES.md: placeholders).
 _PLACEHOLDER_COLLECTORS = {"energy_placeholder", "healthcare_placeholder"}

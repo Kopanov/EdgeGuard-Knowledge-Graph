@@ -366,7 +366,7 @@ compiler (`src/link_compiler.py`); every uuid is stamped at write time.
 | nvd | NVD | Vulnerability DB | nvd_collector.py |
 | cisa_kev | CISA KEV | Advisory | cisa_collector.py |
 | mitre_attck | MITRE ATT&CK | Framework | mitre_collector.py |
-| virustotal | VirusTotal | Threat Intel | `vt_collector.py` (scheduled, `edgeguard_medium_freq`); `virustotal_collector.py` (`run_pipeline.py` collector `virustotal_enrich` only — no DAG task) |
+| virustotal | VirusTotal | Threat Intel | `vt_collector.py` (scheduled, `edgeguard_medium_freq`) |
 | abuseipdb | AbuseIPDB | IP Reputation | abuseipdb_collector.py |
 | feodo_tracker | Feodo Tracker | Threat Intel | finance_feed_collector.py |
 | ssl_blacklist | SSL Blacklist | Threat Intel | finance_feed_collector.py |
@@ -400,7 +400,6 @@ See [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md) for detailed 
 | `src/collectors/mitre_collector.py` | MITRE ATT&CK collector |
 | `src/collectors/abuseipdb_collector.py` | AbuseIPDB blacklist collector (one request per run, daily cache) |
 | `src/collectors/vt_collector.py` | VirusTotal — primary `VTCollector` used by medium-freq DAG |
-| `src/collectors/virustotal_collector.py` | VirusTotal — `VirusTotalCollector`, CLI / on-demand enrichment (not scheduled) |
 | `src/collectors/finance_feed_collector.py` | Feodo, SSL Blacklist collectors |
 | `src/collectors/global_feed_collector.py` | URLhaus, ThreatFox, MalwareBazaar collectors |
 | `src/collectors/cisa_ics_collector.py` | CISA ICS advisories (CSAF 2.0), on by default (`EDGEGUARD_ENABLE_CISA_ICS`) |
@@ -540,6 +539,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The older VirusTotal module (`virustotal_collector.py`), which no DAG ran, is removed.
 - 2026-12-25 — The GraphQL API connects to a Neo4j that starts after it.
 - 2026-12-24 — The sync writes no links itself any more: `EDGEGUARD_REL_BATCH_SIZE` and the relationship batches are gone. `EMPLOYS_TECHNIQUE` starts at an actor only.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).

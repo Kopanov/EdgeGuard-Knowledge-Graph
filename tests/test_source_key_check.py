@@ -349,10 +349,9 @@ def test_the_switch_disables_every_request(http, monkeypatch, value) -> None:
     assert http.calls == [] and skc.exit_code(statuses) == 0
 
 
-def test_virustotal_is_probed_when_only_its_second_collector_is_allowed(http, monkeypatch) -> None:
-    """``virustotal`` and ``virustotal_enrich`` use the same key."""
+def test_virustotal_is_probed_only_when_its_collector_is_allowed(http, monkeypatch) -> None:
     _set_key(monkeypatch, "virustotal")
-    monkeypatch.setenv("EDGEGUARD_COLLECT_SOURCES", "virustotal_enrich")
+    monkeypatch.setenv("EDGEGUARD_COLLECT_SOURCES", "virustotal")
     http.answers[URLS["virustotal"]] = _Response(200, {})
     assert _one("virustotal").status == skc.VALID
     monkeypatch.setenv("EDGEGUARD_COLLECT_SOURCES", "otx")

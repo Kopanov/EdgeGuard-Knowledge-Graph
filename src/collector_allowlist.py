@@ -23,7 +23,6 @@ COLLECT_SOURCES_CANONICAL: FrozenSet[str] = frozenset(
         "cisa",
         "mitre",
         "virustotal",
-        "virustotal_enrich",
         "abuseipdb",
         "threatfox",
         "urlhaus",

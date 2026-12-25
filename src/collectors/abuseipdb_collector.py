@@ -252,9 +252,8 @@ class AbuseIPDBCollector:
             # not "no data today". Raise so ``collect()`` reports the task as
             # failed and Airflow retries it, rather than silently returning
             # ``count=0 success=True``. Matches the surface-failure contract
-            # of virustotal_collector.py and global_feed_collector.py, which
-            # both call ``response.raise_for_status()`` in the equivalent
-            # code path.
+            # of global_feed_collector.py, which calls
+            # ``response.raise_for_status()`` in the equivalent code path.
             logger.warning(f"AbuseIPDB API error: {response.status_code} - {response.text[:200]}")
             raise requests.exceptions.HTTPError(
                 f"AbuseIPDB {response.status_code} after inner retries",
