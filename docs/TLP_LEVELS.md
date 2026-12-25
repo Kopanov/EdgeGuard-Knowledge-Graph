@@ -161,6 +161,7 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 ## Limits
 
 - **A value can outlive its record.** When a record is made stricter or deleted while its node keeps another open record, the sources, sectors, ids and links follow at once. A single value it gave (a description, a score) stays until a source writes that value again. ATT&CK's technique and software lists are the exception: they go at once.
+- **A node outlives its last record.** When the last record of a value is deleted in MISP, its node stays in the database, closed: at least amber, without the values its records gave, and no API or export serves it. A graph built from scratch does not have it.
 - **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
 - **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
 - **The date a value came in is EdgeGuard's own.** `first_imported_at` says when EdgeGuard first had the value, from any record. When that record was restricted and an open one came later, the date stays, and the `first_seen` of an open campaign with that indicator can be as early as it. No answer says which record it was.
@@ -184,8 +185,9 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — Limits: a node outlives its last record.
 - 2026-12-24 — First version.

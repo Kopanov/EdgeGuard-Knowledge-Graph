@@ -799,4 +799,5 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.21.0.0/16
+        # Another project's network can already have this range (Docker: "Pool overlaps"): set a free one.
+        - subnet: ${EDGEGUARD_DOCKER_SUBNET:-172.21.0.0/16}

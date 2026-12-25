@@ -50,7 +50,7 @@ The dependency of an item is one of:
 | Alert delivery | partner | — |
 
 - **External access to the APIs.** Docker Compose publishes REST (8000) and GraphQL (4001) on host loopback only, and the repository ships no TLS endpoint or reverse proxy. The APIs accept one shared `EDGEGUARD_API_KEY` and apply a CORS allowlist and per-address rate limits; they do not take the client address from a proxy's forwarding headers, so behind a proxy every client shares one rate limit. Missing: a TLS reverse proxy with an IP allowlist and a hostname, which belong to the deployment; per-partner API keys with rotation and per-key limits; rate limits by the client address a trusted proxy forwards.
-- **Alert delivery.** `prometheus/alertmanager.yml` reads the Slack webhook from `prometheus/secrets/slack_api_url` and routes the critical and the collector alerts to Slack, the circuit-breaker alerts to PagerDuty and every other alert to the default e-mail receiver. Its e-mail receivers (`edgeguard.local` addresses, `localhost:587`) and its PagerDuty `service_key` (an unrendered template, which Alertmanager reads literally) are placeholders, and the preflight check `[7b]` fails until the file is rendered. Missing: a receiver the operator chooses and a test alert that reaches a person; reading the PagerDuty key and the SMTP password from files, which Alertmanager supports, would remove the template. The watchdog rule is listed under [Operational guardrails](#operational-guardrails).
+- **Alert delivery.** `prometheus/alertmanager.yml` reads the Slack webhook from `prometheus/secrets/slack_api_url` and routes the critical and the collector alerts to Slack, the circuit-breaker alerts to PagerDuty and every other alert to the default e-mail receiver. Its e-mail receivers (`edgeguard.local` addresses, `localhost:587`) and its PagerDuty `service_key` (an unrendered template, which Alertmanager reads literally) are placeholders, and where Alertmanager runs the preflight check `[7b]` fails until the file is rendered. Missing: a receiver the operator chooses and a test alert that reaches a person; reading the PagerDuty key and the SMTP password from files, which Alertmanager supports, would remove the template. The watchdog rule is listed under [Operational guardrails](#operational-guardrails).
 
 ---
 
@@ -198,7 +198,6 @@ Defects found in the code; each is fixed in its own change.
 - `src/edgeguard.py` (`cmd_preflight`): the circuit-breaker check reads the breakers of the CLI process only, so it always passes.
 - `src/edgeguard.py` and `pyproject.toml`: describe `edgeguard monitor` as a real-time or live display; it prints one snapshot.
 - `Makefile` (`lint`, `type-check`, `test`, `ci`): run `python3` from `PATH`, so `make ci` after `./install.sh --python --dev` uses the system interpreter unless `.venv` is activated.
-- `scripts/preflight_baseline.sh` (check `[11]`, part c): runs `.venv/bin/python`; without the repository's `.venv` it reports the three critical-chain tasks as missing `retries=0`.
 - `dags/edgeguard_pipeline.py`: the module docstring lists the energy and healthcare placeholders among the collectors.
 - `src/collectors/energy_feed_collector.py` and `src/collectors/healthcare_feed_collector.py`: the module docstrings call public sources "already working" and "actively collected", and the skip reasons say the sector advisories are collected by `cisa_collector`; CISA's ICS advisories come from the `cisa_ics` collector, which is on by default.
 - `src/metrics.py` (`PipelineMetrics`): nothing records a run, so `edgeguard stats` shows no pipeline summary and `src/health_check.py` always reports the last pipeline run as "Never".
@@ -219,6 +218,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — Preflight: the entry about check `[11]` without `.venv` is gone (it needs none now), and `[7b]` fails only where Alertmanager runs.
 - 2026-12-25 — CI safety net: CI checks the alert rules and the Alertmanager configuration, and the coverage floor is 88% over all of `src/`; unit tests of the rules stay planned. The older VirusTotal module is removed.
 - 2026-12-24 — The DAG parse step of `scripts/preflight_ci.sh` works on Airflow 3.4, and the unit tests run it: removed from the known defects, and the planned DagBag check narrowed to the built image.
 - 2026-12-24 — The items on a campaign's TLP level and on its stamps are done.

@@ -65,6 +65,7 @@ The repo **`install.sh`** defaults to **path A** when Docker Compose v2 is avail
 - **Docker** + **Docker Compose v2** (`docker compose`, not legacy `docker-compose` only)
 - **Git** (or a release tarball — see § 7)
 - A running **MISP** instance (URL + auth key your org provides)
+- Free on the host: the ports 7474, 7687, 8000, 8001, 4001 and 8082 (monitoring: 3000, 9090 and 9093), the container names `edgeguard_*` (a stopped container keeps its name), and the Docker address ranges `172.21.0.0/16` and `172.20.0.0/16`. When another Docker network has one of the two ranges, set `EDGEGUARD_DOCKER_SUBNET` or `EDGEGUARD_MONITORING_SUBNET` in `.env` to a free one
 - **Tiny dev / smoke test:** ~**8 GB+ RAM** is enough.
 - **Full 730d baseline** (the baseline loaded on 2026-10-16 has about 550K nodes and 2.7M relationships): Neo4j alone wants **12 GB heap + 8 GB pagecache** under load (8 GB transaction limit, ~25 GB typical RSS, 32 GB container limit — the baseline-capable profile of [`DOCKER_SETUP_GUIDE.md`](DOCKER_SETUP_GUIDE.md)). With the Airflow limit of **12 GB** (`AIRFLOW_MEMORY_LIMIT=12g`), its Postgres' 2 GB and the API and GraphQL services' 512 MB each, the container limits add up to about **47 GB**, so plan **~48 GB host RAM** (more if MISP or the monitoring stack runs on the same host). On a smaller host, use DOCKER_SETUP_GUIDE's smaller option (8 GB heap, ~21 GB typical RSS, 28 GB container limit). See [`DOCKER_SETUP_GUIDE.md`](DOCKER_SETUP_GUIDE.md) "Recommended Neo4j memory profiles" + [`MEMORY_TUNING.md`](MEMORY_TUNING.md).
 
@@ -101,7 +102,7 @@ Edit **`.env`** before the first start: Neo4j takes its password from **`NEO4J_P
 | **`EDGEGUARD_SSL_VERIFY=false`** | Only if MISP uses a **private CA** / self-signed cert **and** you accept the risk in dev. **`SSL_VERIFY=false`** works only as a **fallback** when **`EDGEGUARD_SSL_VERIFY`** is unset/blank. Only `false`, `0`, `no` or `off` (any case) turns verification off; any other value keeps it on, with a warning. **`SSL_CERT_VERIFY`** is ignored by EdgeGuard. On the Compose stack **`EDGEGUARD_SSL_VERIFY`** is always set (default `true`), so only **`EDGEGUARD_SSL_VERIFY`** takes effect there. |
 
 **MISP in Docker on another compose network?**  
-Airflow and collectors resolve **`MISP_URL`** from **inside** containers. `localhost` on the host ≠ MISP inside another stack. Use a **shared Docker network** or hostname both stacks know. Details: [MISP_SOURCES.md](MISP_SOURCES.md) § *MISP not reachable*, [ENVIRONMENTS.md](ENVIRONMENTS.md).
+Airflow and collectors resolve **`MISP_URL`** from **inside** containers. `localhost` on the host ≠ MISP inside another stack. Use a **shared Docker network** or hostname both stacks know. On **Docker Desktop**, when MISP publishes a port on the same machine, `https://host.docker.internal:<port>` reaches it (with `EDGEGUARD_SSL_VERIFY=false` when its certificate is self-signed). Details: [MISP_SOURCES.md](MISP_SOURCES.md) § *MISP not reachable*, [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
 **Apache vhost / `Host` header:** If MISP only answers for a specific name, set **`EDGEGUARD_MISP_HTTP_HOST`** (no `https://`).
 
@@ -303,10 +304,11 @@ Follow the **same operator path** as at the top of this guide:
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — What must be free on the host (ports, container names, address ranges), and how a container reaches a MISP on the same Docker Desktop.
 - 2026-12-24 — Airflow 3.4.1.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-11-06 — Airflow extra: `apache-airflow[postgres]~=3.3.2` (`~=3.3` admitted 3.4).

@@ -71,7 +71,7 @@ are the only ones. Specifically:
 * `[5] 5 scheduled DAGs PAUSED, none with a running run` (an unpaused DAG is a warning, a failure under STRICT=1: the baseline lock makes scheduled tasks skip when they start, and pausing stops new tasks and retries. A running run of one of the 5 DAGs is a failure: pausing does not stop a task that is already running, and a `run_neo4j_sync` attempt can last up to `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`. Running runs that cannot be queried are a warning)
 * `[6] Airflow worker RAM ≥ 4 GB`
 * `[7] Prometheus alerts.yml parses + ≥ 11 rules loaded`
-* `[7b] alertmanager.yml has no placeholder / un-rendered ${...} pager key`
+* `[7b] alertmanager.yml has no placeholder / un-rendered ${...} pager key` (a failure where Alertmanager runs, which the Compose profile `alerts` starts; without Alertmanager a warning, so STRICT=1 passes only with a rendered file)
 * `[8] no stale baseline_lock sentinel`
 * `[9] kill-switch env vars` — `EDGEGUARD_DISABLE_MERGE_COUNTER_INSPECTION`
   unset (a warning when it is set)
@@ -807,6 +807,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — Preflight `[7b]` fails only where Alertmanager runs; elsewhere it warns.
 - 2026-12-25 — `no_composite_actor_names` judges by the rule the sync names actors with, so a company name with its legal form no longer fails.
 - 2026-12-25 — `attribution_from_single_actor_reports` does not count an actor left without a source among the actors a pulse names, unless one of its names leads to another actor of the graph.
 - 2026-12-24 — Item [6]: Airflow 3.4.1.

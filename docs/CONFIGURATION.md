@@ -378,6 +378,8 @@ Set on the `airflow` service of `docker-compose.yml`; a pip-installed Airflow se
 | `AIRFLOW_POSTGRES_USER` | `airflow` | Metadata database user (Compose) |
 | `AIRFLOW_POSTGRES_PASSWORD` | `airflow` | Its password; set a strong one |
 | `AIRFLOW_POSTGRES_DB` | `airflow` | Metadata database name |
+| `EDGEGUARD_DOCKER_SUBNET` | `172.21.0.0/16` | Address range of the application's Docker network. Set another one when a Docker network on the host already has it (`Pool overlaps with other one on this address space`) |
+| `EDGEGUARD_MONITORING_SUBNET` | `172.20.0.0/16` | The same for the monitoring network (`docker-compose.monitoring.yml`) |
 | `AIRFLOW_POSTGRES_MEMORY_LIMIT` | `2g` | Container memory limit of `airflow_postgres` |
 | `EDGEGUARD_COLLECTOR_POOL_SLOTS` | `4` | Slots of the collector pool across all DAGs |
 
@@ -500,6 +502,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — `EDGEGUARD_DOCKER_SUBNET` and `EDGEGUARD_MONITORING_SUBNET`: the address ranges of the two Docker networks can be set.
 - 2026-12-25 — `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` also bounds what the collectors send to MISP.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more. A value still set has no effect.
 - 2026-12-24 — `EDGEGUARD_TRUSTED_MISP_ORG_*` decides which events the sync reads; `EDGEGUARD_MAX_BODY_BYTES` counts the bytes of a chunked request too, and `/admin/query` refuses more than write clauses.

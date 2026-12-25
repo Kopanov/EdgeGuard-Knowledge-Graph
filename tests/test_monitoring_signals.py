@@ -18,6 +18,7 @@ compose deployment do; the listener tests load the plugin through Airflow's own 
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import logging
@@ -524,6 +525,54 @@ def test_dashboard_reads_the_per_label_series_the_sync_records():
         ('edgeguard_neo4j_nodes{zone="all"} - (edgeguard_neo4j_nodes{zone="all"} offset 1d)', "{{label}}")
     ]
     assert panels["Neo4j Total Nodes"] == [("sum(edgeguard_neo4j_nodes)", "Total Nodes")], "zeros add nothing"
+
+
+def _written_metrics() -> tuple[dict, set]:
+    """``({metric name: its variable in metrics_server}, {variables some code writes to})``. A write inside a function
+    counts only when something uses that function: ``metrics_server`` defines recorders nothing calls."""
+    files = [*(_ROOT / "src").rglob("*.py"), *(_ROOT / "dags").glob("*.py"), *(_ROOT / "plugins").glob("*.py")]
+    trees = [ast.parse(path.read_text()) for path in files]
+    names = {
+        node.value.args[0].value: node.targets[0].id
+        for tree in trees
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Call)
+        and node.value.args
+        and isinstance(node.value.args[0], ast.Constant)
+        and str(node.value.args[0].value).startswith("edgeguard_")
+    }
+    used = {
+        node.id if isinstance(node, ast.Name) else node.attr
+        for tree in trees
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+    }
+    written = set()
+    for tree in trees:
+        for top in tree.body:
+            if isinstance(top, ast.FunctionDef) and top.name not in used:
+                continue
+            for node in ast.walk(top):
+                if isinstance(node, ast.Attribute) and node.attr in {"labels", "inc", "dec", "set", "observe"}:
+                    if isinstance(node.value, (ast.Name, ast.Attribute)):
+                        written.add(node.value.id if isinstance(node.value, ast.Name) else node.value.attr)
+    return names, written
+
+
+def test_every_dashboard_query_reads_a_metric_some_code_writes():
+    """A panel on a metric nothing writes is empty for ever and looks like a fault of the installation."""
+    names, written = _written_metrics()
+    assert names["edgeguard_misp_events_total"] in written, "premise: a metric that is written is recognised"
+    assert names["edgeguard_misp_attributes_total"] not in written, "premise: so is one that is only defined"
+    text = (_ROOT / "grafana" / "dashboards" / "edgeguard-overview.json").read_text()
+    queries = [e for e in re.findall(r'"expr": "((?:[^"\\]|\\.)*)"', text) if "edgeguard_" in e]
+    assert len(queries) >= 15
+    read = {
+        re.sub(r"_(bucket|sum|count)$", "", name) for query in queries for name in re.findall(r"edgeguard_\w+", query)
+    }
+    assert {name for name in read if names.get(name) not in written} == set()
 
 
 # ---------------------------------------------------------------------------

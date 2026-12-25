@@ -8,6 +8,8 @@ mixes the old data with the new.
 from __future__ import annotations
 
 import importlib.util
+import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -274,3 +276,29 @@ def test_the_daily_sync_stops_at_its_failed_task(dag_module, failed):
     after = order[order.index(failed) + 1 :]
     assert {states[task_id] for task_id in after} == {"upstream_failed"}
     assert states["check_neo4j_quality"] == "upstream_failed"
+
+
+def test_the_last_lines_of_a_baseline_name_the_schedules_the_dags_have(dag_module):
+    """The operator unpauses the scheduled DAGs by this text; it once said that they were running already."""
+    done = subprocess.run(
+        ["bash", "-c", dag_module.baseline_complete.bash_command],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    said = dict(re.findall(r"- (edgeguard_\w+)\s+runs (every \d+\w+|at \d\d:\d\d UTC)", done.stdout))
+    words = {
+        "*/30 * * * *": "every 30min",
+        "0 */4 * * *": "every 4h",
+        "0 */8 * * *": "every 8h",
+        "0 2 * * *": "at 02:00 UTC",
+        "0 3 * * *": "at 03:00 UTC",
+    }
+    scheduled = {
+        dag.dag_id: words[str(dag.schedule)]
+        for dag in (value for value in vars(dag_module).values() if isinstance(value, dag_module.DAG))
+        if dag.schedule
+    }
+    assert len(scheduled) == 5 and said == scheduled
+    assert "Unpause the scheduled DAGs" in done.stdout and "now active" not in done.stdout

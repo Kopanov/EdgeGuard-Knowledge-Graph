@@ -728,7 +728,7 @@ docker compose -f docker-compose.yml -f docker-compose.monitoring.yml --profile 
 Slack delivery fails and is logged, and the other receivers are unaffected. The e-mail receivers
 (`smtp_smarthost: localhost:587`, `*@edgeguard.local`) and the PagerDuty key
 (`${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}`, refused by `scripts/preflight_baseline.sh` check [7b]
-until it is rendered) are placeholders to replace for a deployment.
+until it is rendered, a warning where Alertmanager does not run) are placeholders to replace for a deployment.
 
 ### Reloading Prometheus after editing `alerts.yml`
 
@@ -782,7 +782,10 @@ groups:
 
 2. Check Prometheus targets:
    - Open http://localhost:9090/targets
-   - Ensure `edgeguard` target is UP
+   - Ensure the `edgeguard` target is UP. `node-exporter` and `cadvisor` are DOWN unless the stack
+     was started with `--profile host-monitoring` (Linux hosts). While they are down, the host disk alerts
+     (`EdgeGuardDiskFree15Pct`, `EdgeGuardDiskFree5Pct`, `EdgeGuardInodesFree10Pct`) and
+     `EdgeGuardContainerRestartLoop` cannot fire: watch the disk space of the host by hand
 
 3. Check Prometheus can reach the server:
    ```bash
@@ -884,6 +887,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — The dashboard has no panel or query on a metric nothing writes (`edgeguard_misp_attributes_total`, `edgeguard_dag_run_duration_seconds`); which targets are down by design.
 - 2026-12-25 — Source label values: the job `virustotal_enrich` is gone with the older VirusTotal module.
 - 2026-12-24 — Gauge `edgeguard_sync_events_untrusted_creator`; the example alert on impersonated events reads it (it read `edgeguard_source_truthful_creator_rejected_total`).
 - 2026-12-24 — The gauges `edgeguard_sync_record_entries`, `edgeguard_sync_record_retraction_errors` and `edgeguard_sync_events_incomplete`, with the alerts `EdgeGuardSyncRetractionFailed` and `EdgeGuardSyncEventsIncomplete`.

@@ -5175,12 +5175,13 @@ baseline_complete = BashOperator(
         echo "Finished at: $(date)"
         echo ""
         echo "Next steps:"
-        echo "  - Incremental cron DAGs are now active"
+        echo "  - Run the acceptance check (scripts/verify_fresh_baseline.py)"
+        echo "  - Unpause the scheduled DAGs that were paused for the baseline:"
         echo "  - edgeguard_pipeline    runs every 30min (OTX)"
         echo "  - edgeguard_medium_freq runs every 4h   (CISA, VT)"
         echo "  - edgeguard_low_freq    runs every 8h   (NVD)"
-        echo "  - edgeguard_daily       runs at 02:00   (all daily feeds)"
-        echo "  - edgeguard_neo4j_sync  runs every 3d   (MISP→Neo4j+Enrich)"
+        echo "  - edgeguard_daily       runs at 02:00 UTC (all daily feeds)"
+        echo "  - edgeguard_neo4j_sync  runs at 03:00 UTC (MISP→Neo4j+Enrich)"
         echo "=========================================="
     """,
     execution_timeout=timedelta(minutes=5),
