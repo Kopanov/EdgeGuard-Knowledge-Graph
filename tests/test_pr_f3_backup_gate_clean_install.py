@@ -33,26 +33,26 @@ to a single PR with a clear audit-trail back to Issue #58.
 from __future__ import annotations
 
 import logging
-import sys
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, "src")
-
 
 @pytest.fixture(autouse=True)
-def _airflow_ready(monkeypatch):
-    """The Airflow check before the trigger passes without a request (it has its own tests in
-    ``tests/test_baseline_trigger_gate.py``). The ``MagicMock`` args of this file would otherwise switch on
-    ``--skip-airflow-check`` and send real requests to the Airflow the environment names."""
+def trigger(monkeypatch):
+    """The trigger of the baseline DAG, recorded instead of sent: a gate that lets a wipe through is a recorded
+    call here and never a run on the Airflow of this machine. The Airflow check before it passes without a
+    request (its own tests are in ``tests/test_baseline_trigger_gate.py``)."""
     import edgeguard
 
+    sent = MagicMock(return_value=(0, "run-1"))
+    monkeypatch.setattr(edgeguard, "_trigger_baseline_dag", sent)
     monkeypatch.setattr(edgeguard, "_baseline_trigger_gate", lambda **kwargs: None)
+    return sent
 
 
-def _make_state(*, neo4j_count: int, misp_count: int):
+def _make_state(*, neo4j_count: int, misp_count: int, checkpoint_count: int = 0):
     """Build a ``BaselineState`` with all probes 'reachable' so the
     pre-flight (``state.all_reachable``) gate doesn't short-circuit
     before the backup-gate logic we're testing."""
@@ -63,7 +63,7 @@ def _make_state(*, neo4j_count: int, misp_count: int):
         neo4j_ok=True,
         misp_count=misp_count,
         misp_ok=True,
-        checkpoint_count=0,
+        checkpoint_count=checkpoint_count,
         checkpoint_ok=True,
     )
 
@@ -95,25 +95,22 @@ def _make_args(**overrides):
 class TestCleanInstallAutoSkip:
     """Empty graph + no backup timestamp → gate auto-skips, INFO log fires."""
 
-    def test_empty_graph_no_timestamp_auto_skips_gate(self, monkeypatch, caplog):
+    @pytest.mark.parametrize("checkpoint_count", [0, 7], ids=["no-checkpoint", "leftover-checkpoints"])
+    def test_empty_graph_no_timestamp_auto_skips_gate(self, monkeypatch, caplog, trigger, checkpoint_count):
+        """Checkpoints are cursors, not data: leftover ones do not turn an empty install into one that needs a backup."""
         import edgeguard
 
         monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
-        empty = _make_state(neo4j_count=0, misp_count=0)
+        empty = _make_state(neo4j_count=0, misp_count=0, checkpoint_count=checkpoint_count)
 
         with (
             patch("baseline_clean.probe_baseline_state", return_value=empty),
-            patch("edgeguard._trigger_baseline_dag", return_value=(0, "run-1")),
             caplog.at_level(logging.INFO, logger="edgeguard"),
         ):
             ret = edgeguard.cmd_fresh_baseline(_make_args())
 
-        # The gate must NOT fail with exit 2 (no backup) — the auto-skip
-        # path is the whole point of this PR. Any exit code that is NOT 2
-        # means the gate didn't reject (the actual numeric exit depends on
-        # the airflow-trigger mock and confirmation-prompt path; this
-        # assertion is contract, not implementation).
-        assert ret != 2, f"clean install must not be blocked by backup gate; got exit {ret}"
+        assert ret == 0, f"clean install must not be blocked by backup gate; got exit {ret}"
+        trigger.assert_called_once()
 
         # The structured log entry MUST surface the auto-skip reason so
         # operators can grep for it later when wondering "why did the gate
@@ -136,7 +133,6 @@ class TestCleanInstallAutoSkip:
 
         with (
             patch("baseline_clean.probe_baseline_state", return_value=empty),
-            patch("edgeguard._trigger_baseline_dag", return_value=(0, "run-1")),
             caplog.at_level(logging.DEBUG, logger="edgeguard"),
         ):
             edgeguard.cmd_fresh_baseline(_make_args())
@@ -153,38 +149,23 @@ class TestCleanInstallAutoSkip:
 class TestPopulatedGraphStillEnforces:
     """Non-empty graph + no backup timestamp → gate refuses (current behavior)."""
 
-    def test_neo4j_has_data_misp_empty_gate_refuses(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "neo4j_count, misp_count", [(42, 0), (0, 7), (350_000, 8000)], ids=["neo4j-only", "misp-only", "both"]
+    )
+    def test_data_in_either_store_without_a_backup_refuses(self, monkeypatch, capsys, trigger, neo4j_count, misp_count):
+        """Data in one store is enough: the command names the missing backup time and starts no run. A failed
+        trigger also exits 2, so the exit code alone does not show that the gate refused."""
         import edgeguard
 
         monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
-        populated = _make_state(neo4j_count=42, misp_count=0)
+        populated = _make_state(neo4j_count=neo4j_count, misp_count=misp_count)
 
         with patch("baseline_clean.probe_baseline_state", return_value=populated):
             ret = edgeguard.cmd_fresh_baseline(_make_args())
 
-        assert ret == 2, "non-empty Neo4j must still trigger the gate refusal (exit 2)"
-
-    def test_misp_has_data_neo4j_empty_gate_refuses(self, monkeypatch):
-        import edgeguard
-
-        monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
-        populated = _make_state(neo4j_count=0, misp_count=7)
-
-        with patch("baseline_clean.probe_baseline_state", return_value=populated):
-            ret = edgeguard.cmd_fresh_baseline(_make_args())
-
-        assert ret == 2, "non-empty MISP must still trigger the gate refusal (exit 2)"
-
-    def test_both_stores_have_data_gate_refuses(self, monkeypatch):
-        import edgeguard
-
-        monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
-        populated = _make_state(neo4j_count=350_000, misp_count=8000)
-
-        with patch("baseline_clean.probe_baseline_state", return_value=populated):
-            ret = edgeguard.cmd_fresh_baseline(_make_args())
-
+        trigger.assert_not_called()
         assert ret == 2
+        assert "EDGEGUARD_LAST_BACKUP_AT is not set" in capsys.readouterr().err
 
 
 class TestEmptyGraphRecentTimestampPassesThrough:
@@ -202,7 +183,6 @@ class TestEmptyGraphRecentTimestampPassesThrough:
 
         with (
             patch("baseline_clean.probe_baseline_state", return_value=empty),
-            patch("edgeguard._trigger_baseline_dag", return_value=(0, "run-1")),
             # Root-level capture on purpose: the negative assertion below is about a line
             # logged by ``baseline_clean``, not ``edgeguard``. Scoped to "edgeguard" it could
             # never see that line and was vacuous (found 2026-10-10).
@@ -234,7 +214,7 @@ class TestSkipBackupCheckFlagUnchanged:
     PR-F3 must not weaken its WARNING-level audit log just because the
     auto-skip path now also exists."""
 
-    def test_skip_flag_logs_warning_even_on_clean_install(self, monkeypatch, caplog):
+    def test_skip_flag_logs_warning_even_on_clean_install(self, monkeypatch, caplog, capsys):
         import edgeguard
 
         monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
@@ -242,7 +222,6 @@ class TestSkipBackupCheckFlagUnchanged:
 
         with (
             patch("baseline_clean.probe_baseline_state", return_value=empty),
-            patch("edgeguard._trigger_baseline_dag", return_value=(0, "run-1")),
             caplog.at_level(logging.DEBUG, logger="edgeguard"),
         ):
             edgeguard.cmd_fresh_baseline(_make_args(skip_backup_check=True))
@@ -253,8 +232,10 @@ class TestSkipBackupCheckFlagUnchanged:
         assert "auto-skipped on clean install" not in msg, (
             "explicit --skip-backup-check must take precedence over auto-skip"
         )
+        (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "--skip-backup-check passed" in ln]
+        assert "⚠" in line and "bypassing the backup-timestamp gate" in line
 
-    def test_skip_flag_bypasses_gate_when_populated_too(self, monkeypatch):
+    def test_skip_flag_bypasses_gate_when_populated_too(self, monkeypatch, trigger):
         import edgeguard
 
         monkeypatch.delenv("EDGEGUARD_LAST_BACKUP_AT", raising=False)
@@ -262,42 +243,8 @@ class TestSkipBackupCheckFlagUnchanged:
 
         with (
             patch("baseline_clean.probe_baseline_state", return_value=populated),
-            patch("edgeguard._trigger_baseline_dag", return_value=(0, "run-1")),
         ):
             ret = edgeguard.cmd_fresh_baseline(_make_args(skip_backup_check=True))
 
-        # The gate must NOT exit 2 — the bypass flag is the whole point.
-        assert ret != 2, "--skip-backup-check must bypass even on populated installs"
-
-
-# ---------------------------------------------------------------------------
-# Source-pin: the auto-skip branch must be present in cmd_fresh_baseline,
-# AND must use ``state.neo4j_count`` + ``state.misp_count`` (not the
-# ``state.all_zero`` convenience property — checkpoint state is
-# intentionally excluded from this gate).
-# ---------------------------------------------------------------------------
-
-
-class TestAutoSkipSourceContract:
-    def test_auto_skip_branch_uses_neo4j_and_misp_counts_only(self):
-        import inspect
-
-        import baseline_clean
-
-        with open("src/edgeguard.py") as fh:
-            src = fh.read()
-        idx = src.find("def cmd_fresh_baseline(")
-        assert idx > 0
-        end = src.find("\ndef cmd_baseline(", idx)
-        body = src[idx:end]
-        # 2026-12-03: the predicate is the rule shared with the DAG-side gate, applied to the wipe scope.
-        assert "clean_install_skips_backup_gate(state, wipe_scope)" in body
-        # The condition MUST be neo4j_count == 0 AND misp_count == 0,
-        # NOT state.all_zero (which would also gate on checkpoint state
-        # and reintroduce a different friction case).
-        rule = inspect.getsource(baseline_clean.clean_install_skips_backup_gate)
-        assert "state.neo4j_count != 0 or state.misp_count != 0" in rule, (
-            "PR-F3 contract: auto-skip predicate is data-store counts only"
-        )
-        assert "all_zero" not in rule and "checkpoint_count" not in rule
-        assert "auto-skipped on clean install" in body, "structured-log marker required for ops grep"
+        assert ret == 0, "--skip-backup-check must bypass even on populated installs"
+        trigger.assert_called_once()
