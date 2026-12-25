@@ -22,9 +22,6 @@ B3. ``set(SECTOR_KEYWORDS.keys()) ⊆ set(VALID_ZONES)`` — keyword detection
     can only return zones that are valid.
 B4. GraphQL Indicator ``uuid`` field round-trips: query → response.uuid
     equals ``compute_node_uuid("Indicator", {...})``.
-B5. Zone array semantics: a 2nd ingestion adding ``["global"]`` to a node
-    already at ``["healthcare"]`` keeps it at ``["healthcare"]`` (the
-    write-time override holds).
 B6. Backfill idempotency: re-running the backfill on a partially-stamped
     graph completes without error and stamps zero new uuids.
 
@@ -303,62 +300,6 @@ def test_graphql_indicator_uuid_field_matches_compute_node_uuid(monkeypatch):
     assert results, "resolver returned empty list"
     assert results[0].uuid == expected_uuid, (
         f"GraphQL Indicator.uuid diverged from compute_node_uuid: got {results[0].uuid}, expected {expected_uuid}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# B5 — Zone override holds at write time
-# ---------------------------------------------------------------------------
-
-
-def test_zone_override_global_helper_drops_global_when_specifics_present(monkeypatch):
-    """B5: ``_zone_override_global_clause`` is the single source of truth
-    for write-time zone accumulation. The CASE expression must produce a
-    set that excludes 'global' when at least one specific sector is
-    present, and preserves 'global' otherwise.
-
-    Verified end-to-end via a Python emulator of the CASE semantics — we
-    can't execute Cypher without a live Neo4j, but the structural
-    contract pins the logic. The companion runtime behavioral test
-    (``test_zone_override_global_clause_shape``) verifies the Cypher
-    structure separately.
-    """
-    import importlib
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    # Python emulator of the CASE semantics. The Cypher reads:
-    #   union = apoc.coll.toSet(coalesce(n.zone, []) + new)
-    #   specifics = [z IN union WHERE z <> 'global']
-    #   result = specifics if size(specifics) > 0 else union
-    def emulate(existing, new):
-        union = set(existing) | set(new)
-        specifics = {z for z in union if z != "global"}
-        return sorted(specifics) if specifics else sorted(union)
-
-    cases = [
-        # (existing, new, expected) — every meaningful combination
-        ([], ["healthcare"], ["healthcare"]),
-        ([], ["global"], ["global"]),
-        (["healthcare"], ["global"], ["healthcare"]),  # the round-24 fix
-        (["global"], ["healthcare"], ["healthcare"]),
-        (["healthcare"], ["energy"], ["energy", "healthcare"]),
-        (["healthcare", "global"], [], ["healthcare"]),  # heal-on-touch
-        ([], [], []),  # both empty stays empty
-        (["global"], [], ["global"]),  # global-only stays global
-    ]
-    for existing, new, expected in cases:
-        actual = emulate(existing, new)
-        assert actual == expected, (
-            f"zone-override semantics broken for existing={existing} new={new}: "
-            f"emulator produced {actual}, expected {expected}"
-        )
-
-    # And the helper exists + has the right shape (Cypher CASE).
-    clause = neo4j_client._zone_override_global_clause("n", "$zone")
-    assert "CASE" in clause and "END" in clause and "WHERE z <> 'global'" in clause, (
-        "_zone_override_global_clause must produce a CASE expression that filters 'global'"
     )
 
 

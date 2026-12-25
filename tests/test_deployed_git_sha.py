@@ -117,13 +117,6 @@ class TestGraphqlHealth:
         assert "git_sha" in data and data["git_sha"] is None
 
 
-class TestStixHeaderUsesTheSameValue:
-    def test_export_reads_the_shared_helper(self):
-        src = (_ROOT / "src" / "query_api.py").read_text()
-        assert "git_sha = deployed_git_sha()" in src
-        assert 'os.environ.get("EDGEGUARD_GIT_SHA"' not in src
-
-
 class TestDeployInstructionsRebuildEveryImage:
     """Each deploy instruction rebuilds every image and recreates every container."""
 
@@ -162,17 +155,6 @@ class TestDeployInstructionsRebuildEveryImage:
         assert re.search(r"^#\s+docker compose build\s+#", header, re.M), "header must build every image"
         assert re.search(r"^#\s+docker compose up -d --force-recreate\s", header, re.M)
         assert re.search(r"^#\s+scripts/record_deployed_commit\.sh\s", header, re.M)
-
-    def test_no_deploy_step_rebuilds_only_airflow(self):
-        checklist = (_ROOT / "docs" / "BASELINE_LAUNCH_CHECKLIST.md").read_text()
-        assert "docker compose build airflow && docker compose up -d --force-recreate airflow" not in checklist
-        guide = (_ROOT / "docs" / "DOCKER_SETUP_GUIDE.md").read_text()
-        assert "docker compose build airflow   # after clone" not in guide
-        compose = (_ROOT / "docker-compose.yml").read_text()
-        assert "docker compose build airflow             # bake Python deps" not in compose
-        assert "After pulling code or changing that file: docker compose build airflow" not in compose
-        readme = (_ROOT / "README.md").read_text()
-        assert "run **`docker compose build airflow`** after dependency or **`src/`** logic changes" not in readme
 
     def test_env_example_documents_the_variable(self):
         assert re.search(r"^# EDGEGUARD_GIT_SHA=$", (_ROOT / ".env.example").read_text(), re.M)

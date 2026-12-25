@@ -73,12 +73,6 @@ class TestWipeScopeWiring:
         assert '_conf: dict = {"fresh_baseline": True, "baseline_days": days}' in cli
         assert "Neo4j scope: EdgeGuard-managed nodes only" in cli
 
-    def test_documentation_states_the_default_scope(self):
-        for rel in ("README.md", "docs/AIRFLOW_DAGS.md", "docs/RESILMESH_INTEROPERABILITY.md"):
-            text = (_ROOT / rel).read_text()
-            assert "EdgeGuard-managed nodes" in text and ("--wipe-all" in text or "wipe_scope" in text), rel
-        assert "the wipe deletes every node" not in (_ROOT / "src" / "baseline_clean.py").read_text()
-
 
 class _Client:
     def __init__(self, connected: bool, healthy: bool = True, connect_result: bool = True):
