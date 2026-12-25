@@ -86,6 +86,8 @@ def test_stale_alert_joins_on_the_recording_rule_and_has_a_catch_all():
     assert "> 3600" not in stale
     catch_all = _rule("EdgeGuardCollectionStaleUnmappedSource")["expr"]
     assert "unless on (source)" in catch_all and "93600" in catch_all
+    # Only critical alerts reach the on-call receiver (prometheus/alertmanager.yml).
+    assert _rule("EdgeGuardCollectionStale")["labels"]["severity"] == "critical"
 
 
 def test_no_indicators_window_covers_the_slowest_cadence():
