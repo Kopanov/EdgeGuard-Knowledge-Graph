@@ -92,6 +92,21 @@ PULSE_WITH_CVES: Dict[str, Any] = {
         {"id": 9, "indicator": "CVE-2023-46805", "type": "CVE", "created": "2026-10-16T09:12:45"},
     ],
 }
+# A second pulse of the same day: one indicator, one CVE (used by the live tests of these links).
+PULSE_OTHER: Dict[str, Any] = {
+    "id": PULSE_B,
+    "name": "Citrix NetScaler session hijacking",
+    "created": "2026-10-16T11:00:00.000000",
+    "modified": "2026-10-16T11:00:00.000000",
+    "tlp": "white",
+    "adversary": "",
+    "malware_families": [],
+    "attack_ids": [],
+    "indicators": [
+        {"id": 21, "indicator": "192.0.2.99", "type": "IPv4", "created": "2026-10-16T11:00:00"},
+        {"id": 22, "indicator": "CVE-2023-4966", "type": "CVE", "created": "2026-10-16T11:00:00"},
+    ],
+}
 A_CVES = {"CVE-2024-21887", "CVE-2023-46805", "CVE-2025-0282"}
 
 
