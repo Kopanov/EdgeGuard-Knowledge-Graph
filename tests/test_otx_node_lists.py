@@ -328,7 +328,8 @@ class TestReportActorsQuery:
     def test_the_row_keeps_every_name_and_says_which_actors_have_no_source_left(self):
         q = _squash(cta.REPORT_ACTORS_QUERY)
         assert (
-            "WITH pid, collect(DISTINCT name) AS names, collect(DISTINCT CASE WHEN gone THEN name END) AS left "
+            "WITH pid, collect(DISTINCT name) AS names, "
+            "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
             "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names, left: left} END) AS reports, "
             "count(pid) AS pulses CALL () { MATCH (a:ThreatActor) WHERE NOT "
         ) in q

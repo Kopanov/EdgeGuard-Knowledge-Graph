@@ -229,7 +229,8 @@ def _step_2d(client) -> dict:
 def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(client, raw_driver):
     """2026-12-25: MISP no longer holds the second actor's record. Its node stays in the graph and the report still links
     it; a graph built today would not have it, so the pulse names one actor. A partner's node counts, enriched by
-    EdgeGuard or not, one whose records are not all gone, and one whose name leads to another actor."""
+    EdgeGuard or not, one whose records are not all gone, and one with a name (its own or one the report states for
+    it) that leads to another actor."""
     removed = "a.edgeguard_managed = true, a.sourced_removed_at = datetime()"
     entry = link_records.record_entry({"a": "9/1", "e": "9", "l": "white", "r": ["alienvault_otx:q0"]})
     cases = {
@@ -242,16 +243,21 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
         "q7": ("a.edgeguard_enriched = true, a.sourced_removed_at = datetime()", None),  # a partner's node too
         "q8": (removed + ", a.name = 'storm-2697'", None),  # an alias of an actor the graph has
         "q9": (removed, None),  # a name folded into an actor the graph has
+        "q10": (removed, None),  # the report states another name for it, which leads to an actor the graph has
+        "q11": (removed, None),  # ... and one that leads to none
+        "q12": (removed, None),  # a name folded into two actors
     }
+    cited = {"q10": ["Storm-2697"], "q11": ["Nobody Knows"]}
     with raw_driver.session() as session:
         session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'the gentlemen', edgeguard_managed: true}})").consume()
-        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept', merged_from: ['gone q9']}})").consume()
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept', merged_from: ['gone q9', 'gone q12']}})").consume()
+        session.run(f"CREATE (:ThreatActor:{LABEL} {{name: 'kept too', merged_from: 'gone q12'}})").consume()
         for pulse, (state, edge) in cases.items():
             session.run(
                 f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:{pulse}', tlp: 'white'}}) "
                 f"CREATE (a:ThreatActor:{LABEL} {{name: 'gone {pulse}'}}) SET {state} "
                 f"CREATE (b:ThreatActor:{LABEL} {{name: 'named {pulse}', edgeguard_managed: true}}) "
-                "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true}]->(a) "
+                "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true, cited_names: $cited}]->(a) "
                 "CREATE (rp)-[:REPORTS_ACTOR {edgeguard_managed: true}]->(b) "
                 + (
                     f"CREATE (a)-[:SOURCED_FROM {{{edge}}}]->(:Source:{LABEL} {{source_id: 's-{pulse}'}})"
@@ -259,9 +265,30 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
                     else ""
                 ),
                 entry=entry,
+                cited=cited.get(pulse),
             ).consume()
     several = _pids(link_kinds.read_k5_params(client)["k5_several_refs"])
-    assert [p for p in several if p in cases] == ["q3", "q4", "q5", "q6", "q7", "q8", "q9"]
+    assert {p for p in several if p in cases} == set(cases) - {"q1", "q2", "q11"}
+
+
+def test_the_settle_follows_an_actor_of_an_otx_report_whichever_feed_wrote_it(client, raw_driver):
+    """2026-12-25: a record of another feed makes an actor left without a source count again, so the pulses its reports
+    name change; a new actor may be the one such an actor's name leads to. Both settle the whole kind."""
+    with raw_driver.session() as session:
+        row = session.run(
+            f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:q1', tlp: 'white'}}) "
+            f"CREATE (a:ThreatActor:{LABEL} {{name: 'linked'}}) CREATE (b:ThreatActor:{LABEL} {{name: 'other'}}) "
+            f"CREATE (ics:ThreatReport:{LABEL} {{record_ref: 'cisa_ics:q1', tlp: 'white'}}) "
+            "CREATE (rp)-[:REPORTS_ACTOR]->(a) CREATE (ics)-[:REPORTS_ACTOR]->(b) "
+            "RETURN elementId(a) AS linked, elementId(b) AS other"
+        ).single()
+
+    def whole(**touched) -> bool:
+        return link_kinds.k5_otx_inputs_touched(client, lc.Touched(sync_run=True, **touched))
+
+    assert whole(nodes={"ThreatActor": frozenset({row["linked"]})})
+    assert not whole(nodes={"ThreatActor": frozenset({row["other"]})})
+    assert whole(created={"ThreatActor": frozenset({row["other"]})})
 
 
 def _attributions(driver) -> dict:

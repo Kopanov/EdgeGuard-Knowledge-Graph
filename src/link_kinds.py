@@ -30,7 +30,7 @@ three generators, ``doubtful`` (``link_compiler.Generator``): red, and no attrib
 gives no attribution, and an attribution another pulse states never opens because a doubtful pulse stated it too.
 
 The settle visits the whole of K5 whenever its run touched an OTX input of the kind (an OTX indicator, actor or
-malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decision).
+malware, an actor created in the run or linked by an OTX report, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decision).
 
 **K6** ``INDICATES`` Indicator -> Malware (start node: the indicator):
 
@@ -1116,10 +1116,13 @@ K5_PID_MALWARE_QUERY = (
     "RETURN DISTINCT elementId(n) AS id"
 )
 # Whether a batch of touched nodes holds one with an OTX item edge (2026-12-19, S2c, owner decision: such a node is an
-# OTX input of K5, and the settle then visits the whole kind).
+# OTX input of K5, and the settle then visits the whole kind) or (2026-12-25) an actor an OTX report links: a record of
+# any feed makes one left without a source count again (``canonical_threat_actors.counted_actors``).
 K5_OTX_TOUCHED_QUERY = (
     "UNWIND $lc_ids AS _id MATCH (t) WHERE elementId(t) = _id "
-    "AND EXISTS { MATCH (t)-[:SOURCED_FROM]->(:Source {source_id: $otx}) } RETURN count(t) AS n"
+    "AND (EXISTS { MATCH (t)-[:SOURCED_FROM]->(:Source {source_id: $otx}) } "
+    "OR EXISTS { MATCH (t)<-[:REPORTS_ACTOR]-(rp:ThreatReport) WHERE toString(rp.record_ref) STARTS WITH $otx }) "
+    "RETURN count(t) AS n"
 )
 # The names a created end node goes by (a fact names it by its name or an alias).
 END_NAMES_QUERY = (
@@ -1172,16 +1175,18 @@ def k5_otx_inputs_touched(client: Any, touched: lc.Touched) -> bool:
     without a report node, which the sync passes on every run, and every OTX ref an own link holds red above its
     report, ``link_compiler.read_unforced_refs``), an indicator, actor or malware whose
     ``SOURCED_FROM`` edge a write deleted in the run (``touched.removed``: the deleted edge's feed is not kept, so it
-    may have been the OTX edge a ``source:`` tag edit emptied), or an indicator, actor or malware (created ones
-    included) with an OTX item edge. Raises on a failed read."""
+    may have been the OTX edge a ``source:`` tag edit emptied), an actor created in the run by any feed (2026-12-25:
+    the name of an actor left without a source may lead to it, ``canonical_threat_actors.counted_actors``), or an
+    indicator, actor or malware (created ones included) with an OTX item edge, or an actor an OTX report links
+    (``K5_OTX_TOUCHED_QUERY``). Raises on a failed read."""
     if any(ref.startswith(OTX_REPORT_REF_PREFIX) for ref in touched.report_refs):
         return True
     if any(touched.removed.get(label) for label in ("Indicator", "ThreatActor", "Malware")):
         return True
+    if touched.created.get("ThreatActor"):
+        return True
     ids = sorted(
-        touched.of("Indicator", created=True)
-        | touched.of("ThreatActor", created=True)
-        | touched.of("Malware", created=True)
+        touched.of("Indicator", created=True) | touched.of("ThreatActor") | touched.of("Malware", created=True)
     )
     for batch in lc._chunks(ids, lc.VISIT_BATCH_SIZE):
         rows = lc._run(client, K5_OTX_TOUCHED_QUERY, {"lc_ids": batch, "otx": OTX})

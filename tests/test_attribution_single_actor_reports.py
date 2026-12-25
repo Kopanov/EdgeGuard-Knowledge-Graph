@@ -131,12 +131,16 @@ class TestActorIdentities:
         assert cta.several_actor_reports(rows, ["p-edited"], None) == ["p-alias", "p-edited", "p-groups"]
 
     def test_an_actor_left_without_a_source_counts_as_the_actor_its_name_leads_to(self, reference):
-        """2026-12-25: as in a graph that no longer has its node: the node of its canonical actor, else the one its name
-        was folded into, else none."""
+        """2026-12-25: as in a graph that no longer has its node: the node a name its report states for it leads to (the
+        node of that name, of its canonical actor, or the one it was folded into), else none."""
 
-        def counted(names, left, actors, ref=reference):
+        def counted(names, left, actors, ref=reference, cited=()):
+            stated = [{"name": name, "stated": [name, *cited]} for name in left]
             row = {
-                "reports": [{"pid": "p", "names": names, "left": left}, {"pid": "q", "names": ["a", "b"], "left": []}],
+                "reports": [
+                    {"pid": "p", "names": names, "left": stated},
+                    {"pid": "q", "names": ["a", "b"], "left": []},
+                ],
                 "actors": actors,
             }
             reports = cta.counted_actors(row, ref)
@@ -155,8 +159,16 @@ class TestActorIdentities:
         folded = {"name": "other", "merged_from": ["storm-2697"]}
         assert counted(*pulse, [apt28, folded], None) == ["apt28", "other"]
         assert counted(["storm-2697", "apt28"], [], [apt28]) == ["storm-2697", "apt28"], "it has a source"
-        own = {"name": "the gentlemen", "merged_from": []}
-        assert counted(["storm-2697", "the gentlemen"], ["storm-2697"], [own]) == ["the gentlemen"]
+        assert counted(["storm-2697", "the gentlemen"], ["storm-2697"], [gentlemen]) == ["the gentlemen"]
+        # The report states another name of the actor, and that name has a node of its own by now.
+        alias = {"name": "1937cn group", "merged_from": []}
+        turla = {"name": "turla", "merged_from": []}
+        moved = (["1937cn", "turla"], ["1937cn"], [alias, turla])
+        assert counted(*moved) == ["turla"], "a restricted report's link states no name"
+        assert counted(*moved, cited=["1937CN Group"]) == ["1937cn group", "turla"]
+        # A name two nodes hold leads to neither: it counts as itself, so the pulse gives no attribution.
+        second = {"name": "third", "merged_from": ["Storm-2697"]}
+        assert counted(*pulse, [apt28, folded, second], None) == ["apt28", "storm-2697"]
 
     def test_the_marks_query_answers_one_row(self):
         query = cta.INDICATOR_MARKED_REPORTS_QUERY

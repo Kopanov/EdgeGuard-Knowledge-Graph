@@ -127,8 +127,8 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # 2026-10: the OTX pulses whose actors are several actors, as the graph records them (``build_relationships`` step 2d,
 # the acceptance check). This finds the pulses a baseline wrote; on regular updates MISP drops an actor it already
 # holds, so the OTX collector decides it per pulse instead (``several_actor_pulses``). One row always: ``reports`` (the
-# pulses naming two or more nodes, with the names) and ``pulses`` (how many pulses name an actor), so an empty answer
-# is a failed read, not "no such pulse".
+# pulses naming two or more nodes, with the names), ``pulses`` (how many pulses name an actor) and ``actors`` (below),
+# so an empty answer is a failed read, not "no such pulse".
 # 2026-11-30 (build spec L4-3): a pulse's actors are the union of two sets of ``{pulse id, actor name}`` rows, then
 # grouped per pulse as before: (a) the actors an ``alienvault_otx`` report links with an EdgeGuard ``REPORTS_ACTOR``,
 # at every level (the list only removes attributions, so a restricted report counts too; the build and the acceptance
@@ -138,21 +138,22 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. The refs
 # are read through ``as_list`` (a scalar from an older writer is one ref). 2026-12-25: an actor whose last record was
 # removed stays in the graph, and a report still links it (``cypher_left_without_source``): it is among ``names`` and in
-# ``left``, and ``actors`` lists every other actor with the names folded into it. ``counted_actors`` reads both, so that
-# a pulse names the actors it would name in a graph built from the records of today.
+# ``left``, there with the names its report states for it (its own and the link's ``cited_names``; a restricted report's
+# link holds none), and ``actors`` lists every other actor with the names folded into it. ``counted_actors`` reads both.
 REPORT_ACTORS_QUERY = (
     "CALL () { "
     "MATCH (rp:ThreatReport)-[ra:REPORTS_ACTOR]->(a:ThreatActor) WHERE ra.edgeguard_managed = true "
     f'AND toString(rp.record_ref) STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
     f'RETURN substring(rp.record_ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name, '
-    f"{cypher_left_without_source('a')} AS gone "
+    f"CASE WHEN {cypher_left_without_source('a')} THEN [a.name] + coalesce([] + ra.cited_names, []) END AS stated "
     "UNION "
     f'MATCH (a:ThreatActor)-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id = "{OTX_FEED}" '
     "UNWIND " + as_list("sf.source_refs") + " AS ref WITH a, toString(ref) AS ref "
     f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
-    f'RETURN substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name, false AS gone '
+    f'RETURN substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name, null AS stated '
     "} "
-    "WITH pid, collect(DISTINCT name) AS names, collect(DISTINCT CASE WHEN gone THEN name END) AS left "
+    "WITH pid, collect(DISTINCT name) AS names, "
+    "collect(CASE WHEN stated IS NOT NULL THEN {name: name, stated: stated} END) AS left "
     "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names, left: left} END) AS reports, "
     "count(pid) AS pulses "
     f"CALL () {{ MATCH (a:ThreatActor) WHERE NOT {cypher_left_without_source('a')} "
@@ -260,20 +261,25 @@ def resolve_actor_name(
 
 
 def counted_actors(row: Mapping[str, Any], reference: Optional[CanonicalReference]) -> List[Dict[str, Any]]:
-    """The ``reports`` of the ``REPORT_ACTORS_QUERY`` row *row* with the actors that count (2026-12-25). An actor left
-    without a source (``left``) counts as the node its name leads to in a graph without it (``resolve_actor_name`` over
-    ``actors``), and not at all when it leads to none. A pulse is otherwise read as naming another number of actors than
-    in a graph built from the records of today, and gives or withholds an attribution that one does not."""
+    """The ``reports`` of the ``REPORT_ACTORS_QUERY`` row *row* with the actors that count (2026-12-25): what the pulse
+    names once the actors left without a source are gone, as in a graph built from the records of today. Such an actor
+    (``left``) counts as every node that a name its report states for it leads to without it (``resolve_actor_name`` over
+    ``actors``), and not at all when none does. A folded name counts although its record may be gone too, and one that
+    several nodes hold counts as itself: both only withhold an attribution."""
     reports = [dict(r) for r in row.get("reports") or []]
     if not any(r.get("left") for r in reports):
         return reports
-    nodes, merged_into, _several = merged_actor_names(row.get("actors") or [])
+    actors = row.get("actors") or []
+    nodes, merged_into, _several = merged_actor_names(actors)
+    folded = {name_key(name) for actor in actors for name in actor.get("merged_from") or []}
     for report in reports:
-        left = set(report.get("left") or [])
-        names = [
-            n if n not in left else resolve_actor_name(n, reference, nodes, merged_into)[0] for n in report["names"]
-        ]
-        report["names"] = sorted({n for n in names if n})
+        left = {str(actor["name"]): actor["stated"] for actor in report.get("left") or []}
+        names = {name for name in report["names"] if name not in left}
+        for name in {name for stated in left.values() for name in stated}:
+            node = resolve_actor_name(name, reference, nodes, merged_into)[0]
+            if node or name_key(name) in folded:
+                names.add(node or name)
+        report["names"] = sorted(names)
     return reports
 
 

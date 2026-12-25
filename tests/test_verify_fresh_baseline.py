@@ -2465,6 +2465,32 @@ class TestAttributionFromSingleActorReports:
         ]
         assert _check(rep, "attribution_from_single_actor_reports")["detail"]["pulses_marked_on_indicators"] == 2
 
+    def test_an_actor_left_without_a_source_counts_as_the_compiler_counts_it(self, vfb, monkeypatch):
+        """2026-12-25: the check reads the pulses with ``counted_actors``, as the compiler does: a pulse whose second
+        actor is gone names one, so the attribution the compiler gives from it is right; a name that leads to another
+        actor still counts."""
+        import canonical_threat_actors
+
+        seen: dict = {}
+
+        def left(name, stated):
+            return {"pid": f"pulse-{stated}", "names": ["turla", name], "left": [{"name": name, "stated": [stated]}]}
+
+        def reports(st, rows):
+            if st == canonical_threat_actors.REPORT_ACTORS_QUERY:
+                actors = [{"name": "turla", "merged_from": []}, {"name": "the gentlemen", "merged_from": []}]
+                return [
+                    {"reports": [left("gone", "gone"), left("old", "storm-2697")], "pulses": 2, "actors": actors},
+                ]
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
+                return [{"pulses": [], "indicators": 0}]
+            return rows
+
+        monkeypatch.setattr(vfb, "_post", lambda st, params=None, timeout=180: _record(seen, st, params, reports))
+        rep = vfb.run_checks(False, False)
+        assert seen["params"]["several"] == ["pulse-storm-2697"]
+        assert _check(rep, "attribution_from_single_actor_reports")["detail"]["reports_naming_several_actors"] == 1
+
     @pytest.mark.parametrize("column", ["resting_on_several_actor_reports", "naming_several_actor_reports"])
     def test_an_attribution_resting_on_or_naming_such_a_pulse_fails(self, vfb, monkeypatch, column):
         rep = _run(
