@@ -105,6 +105,7 @@ class FakeNvd:
         self.before_request = None  # hook(request_number) to change ``records`` between requests
         self.status = 200  # HTTP status of every answer (503: NVD unavailable)
         self.empty_pages: set = set()  # startIndex values answered with no record before totalResults is reached
+        self.nothing: set = set()  # numbers of the requests answered "0 records"
         self.overcount = 0  # added to totalResults (an answer that counts records it does not return)
 
     def __call__(self, method, url, *, params=None, **_kwargs):
@@ -114,6 +115,8 @@ class FakeNvd:
             self.before_request(len(self.requests))
         if self.status != 200:
             return _Response(self.status, {"message": "Service unavailable"})
+        if len(self.requests) in self.nothing:
+            return _Response(200, {**FIXTURES["nvd_page_envelope"], "totalResults": 0, "vulnerabilities": []})
         start, end = _ts(params["lastModStartDate"]), _ts(params["lastModEndDate"])
         rows = sorted(
             (
@@ -326,6 +329,25 @@ class TestReadingTheWindow:
         nvd.overcount = 5
         records, complete = self._read(env, nvd)
         assert complete is False and len(records) == 30 and len(nvd.requests) == 1
+
+    def test_a_spell_of_no_records_in_the_middle_of_the_slices_is_incomplete(self, env):
+        changes = _many(4100)  # one every 20 s, so each of the three slices of the window has some
+        for n, record in enumerate(changes):
+            at = NOW - timedelta(hours=23) + timedelta(seconds=20 * n)
+            record["cve"]["lastModified"] = at.strftime("%Y-%m-%dT%H:%M:%S.000")
+        nvd = FakeNvd(changes)
+        assert len(self._read(env, nvd)[0]) == 4100 and len(nvd.requests) == 4
+        nvd.requests.clear()
+        nvd.nothing = set(range(3, 300))  # the window and its first slice are answered
+        records, complete = self._read(env, nvd)
+        assert not complete and 0 < len(records) < 2050
+
+    def test_a_slice_to_page_that_gives_no_record_is_incomplete(self, env):
+        env.setattr(nvd_collector, "NVD_MIN_SLICE_SECONDS", 86400)
+        nvd = FakeNvd(_many(2100, same_second=True))
+        nvd.nothing = set(range(2, 300))  # counted 2,100, then nothing when it is paged
+        records, complete = self._read(env, nvd)
+        assert records == [] and not complete
 
     def test_a_record_read_twice_counts_once(self, env):
         c = NVDCollector.__new__(NVDCollector)
@@ -731,7 +753,27 @@ class TestIncrementalRun:
             CursorStore("2026-10-14T17:00:00+00:00"),
         )
         status = run(env, nvd, misp, store)
-        assert misp.listings() == [] and status["success"] is True and store.data[NVD_CURSOR_KEY] == NOW.isoformat()
+        assert misp.listings() == [] and status["success"] is True
+        assert store.data[NVD_CURSOR_KEY] == "2026-10-14T17:00:00+00:00", "nothing read: the next run reads it again"
+
+    @pytest.mark.parametrize("spell", [1, 2, 3, 300], ids=lambda n: f"{n} answers")
+    def test_a_spell_of_no_records_loses_no_change(self, env, spell):
+        nvd, misp, store = FakeNvd([nvd_record(NEW)]), FakeMisp(), CursorStore("2026-10-14T12:00:00+00:00")
+        nvd.nothing = set(range(1, spell + 1))
+        status = run(env, nvd, misp, store)
+        read = spell < 3
+        assert status["success"] is True and misp.added_values() == ([NEW] if read else [])
+        assert store.data[NVD_CURSOR_KEY] == (NOW.isoformat() if read else "2026-10-14T12:00:00+00:00")
+        if not read:
+            nvd.nothing = set()
+            run(env, nvd, misp, store)
+            assert misp.added_values() == [NEW] and store.data[NVD_CURSOR_KEY] == NOW.isoformat()
+
+    def test_no_records_for_a_week_fail_the_run_and_keep_the_cursor(self, env):
+        nvd, misp, store = FakeNvd([]), FakeMisp(), CursorStore("2026-10-07T12:00:00+00:00")
+        status = run(env, nvd, misp, store)
+        assert status["success"] is False and "could not be read completely" in status["error"]
+        assert store.writes == []
 
     def test_the_listing_asks_for_every_tag(self, env):
         nvd, misp, store = FakeNvd([nvd_record(NEW)]), FakeMisp(), CursorStore("2026-10-14T12:00:00+00:00")

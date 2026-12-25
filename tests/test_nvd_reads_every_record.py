@@ -39,7 +39,7 @@ def _records(start: int, count: int, published: str, total: int = TOTAL) -> List
 class _Run:
     """One baseline over one window, with NVD's pages answered by *page(start_index, limit)*."""
 
-    def __init__(self, monkeypatch, page):
+    def __init__(self, monkeypatch, page, days=100):
         monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
         monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
         self.checkpoint: Dict[str, Any] = {}
@@ -73,8 +73,8 @@ class _Run:
             patch.object(nc.NVDCollector, "_fetch_cves_page", fetch),
             patch.object(nc.NVDCollector, "check_service_available", lambda _self: True),
         ):
-            assert len(list(nc.iter_nvd_published_windows(now - nc.timedelta(days=100), now))) == 1
-            self.status = nc.NVDCollector(misp_writer=writer).collect(baseline=True, baseline_days=100)
+            assert len(list(nc.iter_nvd_published_windows(now - nc.timedelta(days=days), now))) == 1
+            self.status = nc.NVDCollector(misp_writer=writer).collect(baseline=True, baseline_days=days)
 
 
 @pytest.mark.parametrize("size", [2000, 500, 1], ids=lambda n: f"pages of {n}")
@@ -86,10 +86,42 @@ def test_a_window_is_read_to_nvds_own_count(monkeypatch, size):
     assert run.status["success"] is True and run.checkpoint["completed"] is True and run.cursor
 
 
-def test_a_window_without_records_ends_after_three_answers_that_say_so(monkeypatch):
-    run = _Run(monkeypatch, lambda _start, _limit, _day: ([], 0))
+def test_a_short_window_without_records_ends_after_three_answers_that_say_so(monkeypatch):
+    run = _Run(monkeypatch, lambda _start, _limit, _day: ([], 0), days=6)
     assert run.asked == [0] * 3 and run.pushed == []
     assert run.status["success"] is True and run.checkpoint["completed"] is True
+
+
+@pytest.mark.parametrize("days", [7, 100])
+def test_no_records_for_a_window_that_is_never_empty_fail_the_baseline(monkeypatch, days):
+    """NVD publishes CVEs every week: "0 records" for one is an outage, and the baseline ended as completed."""
+    asked: List[int] = []
+    with pytest.raises(nc.NvdBatchFetchError):
+        _Run(monkeypatch, lambda start, _limit, _day: (asked.append(start), ([], 0))[1], days=days)
+    assert asked == [0] * 3
+
+
+def test_a_span_before_nvds_steady_years_can_be_empty():
+    day = nc.datetime(1995, 1, 1, tzinfo=nc.timezone.utc)
+    assert not nc.nvd_span_is_never_empty(day, day + nc.timedelta(days=100))
+    assert nc.nvd_span_is_never_empty(nc.NVD_NEVER_EMPTY_SINCE, nc.NVD_NEVER_EMPTY_SINCE + nc.timedelta(days=7))
+
+
+@pytest.mark.parametrize("days", [6, 100])
+@pytest.mark.parametrize("first", [0, 1], ids=["counted and empty", "one page read"])
+def test_a_window_nvd_counted_records_in_is_never_closed_as_empty(monkeypatch, first, days):
+    """A spell of "0 records" that lasts through the second read, in a window of any length."""
+    asked: List[int] = []
+
+    def page(start, limit, day):
+        asked.append(start)
+        if len(asked) == 1:
+            return (_records(start, limit, day) if first else []), TOTAL
+        return [], 0
+
+    with pytest.raises(nc.NvdBatchFetchError):
+        _Run(monkeypatch, page, days=days)
+    assert asked[-3:] == [0] * 3 and len(asked) <= 7
 
 
 @pytest.mark.parametrize("at", [0, 2000], ids=["the first page", "a later page"])
@@ -173,8 +205,8 @@ class _Leaving:
         (_Leaving(40), [0, 2000]),
         (_Leaving(600, at=3, size=500), [0, 500, 1000, 1500]),  # short pages, more records than one of them
         (_Leaving(40, at=2, size=20, total=200), [0, 20, 40]),
-        (_Leaving(1, total=2001), [0, 2000, 2000, 2000]),  # the count falls to the page boundary
-        (_Leaving(1, total=2001, first=2000), [0, 2000, 2000, 2000]),  # so does it when the last record leaves
+        (_Leaving(1, total=2001), [0, 2000]),  # the count falls to the page boundary
+        (_Leaving(1, total=2001, first=2000), [0, 2000]),  # so does it when the last record leaves
     ],
     ids=["one", "forty", "short pages", "very short pages", "to the boundary", "the last one"],
 )
@@ -187,6 +219,21 @@ def test_records_that_leave_a_window_take_none_of_the_others_with_them(monkeypat
     size = min(2000, window.size)
     assert window.asked == first_read + list(range(0, len(stayed), size))
     assert run.status["success"] is True and run.checkpoint["completed"] is True
+
+
+def test_a_fall_that_an_empty_page_reports_is_not_forgotten(monkeypatch):
+    """One record leaves (an empty page counts one fewer), then another enters: the count is the old one again."""
+    window = _Leaving(1)
+
+    def page(start, limit, day):
+        if len(window.asked) == 1:
+            window(start, limit, day)
+            window.ids.append(TOTAL)
+            return [], TOTAL - 1
+        return window(start, limit, day)
+
+    run = _Run(monkeypatch, page)
+    assert {f"CVE-2026-{n:05d}" for n in window.ids} <= set(run.pushed)
 
 
 def test_a_window_that_keeps_losing_records_fails_the_baseline(monkeypatch, caplog):
@@ -248,6 +295,18 @@ def test_the_kev_sweep_reads_every_record_too(monkeypatch, size):
     with patch.object(nc.NVDCollector, "_fetch_cves_page", fetch), patch.object(nc.time, "sleep"):
         found = nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
     assert len({r["cve"]["id"] for r in found}) == TOTAL
+
+
+def test_a_kev_sweep_without_any_record_is_named(monkeypatch, caplog):
+    monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "true")
+    monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+    nothing = {"vulnerabilities": [], "totalResults": 0}
+    with (
+        patch.object(nc.NVDCollector, "_fetch_cves_page", lambda *_a, **_kw: nothing),
+        patch.object(nc.time, "sleep"),
+    ):
+        assert not nc.NVDCollector(misp_writer=MagicMock())._fetch_supplementary_cves(0)
+    assert "[NVD-KEV-SWEEP] NVD counted 0 KEV records and returned 0" in caplog.text
 
 
 def test_each_page_of_the_kev_sweep_has_its_own_three_tries(monkeypatch):

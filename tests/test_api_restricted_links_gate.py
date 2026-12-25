@@ -372,6 +372,7 @@ _KINDS = {
         # words that hold one of the words, and ask for none of the kinds
         ("a description of shipping and equipment", "any", None),
         ("captured adapters", "any", None),
+        ("how operators adapt group policies", "any", None),
         ("risk factors and chapters", "any", None),
         ("thigh injuries of vulnerabilities", "cves", None),
         ("highlight the cves that follow", "cves", None),
