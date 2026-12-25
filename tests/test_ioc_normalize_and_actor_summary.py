@@ -23,6 +23,8 @@ os.environ.setdefault("NEO4J_USER", "neo4j")
 os.environ.setdefault("NEO4J_PASSWORD", "test-password")
 os.environ.setdefault("EDGEGUARD_ENV", "dev")
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
 import alert_processor
@@ -629,7 +631,7 @@ class TestGraphqlCveNormalization:
             return None
 
         monkeypatch.setattr(graphql_api, "_resolve_cve", _fake_resolve)
-        monkeypatch.setattr(graphql_api, "_client", object())
+        monkeypatch.setattr(graphql_api, "_client", SimpleNamespace(driver=object()))
 
         result = graphql_api.schema.execute_sync('{ cve(cveId: "cve 2021 44228") { cveId } }')
         assert result.errors is None

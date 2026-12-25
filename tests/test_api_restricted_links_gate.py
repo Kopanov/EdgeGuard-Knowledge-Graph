@@ -321,6 +321,47 @@ def test_the_other_natural_language_branches_read_no_campaign(text):
     assert "Campaign" not in query_api._parse_natural_language(text, "energy").replace(node_open("n"), "")
 
 
+_KINDS = {
+    "cves": "(n:Vulnerability OR n:CVE)",
+    "actors": "MATCH (n:ThreatActor)",
+    "indicators": "MATCH (n:Indicator)",
+    "any": "n:Campaign",
+}
+
+
+@pytest.mark.parametrize(
+    "text, kind, narrowed",
+    [
+        ("show vulnerabilities in energy", "cves", None),
+        ("one vulnerability", "cves", None),
+        ("CVEs with high severity", "cves", "['HIGH', 'CRITICAL']"),
+        ("medium cves", "cves", "'MEDIUM'"),
+        ("low cvss", "cves", "'LOW'"),
+        ("cves of the last few slow weeks", "cves", None),  # "slow" is not "low"
+        ("threat actors", "actors", None),
+        ("what does APT29 do", "actors", None),
+        ("apt-41 and apt 28", "actors", None),
+        ("malicious IPs", "indicators", "['ipv4', 'ipv6']"),
+        ("ipv6 addresses", "indicators", "['ipv4', 'ipv6']"),
+        ("domains", "indicators", "'domain'"),
+        ("file hashes", "indicators", "'hash'"),
+        ("indicators", "indicators", None),
+        # words that hold one of the words, and ask for none of the kinds
+        ("a description of shipping and equipment", "any", None),
+        ("captured adapters", "any", None),
+        ("campaigns", "any", None),
+    ],
+)
+def test_the_natural_language_query_reads_whole_words(text, kind, narrowed):
+    """2026-12-25: the words were looked up inside other words ("description" asked for IP addresses), and
+    "vulnerabilities" was none of them."""
+    cypher = query_api._parse_natural_language(text)
+    without_gate = cypher.replace(node_open("n"), "")
+    assert [k for k, part in _KINDS.items() if part in without_gate] == [kind]
+    assert ("indicator_type" in cypher or "severity" in cypher) is (narrowed is not None)
+    assert narrowed is None or narrowed in cypher
+
+
 @pytest.mark.parametrize(
     "query", ["{ campaigns { name } }", '{ campaigns(filter: {zone: "energy", limit: 500}) { name tlp } }']
 )

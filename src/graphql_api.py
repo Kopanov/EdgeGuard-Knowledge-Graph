@@ -71,6 +71,7 @@ from graphql_schema import (
 )
 from ioc_normalize import indicator_type_filter, normalize_cve_id
 from neo4j_client import NEO4J_READ_TIMEOUT, Neo4jClient
+from neo4j_connection import ApiNeo4jConnection
 from package_meta import deployed_git_sha, package_version
 
 logger = logging.getLogger(__name__)
@@ -915,10 +916,15 @@ def _given(value: Any) -> Any:
 _client: Optional[Neo4jClient] = None
 
 
+# The background task's view of the connection (2026-12-25: the server starts without Neo4j and reconnects).
+_neo4j = ApiNeo4jConnection(logger)
+
+
 def _get_client() -> Neo4jClient:
-    if _client is None:
-        raise RuntimeError("Neo4j client not initialised")
-    return _client
+    client = _client
+    if client is None or _neo4j.attempt_in_flight or getattr(client, "driver", None) is None:
+        raise RuntimeError("Neo4j not connected")
+    return client
 
 
 @strawberry.type
@@ -1500,16 +1506,9 @@ graphql_router = GraphQLRouter(schema, graphql_ide="graphiql" if GRAPHQL_PLAYGRO
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _client
-    logger.info("EdgeGuard GraphQL — connecting to Neo4j …")
     _client = Neo4jClient()
-    if not _client.connect():
-        logger.error("[ERR] GraphQL: Neo4j connection failed on startup")
-    else:
-        logger.info("[OK] GraphQL: Neo4j connected")
-    yield
-    if _client:
-        logger.info("EdgeGuard GraphQL — closing Neo4j connection")
-        _client.close()
+    async with _neo4j.held(_client):
+        yield
 
 
 app = FastAPI(
@@ -1566,7 +1565,7 @@ async def health():
     unset), in every state.
     """
     git_sha = deployed_git_sha()
-    if _client is None or not _client.is_connected():
+    if _client is None or not _neo4j.usable(_client):
         return JSONResponse(
             status_code=503,
             content={"status": "degraded", "neo4j_connected": False, "git_sha": git_sha},

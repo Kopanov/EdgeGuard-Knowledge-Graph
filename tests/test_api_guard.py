@@ -230,6 +230,46 @@ def admin(monkeypatch):
     return post, ran
 
 
+def test_the_admin_route_answers_with_dates_nodes_and_lists(admin, monkeypatch):
+    """2026-12-25: a node with a date (nearly every node) or a list of dates was an HTTP 500."""
+    from neo4j.graph import Graph, Node
+    from neo4j.time import DateTime
+
+    when = DateTime(2026, 12, 25, 9, 30, 0)
+    node = Node(Graph(), "4:x:1", 1, ["Malware"], {"name": "emotet", "seen": when, "dates": [when]})
+    row = {"m": node, "at": when, "pair": (1, when), "map": {"a": {"b": when}}, "n": 3, "none": None}
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def run(self, _cypher, **_parameters):
+            return [row]
+
+    post, _ran = admin
+    driver = type("Driver", (), {"session": staticmethod(lambda **_options: Session())})()
+    monkeypatch.setattr(query_api, "neo4j_client", type("Client", (), {"driver": driver})())
+    answer = post("MATCH (m) RETURN m")
+    iso = when.iso_format()
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "results": [
+            {
+                "m": {"name": "emotet", "seen": iso, "dates": [iso]},
+                "at": iso,
+                "pair": [1, iso],
+                "map": {"a": {"b": iso}},
+                "n": 3,
+                "none": None,
+            }
+        ],
+        "count": 1,
+    }
+
+
 @pytest.mark.parametrize("cypher", REFUSED)
 def test_the_admin_route_refuses(admin, cypher):
     post, ran = admin
