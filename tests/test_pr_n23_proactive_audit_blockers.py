@@ -186,46 +186,6 @@ class TestFix3VulnerabilitySdoExportsEnrichment:
 
 
 # ===========================================================================
-# Fix #4 — cisa_collector re-raises on transient errors when push_to_misp=False
-# ===========================================================================
-
-
-class TestFix4CisaCollectorReraises:
-    """When ``push_to_misp=False``, errors must propagate to the caller —
-    the PR-N17 fix for NVD, now mirrored for CISA."""
-
-    def test_cisa_reraises_on_push_to_misp_false(self):
-        src = (SRC / "collectors" / "cisa_collector.py").read_text()
-        # Pin that all 4 transient-error handlers of the MAIN collect
-        # flow (Timeout/ConnectionError/HTTPError/Exception) have a
-        # bare ``raise`` at the bottom of the else-branch.
-        #
-        # There are multiple ``except requests.exceptions.Timeout`` blocks
-        # in the module (health-check, collect, etc.). Anchor on the
-        # distinctive PR-N23 fix comment that's only in the collect path.
-        anchor = "PR-N23 BLOCKER #4"
-        start = src.find(anchor)
-        assert start != -1, (
-            "cisa_collector must contain the PR-N23 BLOCKER #4 comment block "
-            "marking the collect-path exception handlers"
-        )
-        # Scan a generous window forward (the 4 handlers span ~30 lines).
-        block = src[start : start + 4000]
-
-        # Each of the 4 handlers should contain exactly one bare ``raise``
-        raise_count = sum(1 for line in block.splitlines() if line.strip() == "raise")
-        assert raise_count >= 4, (
-            f"CISA collector must ``raise`` in all 4 collect-path transient-error handlers "
-            f"when push_to_misp=False; found only {raise_count} bare-raise statements."
-        )
-        # Must also reference the push_to_misp branch (the fix is "if
-        # push_to_misp: return status; else: raise").
-        assert "if push_to_misp:" in block, (
-            "the fix pattern is ``if push_to_misp: return self._return_status(...); else: raise``"
-        )
-
-
-# ===========================================================================
 # Fix #5 — _IS_PROD fails-closed (secure default)
 # ===========================================================================
 

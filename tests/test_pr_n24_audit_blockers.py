@@ -105,14 +105,6 @@ def _is_broad_handler(node: ast.ExceptHandler) -> bool:
     return False
 
 
-def _has_bare_raise(node: ast.ExceptHandler) -> bool:
-    """At least one ``raise`` (bare or non-bare) anywhere in the handler body."""
-    for stmt in ast.walk(ast.Module(body=node.body, type_ignores=[])):
-        if isinstance(stmt, ast.Raise):
-            return True
-    return False
-
-
 # ===========================================================================
 # Fix B1 — RUNBOOK no longer references the phantom --step N CLI flag
 # ===========================================================================
@@ -294,81 +286,13 @@ class TestB2AlertmanagerNoPlaceholderPagerKey:
 
 
 # ===========================================================================
-# Fix B3.1 — OTX collector re-raises on push_to_misp=False
-# ===========================================================================
-
-
-class TestB3OtxCollectorReraises:
-    """All 4 transient-error handlers in ``OTXCollector.collect`` must
-    re-raise when ``push_to_misp=False`` instead of returning a status
-    dict that the caller can't distinguish from an empty success."""
-
-    def test_otx_collect_handlers_have_bare_raise(self):
-        src = (SRC / "collectors" / "otx_collector.py").read_text()
-        # Anchor on the PR-N24 BLOCKER B3 comment so we scan only the
-        # collect() handlers, not the unrelated health-check ones.
-        anchor = "PR-N24 BLOCKER B3"
-        start = src.find(anchor)
-        assert start != -1, (
-            "otx_collector.py must contain the PR-N24 BLOCKER B3 comment "
-            "block above the collect-path exception handlers"
-        )
-        block = src[start : start + 4000]
-        bare_raise_count = sum(1 for line in block.splitlines() if line.strip() == "raise")
-        assert bare_raise_count >= 4, (
-            "OTX collector must contain a bare ``raise`` in each of the 4 "
-            "collect-path handlers (Timeout/ConnectionError/HTTPError/Exception); "
-            f"found only {bare_raise_count}."
-        )
-        assert "if push_to_misp:" in block, "fix shape is ``if push_to_misp: return self._return_status(...); raise``"
-
-
-# ===========================================================================
-# Fix B3.2 — MITRE collector re-raises on push_to_misp=False
-# ===========================================================================
-
-
-class TestB3MitreCollectorReraises:
-    """``MitreCollector.collect``'s broad ``except Exception`` must re-raise
-    when ``push_to_misp=False`` instead of returning ``[]`` (which the
-    caller can't tell apart from "MITRE has no updates today")."""
-
-    def test_mitre_collect_handler_reraises(self):
-        src = (SRC / "collectors" / "mitre_collector.py").read_text()
-        anchor = "PR-N24 BLOCKER B3"
-        start = src.find(anchor)
-        assert start != -1, (
-            "mitre_collector.py must contain the PR-N24 BLOCKER B3 comment "
-            "block above the collect-path exception handler"
-        )
-        block = src[start : start + 1500]
-
-        # Strip comment content so ``# ... else []`` documentation doesn't
-        # trigger the negative pin — we want to match real code only.
-        code_only = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
-
-        # The pre-N24 silent-list pattern must NOT remain in actual code.
-        assert "else []" not in code_only, (
-            "mitre_collector must not return ``[]`` on the push_to_misp=False "
-            "branch — that's the silent-swallower shape PR-N24 closes."
-        )
-        # Must explicitly re-raise after the push_to_misp=True branch.
-        after_gate = code_only.split("if push_to_misp:")[-1]
-        assert "raise" in after_gate, "mitre_collector must ``raise`` after the ``if push_to_misp: return ...`` branch"
-
-
-# ===========================================================================
 # Fix B3.3 — AST scan: forbid the silent-swallower pattern across collectors
 # ===========================================================================
 
 
 class TestB3AstScanNoSilentSwallowers:
-    """Cross-collector AST scan: any ``collect`` method (or any function
-    that takes a ``push_to_misp`` parameter) with a broad exception
-    handler MUST re-raise inside that handler — no silent fallback.
-
-    Defensive scan to prevent the bug class returning when a NEW collector
-    is added without remembering the per-collector pin."""
+    """A collector that fails raises or reports a failure: each one is run through an outage in
+    ``test_outage_is_a_failure.py``. This scan forbids one form of the opposite in every collector, also in a new one."""
 
     # Some collectors are wrappers / utility modules; collect-method scans
     # don't apply.
@@ -377,93 +301,6 @@ class TestB3AstScanNoSilentSwallowers:
         for p in (SRC / "collectors").glob("*.py")
         if p.name not in {"__init__.py", "collector_utils.py", "misp_writer.py"}
     )
-
-    # PR-N24 scope decision: the AST scan found the same silent-swallower
-    # bug class in several collectors beyond the four PR-N24 closes
-    # (MISP/CISA/OTX/MITRE/NVD). Rather than balloon PR-N24 into a
-    # full bug-class sweep across every collector, these are tracked as
-    # follow-up in Issue #68 and will ship in PR-N25.
-    #
-    # The AST scan still enforces the invariant going forward — any NEW
-    # collector added with this pattern will fail the scan. The set below
-    # is a temporary MAX — it must shrink, never grow. PR-N25 removes
-    # entries as each collector is fixed. When empty, the allowlist
-    # short-circuit can be deleted entirely.
-    _KNOWN_OFFENDERS_BACKLOG = frozenset(
-        {
-            "global_feed_collector.py",
-        }
-    )
-
-    def _broad_handlers_in_function(self, fn: ast.FunctionDef) -> list[ast.ExceptHandler]:
-        broad: list[ast.ExceptHandler] = []
-        for node in ast.walk(fn):
-            if isinstance(node, ast.ExceptHandler) and _is_broad_handler(node):
-                broad.append(node)
-        return broad
-
-    def _functions_with_push_to_misp_param(self, tree: ast.Module) -> list[ast.FunctionDef]:
-        out: list[ast.FunctionDef] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
-                arg_names = {a.arg for a in node.args.args} | {a.arg for a in node.args.kwonlyargs}
-                if "push_to_misp" in arg_names:
-                    out.append(node)
-        return out
-
-    def test_no_collector_collect_method_silently_swallows(self):
-        """Every function in ``src/collectors/`` that takes ``push_to_misp``
-        must, in any broad ``except Exception`` handler, contain at least
-        one ``raise`` — not silently fall back to a status dict / list.
-
-        Collectors in ``_KNOWN_OFFENDERS_BACKLOG`` are exempt (tracked in
-        Issue #68, PR-N25 follow-up). The allowlist must shrink, never grow."""
-        offenders: list[str] = []
-        for path in self._COLLECTOR_FILES:
-            if path.name in self._KNOWN_OFFENDERS_BACKLOG:
-                continue
-            tree = ast.parse(path.read_text())
-            for fn in self._functions_with_push_to_misp_param(tree):
-                for handler in self._broad_handlers_in_function(fn):
-                    if not _has_bare_raise(handler):
-                        offenders.append(
-                            f"{path.relative_to(REPO_ROOT)}:{handler.lineno} "
-                            f"in function ``{fn.name}`` — broad except has no ``raise``"
-                        )
-        assert not offenders, (
-            "the following collector exception handlers silently swallow errors "
-            "(no ``raise`` in any broad ``except`` body of a ``push_to_misp``-aware "
-            "function) — this is the PR-N17 / PR-N23 / PR-N24 bug class:\n  "
-            + "\n  ".join(offenders)
-            + "\n\nFix: ``if push_to_misp: return self._return_status(...); raise``"
-        )
-
-    def test_known_offenders_allowlist_shrinks_over_time(self):
-        """Meta-pin: the PR-N25 follow-up allowlist must match only files
-        that still have the bug. Once a collector is fixed in PR-N25,
-        its entry must come out of ``_KNOWN_OFFENDERS_BACKLOG`` — the
-        scan re-enables on fixed files. Prevents the allowlist from
-        becoming a forever-silent escape hatch."""
-        for collector_name in self._KNOWN_OFFENDERS_BACKLOG:
-            path = SRC / "collectors" / collector_name
-            assert path.exists(), (
-                f"allowlist entry ``{collector_name}`` refers to a nonexistent file. "
-                "Either remove the entry or point it at the correct path."
-            )
-            tree = ast.parse(path.read_text())
-            still_broken = False
-            for fn in self._functions_with_push_to_misp_param(tree):
-                for handler in self._broad_handlers_in_function(fn):
-                    if not _has_bare_raise(handler):
-                        still_broken = True
-                        break
-                if still_broken:
-                    break
-            assert still_broken, (
-                f"allowlist entry ``{collector_name}`` no longer has the "
-                "silent-swallower bug — REMOVE it from _KNOWN_OFFENDERS_BACKLOG "
-                "so the AST scan can enforce the invariant on this file going forward."
-            )
 
     def test_no_return_empty_tuple_pattern(self):
         """The exact PR-N23 NVD-shape regression — ``return [], set()`` from

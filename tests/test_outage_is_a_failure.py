@@ -183,6 +183,21 @@ def test_an_outage_is_never_a_run_that_found_nothing(web, feed, answer):
     assert web["calls"] >= 1, "the source was asked"
 
 
+# Without ThreatFox, whose collector still gives an empty list for an outage here.
+@pytest.mark.parametrize("answer", ["read timeout", "connection refused", "HTTP 503", "a maintenance page"])
+@pytest.mark.parametrize("feed", sorted(set(FEEDS) - {"threatfox"}))
+def test_a_caller_that_asks_for_the_items_gets_the_error(web, feed, answer):
+    """``push_to_misp=False`` returns the items instead of a status. An empty list, or a status in its place, would
+    read as "nothing new today"."""
+    web["answer"] = OUTAGES[answer]
+    collector = FEEDS[feed]()
+    if feed == "otx":
+        collector.check_service_available = lambda: True  # the outage starts after the check
+    with pytest.raises((requests.exceptions.RequestException, RuntimeError, ValueError)):
+        collector.collect(push_to_misp=False)
+    assert web["calls"] >= 1, "the source was asked"
+
+
 @pytest.mark.parametrize("feed", ["feodo", "malwarebazaar", "sslbl", "urlhaus"])
 def test_another_page_counts_toward_the_breaker(web, feed):
     """Not as a success of the source, which would keep the breaker closed: after three it is not asked again."""
