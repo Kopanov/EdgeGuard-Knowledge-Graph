@@ -213,13 +213,6 @@ class TestThreatFoxDaysClampedToApiMax:
             "ThreatFox baseline must clamp days to [1, 7] — the API hard cap"
         )
 
-    def test_threatfox_clamp_logs_bulk_export_pointer(self, source: str) -> None:
-        """When baseline_days > 7 the collector must log an INFO
-        pointing operators at the bulk export as the documented
-        alternative."""
-        assert "https://threatfox.abuse.ch/export/" in source, "clamp log must point at the documented bulk-export URL"
-        assert "clamped to days=" in source, "clamp log must say ``clamped to days=`` so operators see the behaviour"
-
     def test_threatfox_clamp_actually_runs_in_baseline(self, monkeypatch) -> None:
         """Behavioural check: drive ``collect(baseline=True,
         baseline_days=730)`` with a mocked ``_fetch_iocs`` and assert
@@ -281,9 +274,9 @@ class TestThreatFoxDaysClampedToApiMax:
         # Case 1: baseline with days > 7 → clamp log fires
         with caplog.at_level(logging.INFO, logger=gfc.logger.name):
             collector.collect(push_to_misp=True, baseline=True, baseline_days=365)
-        assert any("clamped to days=7" in rec.message for rec in caplog.records), (
-            "baseline_days=365 should emit the clamp log"
-        )
+        clamped = [rec.message for rec in caplog.records if "clamped to days=7" in rec.message]
+        assert clamped, "baseline_days=365 should emit the clamp log"
+        assert "https://threatfox.abuse.ch/export/ " in clamped[0], "the log names where the older records are"
         caplog.clear()
 
         # Case 2: incremental with days=3 → no clamp log
