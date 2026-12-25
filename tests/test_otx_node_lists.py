@@ -35,8 +35,10 @@ os.environ.setdefault("MISP_API_KEY", "test-key-otx-node-lists")
 
 import build_relationships as br  # noqa: E402
 import canonical_threat_actors as cta  # noqa: E402
+import link_compiler  # noqa: E402
 import link_records  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 
 LABELS = ("ThreatActor", "Malware")
 OPEN_LEVELS = "[" + ", ".join(f'"{lvl}"' for lvl in sorted(link_tlp.PUBLIC_TLP)) + "]"
@@ -195,6 +197,29 @@ class _Client:
         return [{"count": 0, "c": 0, "reports": [], "pulses": 0, "indicators": 0, "pairs": 0, "restricted": 0}]
 
 
+class _StrictClient(_Client):
+    """The client with strict reads: one node per label to compile; the batch of *failing_label* fails every time."""
+
+    def __init__(self, failing_label: Optional[str] = None) -> None:
+        super().__init__()
+        self.failing_label = failing_label
+
+    def run_strict(self, query, params=None):
+        for label in node_view.NODE_LABELS:
+            if query == node_view.outer_statement(label):
+                return [{"id": f"{label}-1"}]
+            if query == node_view.compile_statement(label):
+                assert params["nv_ids"] == [f"{label}-1"]
+                self.events.append(("nodes", label))
+                if label == self.failing_label:
+                    raise RuntimeError("down")
+                return [{"nodes": 1, "written": 1, "restricted": 0}]
+            if query == node_view.close_statement(label):
+                self.events.append(("closed", label))
+                return [{"closed": 1}]
+        return []
+
+
 def _run_build(monkeypatch, client: _Client, failing: Tuple[str, ...] = ()) -> Tuple[Any, List[Dict[str, Any]]]:
     sent: List[Dict[str, Any]] = []
 
@@ -303,6 +328,28 @@ class TestTheStep:
             ok, _sent = _run_build(monkeypatch, client, failing=(br._NODE_LIST_STEP["ThreatActor"],))
         assert ok is False
         assert " node_lists=failed " in _summary(caplog)
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["ok", "failed"])
+    def test_every_nodes_fields_are_compiled_before_the_link_kinds(self, monkeypatch, caplog, fails):
+        """The build compiles the fields of the nodes of every label from their open records. A batch that fails twice
+        closes its nodes; the link kinds still run, but the build is no success: those nodes show no values."""
+        client = _StrictClient(failing_label="Tool" if fails else None)
+
+        def compile_kind(_client, spec, params, **_kw):
+            client.events.append(("kind", spec.label))
+            return link_compiler.CompileResult(kind=spec.label, pass_name="build")
+
+        monkeypatch.setattr(link_compiler, "compile_kind", compile_kind)
+        with caplog.at_level(logging.INFO):
+            ok, _sent = _run_build(monkeypatch, client)
+        assert ok is not fails
+        assert f" node_view={'failed' if fails else 'ok'} " in _summary(caplog) and " failures=0/22 " in caplog.text
+        steps = [event for event in client.events if event[0] in ("nodes", "closed", "kind")]
+        compiled = [("nodes", label) for label in node_view.NODE_LABELS]
+        if fails:
+            compiled[-1:] = [("nodes", "Tool")] * 2 + [("closed", "Tool")]
+        assert node_view.NODE_LABELS[-1] == "Tool"
+        assert steps == compiled + [("kind", link_tlp.kind_label(kind)) for kind in link_tlp.COMPILED_KINDS]
 
 
 # --------------------------------------------------------------------------- L4-T2: REPORT_ACTORS_QUERY

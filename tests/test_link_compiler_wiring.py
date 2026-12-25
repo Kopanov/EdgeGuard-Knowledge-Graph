@@ -483,6 +483,29 @@ class TestS2T13SettleFailures:
         assert ("[LINK-TLP-FAILED] stage=node_view failed rel_type=nodes" in caplog.text) is fails
         assert ("[NODE-VIEW-FAILED] Malware stage=batch RuntimeError 1 nodes" in caplog.text) is fails
 
+    def test_a_failed_node_batch_is_in_the_result_of_a_settle_and_of_a_merge(self, monkeypatch):
+        """Both tell their caller, whatever the kinds answer: without it a merge or a settle whose nodes were closed
+        reads as complete."""
+
+        class NodesFail(_Client):
+            def read_link_levels(self):
+                return TestS2T13SettleFailures.LEVELS
+
+        def settled_and_merged(fail):
+            client = NodesFail([], fail=fail)
+            settled = lc.settle_kinds(client, self.LEVELS, run_start="t")
+            client = NodesFail([], fail=fail)
+            return settled, lc.compile_after_merge(client, "Malware", ["Malware-1"], {})
+
+        ok = lambda _client, kind, *_a, **_kw: lc.CompileResult(kind=lc.get_kind(kind).label, pass_name="settle")  # noqa: E731
+        monkeypatch.setattr(lc, "compile_kind", ok)
+        settled, merged = settled_and_merged({})
+        assert settled.ok and [r.kind for r in merged] == [s.label for s in lc.merged_kinds("Malware")]
+        assert all(r.ok for r in merged)
+        settled, merged = settled_and_merged({node_view.compile_statement("Malware"): 2})
+        assert all(r.ok for r in settled.results) and not settled.ok
+        assert [(r.kind, r.failed) for r in merged if not r.ok] == [("Malware node view", ["nodes"])]
+
     @pytest.mark.parametrize("failing", range(len(COMPILED)), ids=lambda i: COMPILED[i].label)
     def test_a_failed_kind_fails_the_run_writes_no_stamp_and_the_next_kinds_run(self, monkeypatch, caplog, failing):
         calls: List[str] = []
