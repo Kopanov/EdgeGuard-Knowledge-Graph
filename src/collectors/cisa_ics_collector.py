@@ -930,6 +930,10 @@ class CISAICSCollector:
                 continue
             if path not in selected or ts > selected[path]:
                 selected[path] = ts
+        if not self._listing:
+            # The file lists every advisory, so one without a row is another page and not a day without
+            # advisories (2026-12-25; a baseline has its floor for this).
+            raise CISAICSTransientError(f"CISA ICS: {CHANGES_FILE} lists no advisory")
         paths = sorted(selected, key=lambda p: (selected[p], p))  # oldest first so a capped run advances safely
         return paths, selected
 

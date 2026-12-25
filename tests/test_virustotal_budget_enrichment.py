@@ -850,6 +850,31 @@ def test_consecutive_transport_errors_stop_the_run_but_keep_results(collector) -
     assert out["vt_stopped"] == "http_errors" and out["vt_lookup_errors"] == 3
 
 
+@pytest.mark.parametrize("hashes", [[H1], [H1, H2, H3, H4]], ids=["fewer than the stop", "stopped"])
+@pytest.mark.parametrize(
+    "answer",
+    [requests.exceptions.Timeout("y"), FakeResponse(503, {}), FakeResponse(200, {})],
+    ids=["timeout", "HTTP 503", "no file object"],
+)
+def test_an_outage_is_a_named_skip_and_not_a_run_that_found_nothing(collector, hashes, answer) -> None:
+    """2026-12-25: it was a success with 0 items, which stamped VirusTotal as collected."""
+    collector.misp_writer.session.post.return_value = _misp_rows(*hashes)
+    collector._test_responses.update({h: answer for h in hashes})
+    out = collector.collect(limit=10, push_to_misp=True)
+    assert out["skipped"] is True and out["skip_reason_class"] == "virustotal_unavailable"
+    assert out["vt_lookup_errors"] == min(len(hashes), 3) and out["count"] == 0
+    collector.misp_writer.push_items.assert_not_called()
+
+
+def test_hashes_virustotal_does_not_know_are_a_run_without_items(collector) -> None:
+    """The control: VirusTotal answered, once with 404 and then no more."""
+    collector.misp_writer.session.post.return_value = _misp_rows(H1, H2)
+    collector._test_responses.update({H1: FakeResponse(404, {}), H2: requests.exceptions.Timeout("y")})
+    out = collector.collect(limit=10, push_to_misp=True)
+    assert out["success"] is True and not out.get("skipped") and out["count"] == 0
+    assert out["vt_lookup_errors"] == 1
+
+
 def test_without_misp_push_items_are_returned(collector) -> None:
     collector.misp_writer.session.post.return_value = _misp_rows(H1)
     collector._test_responses[H1] = FakeResponse(200, _vt_file(H1))

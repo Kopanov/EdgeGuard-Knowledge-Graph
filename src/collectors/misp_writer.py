@@ -46,6 +46,7 @@ from config import (
     otx_industry_zones,
 )
 from cvss_selection import cvss_rating_tag, normalize_attack_vector
+from graph_member_keys import MAX_ATTR_VALUE_BYTES
 from lock_files import exclusive_flock, misp_event_lock_path
 from misp_value_rules import CASE_NORMALISED_TYPES, MISP_REFANG_RULES, refang_as_misp  # noqa: F401  — see below
 from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
@@ -2118,6 +2119,18 @@ def sanitize_value(value: str, max_length: int = 255) -> str:
     return value
 
 
+def whole_indicator_value(value: Any) -> str:
+    """An indicator's value as it goes to MISP (2026-12-25): cleaned as ``sanitize_value`` does, never cut.
+
+    It was cut at 1,024 characters and given ``...``: an address nobody reported, marked for detection, while
+    the reported one was lost. A value over the size the sync reads (``EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES``,
+    default 4,096 bytes) gives ``""``: it would never reach the graph."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = sanitize_value(value, max_length=max(len(value), 1))
+    return cleaned if len(cleaned.encode("utf-8", "surrogatepass")) <= MAX_ATTR_VALUE_BYTES else ""
+
+
 def rate_limited(max_per_second: float = 2.0):
     """Rate limiting decorator to avoid overwhelming APIs.
 
@@ -3342,10 +3355,20 @@ class MISPWriter:
         if not value:
             return None
 
-        # Sanitize the value
-        value = sanitize_value(value, max_length=1024)
-        if not value:
+        # Clean the value; it is kept whole or not sent at all.
+        cleaned = whole_indicator_value(value)
+        if not cleaned:
+            if isinstance(value, str) and value.strip():
+                logger.warning(
+                    "%s value of %d characters not sent to MISP: over EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES (%d bytes), "
+                    "the size the sync reads (starts with %r)",
+                    ind_type,
+                    len(value),
+                    MAX_ATTR_VALUE_BYTES,
+                    value.strip()[:80],
+                )
             return None
+        value = cleaned
 
         misp_type = self.map_indicator_type(ind_type, value)
 

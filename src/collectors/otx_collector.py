@@ -52,6 +52,7 @@ from canonical_threat_actors import (
 # Shared utilities
 from collectors.collector_utils import (
     OTX_API_KEY_PLACEHOLDERS,
+    UnexpectedFeedAnswer,
     is_auth_or_access_denied,
     make_skipped_optional_source,
     make_status,
@@ -64,8 +65,8 @@ from collectors.misp_writer import (
     MISPWriter,
     _resolve_vulnerability_cve_id_for_misp,
     pulse_copies_allowed,
-    sanitize_value,
     tlp_rank,
+    whole_indicator_value,
 )
 from config import (
     OTX_API_KEY,
@@ -882,7 +883,8 @@ def _record_pairs(pulse: Dict[str, Any], map_type: Any) -> List[List[str]]:
     """The ``[MISP type, value]`` pairs of *pulse*'s record: the (type, value) pairs the push sends to MISP for the
     items ``_process_pulse`` makes of its indicators, and its CVE references as ``vulnerability``. An indicator is
     typed by the collector's type mapping *map_type* and valued by ``_pulse_indicator_value`` (a defanged value
-    refanged as MISP refangs it), then the writer's type mapping runs on the value ``sanitize_value`` leaves; the
+    refanged as MISP refangs it), then the writer's type mapping runs on the value ``whole_indicator_value`` leaves
+    (none for a value too long for the push, 2026-12-25); the
     non-file hash types are not collected. Indicators the collector's same-run fold makes one item
     (``_pulse_item_key``: a URL that differs from an earlier one of the pulse only in the case of its scheme or host,
     a value of a type MISP stores in one case, ...) give one pair, the first one's, the spelling the push sends; so
@@ -908,7 +910,7 @@ def _record_pairs(pulse: Dict[str, Any], map_type: Any) -> List[List[str]]:
         if key in folded:
             continue
         folded.add(key)
-        value = sanitize_value(item_value, max_length=1024)
+        value = whole_indicator_value(item_value)
         if not value:
             continue
         misp_type = _misp_attribute_type(indicator_type, value)
@@ -1127,7 +1129,10 @@ class OTXCollector:
             )
 
         data = response.json()
-        pulses = data.get("results", []) if isinstance(data, dict) else data
+        pulses = data.get("results") if isinstance(data, dict) else data
+        if not isinstance(pulses, list):
+            # 2026-12-25: an HTTP 200 answer without the list ({}, an error object) read as "no pulses".
+            raise UnexpectedFeedAnswer("OTX: the answer holds no 'results' list")
         # 2026-10: OTX states how many pulses match the request; a baseline logs it (coverage check).
         count = data.get("count") if isinstance(data, dict) else None
         self._otx_reported_total = count if isinstance(count, int) and not isinstance(count, bool) else None

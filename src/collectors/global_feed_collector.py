@@ -22,6 +22,8 @@ from collectors.collector_utils import (
     THREATFOX_API_KEY_PLACEHOLDERS,
     RateLimiter,
     TransientServerError,
+    UnexpectedFeedAnswer,
+    feed_has_header,
     feed_time,
     install_export_key_log_filter,
     is_auth_or_access_denied,
@@ -32,6 +34,7 @@ from collectors.collector_utils import (
     optional_api_key_effective,
     redact_export_key,
     request_with_rate_limit_retries,
+    require_http_200,
     retry_with_backoff,
     scrub_export_key_error,
     scrub_export_key_response,
@@ -360,9 +363,7 @@ class ThreatFoxCollector:
             retry_on_403=False,
             context="ThreatFox",
         )
-        if response.status_code != 200:
-            response.raise_for_status()
-        return response.json()
+        return require_http_200(response, "ThreatFox").json()
 
     def collect(
         self,
@@ -459,7 +460,12 @@ class ThreatFoxCollector:
                     )
                 return results
 
-            iocs = data.get("data", [])
+            iocs = data.get("data")
+            if not isinstance(iocs, list):
+                # 2026-12-25: "ok" without the list was a run that found 0 IOCs.
+                raise UnexpectedFeedAnswer(
+                    f"ThreatFox: query_status ok, but 'data' is {type(iocs).__name__}, expected a list"
+                )
             logger.info(f"[FETCH] ThreatFox: Got {len(iocs)} IOCs")
 
             # 2026-10: the source's own cap (``EDGEGUARD_THREATFOX_MAX_PER_RUN``) replaces the
@@ -630,8 +636,7 @@ class URLhausCollector:
             # server builds it on demand — the old 30 s read limit was sized for a smaller file.
             timeout=(15, 120),
         )
-        response.raise_for_status()
-        return response.text
+        return require_http_200(response, "URLhaus").text
 
     def collect(
         self, limit: Optional[int] = None, push_to_misp: bool = True, baseline: bool = False, baseline_days: int = 365
@@ -702,6 +707,10 @@ class URLhausCollector:
                 data_lines = [ln for ln in all_lines if ln and not ln.startswith("#")]
                 rows = list(csv.reader(io.StringIO("\n".join(data_lines))))
                 listed = len(rows)
+                if not any(len(parts) >= 5 for parts in rows) and not feed_has_header(raw_text, "id"):
+                    # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty
+                    # body) was a run that found 0 URLs. An empty export still holds its header.
+                    raise UnexpectedFeedAnswer("the download is not the export (no rows, no 'id' header)")
                 if cap is not None and listed > cap:
                     rows = newest_first(rows, lambda parts: feed_time(parts[1]) if len(parts) > 1 else None)[:cap]
                     logger.warning(
@@ -1151,8 +1160,15 @@ class MalwareBazaarCollector:
                 return make_status(MALWAREBAZAAR_SOURCE_ID, False, count=0, error=str(e))
             raise
 
-        MALWAREBAZAAR_CIRCUIT_BREAKER.record_success()
         rows = self.parse_export(raw_text)
+        if not rows and not feed_has_header(raw_text, "first_seen_utc"):
+            # 2026-12-25: an HTTP 200 answer that is not the export (a maintenance page, an empty body) was
+            # a run that found 0 samples. An empty export still holds its header.
+            MALWAREBAZAAR_CIRCUIT_BREAKER.record_failure()
+            raise MalwareBazaarTransientError(
+                "MalwareBazaar: the download is not the export (no rows, no 'first_seen_utc' header)"
+            )
+        MALWAREBAZAAR_CIRCUIT_BREAKER.record_success()
 
         items: List[Dict[str, Any]] = []
         seen: set = set()

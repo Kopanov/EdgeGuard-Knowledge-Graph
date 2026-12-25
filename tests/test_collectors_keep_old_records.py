@@ -34,6 +34,8 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from nvd_pages import one_page  # noqa: E402
+
 from collectors import nvd_collector, otx_collector  # noqa: E402
 from collectors.nvd_collector import NVDCollector  # noqa: E402
 from collectors.otx_collector import OTXCollector  # noqa: E402
@@ -176,7 +178,7 @@ class TestNvdKeepsOldCves:
         published_at = datetime.fromisoformat(published).replace(tzinfo=timezone.utc)
         record = _nvd_record(published + zone)
 
-        def fake_batch(self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, **_filters):
+        def fake_batch(self, pub_start_iso=None, pub_end_iso=None, start_index=0, limit=2000, extra_params=None):
             if pub_start_iso is None:  # requests without a publication window: nothing here
                 return []
             start = datetime.fromisoformat(pub_start_iso)
@@ -185,7 +187,7 @@ class TestNvdKeepsOldCves:
 
         with (
             patch.object(NVDCollector, "check_service_available", return_value=True),
-            patch.object(NVDCollector, "_fetch_cves_batch", fake_batch),
+            patch.object(NVDCollector, "_fetch_cves_page", one_page(fake_batch)),
             patch.object(nvd_collector, "get_source_checkpoint", return_value={}),
             patch.object(nvd_collector, "update_source_checkpoint"),
             patch.object(nvd_collector.time, "sleep"),

@@ -21,6 +21,8 @@ if _SRC not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-nvd-retry")
 os.environ.setdefault("MISP_API_KEY", "test-key-nvd-retry")
 
+from nvd_pages import one_page  # noqa: E402
+
 from collectors import nvd_collector as nc  # noqa: E402
 
 
@@ -81,7 +83,7 @@ def test_a_retry_after_a_window_abort_pushes_every_window(monkeypatch):
         # One clock for the test and both attempts: a later reading on a slow runner names the
         # windows a second apart, and the retry's windows would no longer match the expected ones.
         patch.object(nc, "_utc_now", lambda: now),
-        patch.object(nc.NVDCollector, "_fetch_cves_batch", fetch_batch),
+        patch.object(nc.NVDCollector, "_fetch_cves_page", one_page(fetch_batch)),
         patch.object(nc.NVDCollector, "check_service_available", lambda self: True),
     ):
         first = _Writer()

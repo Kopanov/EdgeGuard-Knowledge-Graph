@@ -627,8 +627,47 @@ def make_skipped_optional_source(
     )
 
 
+class UnexpectedFeedAnswer(requests.exceptions.RequestException):
+    """The provider answered, but not with the data asked for (2026-12-25): a redirect, a maintenance
+    page or a JSON body without the list. Such an answer holds no items, which is not the same as a
+    feed without items: the collectors report it as a failure, never as a run that found nothing."""
+
+
+def require_http_200(response: requests.Response, context: str) -> requests.Response:
+    """*response* when its status is 200; every other status raises ``HTTPError``.
+
+    ``Response.raise_for_status`` lets the 3xx codes pass, and the collectors follow no redirect
+    (``request_with_rate_limit_retries``), so a feed that moved answered with an empty body and
+    counted as a run without items (2026-12-25)."""
+    code = response.status_code
+    if code != 200:
+        response.raise_for_status()
+        raise requests.exceptions.HTTPError(f"{context}: HTTP {code} instead of the data", response=response)
+    return response
+
+
+def feed_has_header(raw_text: str, first_column: str) -> bool:
+    """Whether a CSV download holds its header row, recognised by the name of its first column.
+
+    The abuse.ch lists write the header as a ``#`` comment or as a plain row, quoted or not. A list
+    may be empty; without its header it is not the list (an error or maintenance page)."""
+    wanted = first_column.lower()
+    for line in (raw_text or "").splitlines():
+        first = line.lstrip("\ufeff \t#").split(",", 1)[0].strip().strip('"').strip().lower()
+        if first == wanted:
+            return True
+    return False
+
+
+# 401 / 403 as a number of its own in an error text, not as the start of a longer one ("char 4013").
+_HTTP_AUTH_CODE_RE = re.compile(r"(?:^|(?<=\s))40[13](?!\w|\.\d)")
+
+
 def is_auth_or_access_denied(exc: BaseException) -> bool:
     """True if *exc* is HTTP 401/403 or a typical invalid/missing API key rejection."""
+    if isinstance(exc, ValueError) and hasattr(exc, "lineno") and hasattr(exc, "colno"):
+        # A body JSON cannot read: the text holds only positions ("line 1 column 401 (char 400)").
+        return False
     try:
         if isinstance(exc, requests.HTTPError):
             r = exc.response
@@ -645,9 +684,7 @@ def is_auth_or_access_denied(exc: BaseException) -> bool:
         return True
     if "status code 401" in low or "status code 403" in low:
         return True
-    if " 401" in raw or raw.strip().startswith("401"):
-        return True
-    if " 403" in raw or "forbidden" in low:
+    if _HTTP_AUTH_CODE_RE.search(raw) or "forbidden" in low:
         return True
     if "unauthorized" in low:
         return True

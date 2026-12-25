@@ -22,6 +22,7 @@ from collector_failure_alerts import is_transient_external_error
 from collectors.collector_utils import (
     RateLimiter,
     TransientServerError,
+    feed_has_header,
     feed_time,
     is_auth_or_access_denied,
     lower_limit,
@@ -29,6 +30,7 @@ from collectors.collector_utils import (
     make_status,
     newest_first,
     request_with_rate_limit_retries,
+    require_http_200,
     retry_with_backoff,
     source_run_cap,
     status_after_misp_push,
@@ -64,8 +66,16 @@ def _feed_text(response: requests.Response, context: str) -> str:
     code = response.status_code
     if code == 429 or code >= 500:
         raise FeedTransientError(f"{context} download HTTP {code}", response=response)
-    response.raise_for_status()
-    return response.text
+    return require_http_200(response, context).text
+
+
+def _require_the_list(raw_text: str, rows: List[Any], first_column: str, context: str) -> None:
+    """Raise :class:`FeedTransientError` when an HTTP 200 download without a single row is not the list.
+
+    2026-12-25: a maintenance page, an empty body or a JSON error answered with HTTP 200 was a successful
+    run without items. An empty list still holds its header row and stays one."""
+    if not rows and not feed_has_header(raw_text, first_column):
+        raise FeedTransientError(f"{context}: the download is not the list (no rows, no {first_column!r} header)")
 
 
 def _feed_failure(
@@ -330,6 +340,8 @@ class FeodoCollector:
                     "" if rows else "; the download does not look like the Feodo CSV",
                 )
 
+            _require_the_list(raw_text, rows, "first_seen_utc", "Feodo")
+
             records = feodo_merge_rows(rows)
             # 2026-10: the source's own cap (``EDGEGUARD_FEODO_MAX_PER_RUN``) replaces the generic
             # incremental default, which reported only the first 200 servers of the list; a run whose
@@ -553,6 +565,7 @@ class SSLBlacklistCollector:
                 if len(parts) < 3 or parts[0].lower() == "listingdate" or not parts[1]:
                     continue
                 rows.append(parts)
+            _require_the_list(raw_text, rows, "Listingdate", "SSL Blacklist")
 
             # 2026-10: the source's own cap (``EDGEGUARD_SSLBL_MAX_PER_RUN``) replaces the generic
             # incremental default, which reported only the first 200 fingerprints of the list; a run

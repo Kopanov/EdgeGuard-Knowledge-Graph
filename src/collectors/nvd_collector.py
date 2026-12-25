@@ -792,7 +792,7 @@ class NVDCollector:
         #
         # Fix: distinguish the two failure modes.
         #   - API returned 200 with ``vulnerabilities: []`` → legit empty.
-        #     Return ``[]`` (caller may increment consecutive_empty).
+        #     Return ``[]`` (the caller compares it with ``totalResults``).
         #   - API returned non-200 AFTER rate-limit retries → raise
         #     NvdBatchFetchError so caller aborts the window.
         #   - Exception inside the HTTP call → raise NvdBatchFetchError.
@@ -859,10 +859,11 @@ class NVDCollector:
             )
             raise NvdBatchFetchError(f"NVD response JSON is {type(data).__name__}, expected dict")
 
-        vulnerabilities = data.get("vulnerabilities", [])
+        # 2026-12-25: NVD sends both fields in every answer, an empty one included. A body without them
+        # (``{}``, an error object) read as "no records" and closed a window or a KEV sweep unread.
+        vulnerabilities = data.get("vulnerabilities")
         # Defense-in-depth: confirm ``vulnerabilities`` is a list.
-        # A legitimate empty response returns ``[]`` (caller's
-        # consecutive_empty counter handles end-of-window). A bad
+        # A legitimate empty response returns ``[]``. A bad
         # payload with ``vulnerabilities: "some string"`` would
         # otherwise propagate as a non-list into downstream iteration.
         if not isinstance(vulnerabilities, list):
@@ -874,8 +875,8 @@ class NVDCollector:
                 f"NVD ``vulnerabilities`` field is {type(vulnerabilities).__name__}, expected list"
             )
         try:
-            total_results = int(data.get("totalResults", len(vulnerabilities)) or 0)
-        except (TypeError, ValueError):
+            total_results = int(data["totalResults"])
+        except (KeyError, TypeError, ValueError):
             logger.error(
                 "[NVD-BATCH-FETCH-ERROR] ``totalResults`` is %r, expected an integer", data.get("totalResults")
             )
@@ -896,14 +897,17 @@ class NVDCollector:
             idx = 0
             while True:
                 try:
-                    batch = self._fetch_cves_batch(start_index=idx, limit=2000, extra_params={"hasKev": ""})
+                    page = self._fetch_cves_page(start_index=idx, limit=2000, extra_params={"hasKev": ""})
                 except NvdBatchFetchError as e:
                     logger.warning("[NVD-KEV-SWEEP] stopped at startIndex %d: %s — KEV records so far kept", idx, e)
                     break
+                batch, listed = page["vulnerabilities"], page["totalResults"]
                 records.extend(batch)
-                if len(batch) < 2000:
+                idx += len(batch)
+                if not batch and idx < listed:
+                    logger.warning("[NVD-KEV-SWEEP] NVD counts %d KEV records and returned %d", listed, idx)
+                if not batch or idx >= listed:
                     break
-                idx += 2000
                 time.sleep(batch_sleep)
             logger.info("  NVD KEV sweep: %d KEV CVE record(s) (any publication date)", len(records))
         extra_ids = nvd_extra_cve_ids()
@@ -1645,14 +1649,28 @@ class NVDCollector:
                     consecutive_empty = 0
                     window_aborted = False
 
-                    while consecutive_empty < 3:
+                    # 2026-12-25: a window is read when as many records came as NVD counts in it
+                    # (``totalResults``). It ended at the first page shorter than ``batch_size``, so
+                    # an NVD that answers with shorter pages, or with none although it counts some,
+                    # left CVEs out of a baseline that ended as completed.
+                    while True:
                         try:
-                            cves = self._fetch_cves_batch(
+                            page = self._fetch_cves_page(
                                 pub_start_iso=pub_start_iso,
                                 pub_end_iso=pub_end_iso,
                                 start_index=idx,
                                 limit=batch_size,
                             )
+                            cves, window_total = page["vulnerabilities"], page["totalResults"]
+                            if not cves and idx < window_total:
+                                consecutive_empty += 1
+                                if consecutive_empty < 3:
+                                    time.sleep(batch_sleep)
+                                    continue
+                                raise NvdBatchFetchError(
+                                    f"NVD counts {window_total} records in the window and returned none "
+                                    f"from startIndex {idx} on, {consecutive_empty} times in a row"
+                                )
                         except NvdBatchFetchError as fetch_err:
                             # PR-N17 Fix #1+#2: fetch errored (not a
                             # legit empty response). DO NOT advance
@@ -1685,10 +1703,7 @@ class NVDCollector:
                             )
                             break  # stop the inner while loop for this window
                         if not cves:
-                            consecutive_empty += 1
-                            if consecutive_empty >= 3:
-                                break
-                            continue
+                            break  # nothing (left) in the window
                         consecutive_empty = 0
                         for v in cves:
                             cve_block = v.get("cve") or {}
@@ -1710,14 +1725,14 @@ class NVDCollector:
                             items_collected=len(all_cves),
                             extra={"nvd_window_idx": wi, "nvd_start_index": next_idx},
                         )
-                        if len(cves) < batch_size:
+                        if next_idx >= window_total:
                             break
                         idx = next_idx
                         time.sleep(batch_sleep)
 
                     # PR-N17 Fix #2: only mark this window complete
                     # (advance ``nvd_window_idx`` to wi+1) if the
-                    # window actually finished via consecutive-empty.
+                    # window was read to NVD's own count.
                     # If it aborted due to fetch error, leave the
                     # checkpoint at (wi, idx) so resume retries.
                     if not window_aborted:

@@ -36,6 +36,7 @@ if str(_SRC) not in sys.path:
 
 from misp_fakes import FakeMisp as SharedFakeMisp  # noqa: E402
 from misp_fakes import Response as _Response  # noqa: E402
+from nvd_pages import one_page  # noqa: E402
 
 from collectors import misp_writer, nvd_collector  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
@@ -808,7 +809,7 @@ class TestBaselineSeedsTheCursor:
                 [nvd_record(NEW)] if start_index == 0 and pub_end_iso and pub_end_iso.startswith("2026-10-14") else []
             )
 
-        env.setattr(NVDCollector, "_fetch_cves_batch", windows)
+        env.setattr(NVDCollector, "_fetch_cves_page", one_page(windows))
         writer = MISPWriter(url="https://misp.test", api_key="test", verify_ssl=True)
         writer.session = misp
         collector = NVDCollector(misp_writer=writer)

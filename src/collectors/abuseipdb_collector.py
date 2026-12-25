@@ -25,6 +25,7 @@ import requests
 
 from collectors.collector_utils import (
     ABUSEIPDB_API_KEY_PLACEHOLDERS,
+    UnexpectedFeedAnswer,
     feed_time,
     lower_limit,
     make_skipped_optional_source,
@@ -411,6 +412,14 @@ class AbuseIPDBCollector:
                 self._save_blacklist_cache(params, data)
 
         listed = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(listed, list) and self._last_http_status not in (401, 403):
+            # 2026-12-25: no address list is not an empty address list. A redirect, another 4xx, a page
+            # that is not JSON or a body without ``data`` used to end as a run that found 0 addresses.
+            # (401 / 403 stay the named skip in ``collect``.)
+            raise UnexpectedFeedAnswer(
+                "AbuseIPDB: no blacklist in the answer (HTTP %s)"
+                % (self._last_http_status if self._last_http_status is not None else "none: no request was sent")
+            )
         entries: List[Dict[str, Any]] = [e for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
         if len(entries) > request_limit:
             # An answer longer than the request keeps the addresses reported most recently, as the
