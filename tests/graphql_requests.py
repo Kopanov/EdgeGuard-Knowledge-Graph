@@ -7,6 +7,9 @@ from typing import Any, Dict, List
 
 from graphql import GraphQLInputObjectType, GraphQLNonNull, is_required_argument
 
+# The fields whose statements come from ``report_queries``: with gates and page bounds of their own.
+REPORT_FIELDS = frozenset({"threatReports", "vulnerabilityAdvisories", "threatReport", "vulnerabilityAdvisory"})
+
 _TEXTS = {
     "cveId": "CVE-2024-0001",
     "recordRef": "alienvault_otx:" + "a" * 24,

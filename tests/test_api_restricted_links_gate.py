@@ -35,7 +35,7 @@ for _p in (_ROOT / "src", _ROOT / "tests"):
 os.environ.setdefault("EDGEGUARD_ENV", "dev")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from graphql_requests import graphql_requests  # noqa: E402
+from graphql_requests import REPORT_FIELDS, graphql_requests  # noqa: E402
 
 import graphql_api  # noqa: E402
 import query_api  # noqa: E402
@@ -302,10 +302,7 @@ def test_the_alert_enrichment_gates_every_link_it_follows_to_a_fact():
 # ---------------------------------------------------------------------------
 
 
-_REPORT_FIELDS = {"threatReports", "vulnerabilityAdvisories", "threatReport", "vulnerabilityAdvisory"}
-
-
-@pytest.mark.parametrize("field", sorted(set(_GRAPHQL_REQUESTS) - _REPORT_FIELDS))
+@pytest.mark.parametrize("field", sorted(set(_GRAPHQL_REQUESTS) - REPORT_FIELDS))
 def test_graphql_follows_no_link_that_carries_a_tlp(monkeypatch, field):
     """GraphQL serves nodes with their own ``tlp`` and lists open campaigns only (section 6). Its own statements
     follow only a CVE's CVSS sub-nodes, which carry no level; a traversal added later needs the gate of the REST
