@@ -287,11 +287,12 @@ def cypher_entries_of_form(expr: str, var: str, list_name: str) -> str:
     joined = f'reduce({var}j = "", {var} IN {expr} | {var}j + toString({var}) + $entry_sep)'
     keys = f"reduce({var}n = 0, {var}k IN {expr} | {var}n + {_cypher_keys(f'toString({var}k)', var + 'h', list_name)})"
     each = f"[{var} IN {expr} WHERE {cypher_entry_of_form(var, var, list_name)}]"
+    # The inner CASE keeps the parse behind the match (AND gives no order); one CASE around it states *each* once.
     return (
-        f"[{var}s IN [{joined}] | CASE WHEN {var}s =~ ${_FORM_PARAMS[list_name]}_list_re "
+        f"[{var}s IN [{joined}] | CASE WHEN CASE WHEN {var}s =~ ${_FORM_PARAMS[list_name]}_list_re "
         f"AND size(split({var}s, $entry_sep)) = size({expr}) + 1 THEN "
-        f"CASE WHEN {_cypher_members(var + 's', var + 'w')} = {keys} THEN {expr} ELSE {each} END "
-        f"ELSE {each} END][0]"
+        f"{_cypher_members(var + 's', var + 'w')} = {keys} ELSE false END "
+        f"THEN {expr} ELSE {each} END][0]"
     )
 
 
@@ -326,6 +327,18 @@ def cypher_fed_by(node: str, feed: str) -> str:
     return (
         f"({feed} IN coalesce([] + {node}.source, []) OR EXISTS {{ MATCH ({node})-[_fe:SOURCED_FROM]->(_fs:Source) "
         f"WHERE _fs.source_id = {feed} AND _fe.record_tlps IS NOT NULL }})"
+    )
+
+
+def cypher_left_without_source(node: str) -> str:
+    """Cypher boolean (2026-12-25): whether EdgeGuard wrote *node* and its last record was removed (``SOURCED_REMOVED_AT``;
+    a curated claim alone is no record). The node stays in the graph, closed; a graph built from the records of today
+    does not have it, so a step that counts what the sources name leaves it out. A partner's node is never one."""
+    return (
+        f"({node}.{SOURCED_REMOVED_AT} IS NOT NULL "
+        f"AND (coalesce({node}.edgeguard_managed, false) = true OR coalesce({node}.edgeguard_enriched, false) = true) "
+        f"AND NOT EXISTS {{ MATCH ({node})-[_ls_e:SOURCED_FROM]->(:Source) "
+        f"WHERE _ls_e.{LINK_FACTS} IS NULL OR _ls_e.{RECORD_TLPS} IS NOT NULL }})"
     )
 
 

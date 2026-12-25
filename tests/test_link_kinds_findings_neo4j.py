@@ -200,6 +200,24 @@ def test_a_finding_that_left_a_cve_the_run_wrote_moves_both_ways_in_the_settle(c
     assert set(own(raw_driver, K24)) == {("c2", "v1"), ("c1", "v2")}
 
 
+def test_a_moved_finding_moves_both_ways_when_a_pass_left_it_one_link_only(client, raw_driver):
+    """The pass from the CVE failed before (no link from c1): the settle finds the pair by the finding's own link, which
+    the other kind's compile of the same settle moves (2026-12-25)."""
+    world = World()
+    _cve(world, "c1", CVE)
+    _cve(world, "c2", OTHER)
+    _finding(world, "v1", CVE)
+    build(raw_driver, world)
+    assert compile_(client, K23).ok
+    assert set(own(raw_driver, K23)) == {("v1", "c1")} and own(raw_driver, K24) == {}
+    run_start = lc.read_run_start(client)
+    _cypher(raw_driver, "MATCH (v:Vulnerability {uuid: 'v1'}) SET v.cve_id = $cve", cve=OTHER)
+    _cypher(raw_driver, "MATCH (:CVE {uuid: 'c1'})-[sf:SOURCED_FROM]->() SET sf.updated_at = datetime()")
+    assert _settle(client, run_start).ok
+    assert set(own(raw_driver, K23)) == {("v1", "c2")}
+    assert set(own(raw_driver, K24)) == {("c2", "v1")}
+
+
 def test_more_findings_than_the_removal_guard_allows_may_change_their_cve(client, raw_driver, monkeypatch):
     world = World()
     _cve(world, "c1", CVE)

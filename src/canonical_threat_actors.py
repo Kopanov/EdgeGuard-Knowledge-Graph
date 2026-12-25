@@ -40,7 +40,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from link_records import LINK_FACTS, RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries, cypher_skipped_of
+from link_records import (
+    LINK_FACTS,
+    RECORD_TLPS,
+    cypher_entries_of_form,
+    cypher_left_without_source,
+    cypher_skipped_entries,
+    cypher_skipped_of,
+)
 from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list, entry_key, ref_feed
@@ -128,11 +135,14 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # the pulse id and the run's other pulses of each actor attribute MISP stored), at every level. (b) supplies a pulse
 # the report layer does not link to the actor (its record has no report node, or its report no longer names the
 # actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. The refs
-# are read through ``as_list`` (a scalar from an older writer is one ref).
+# are read through ``as_list`` (a scalar from an older writer is one ref). 2026-12-25: an actor whose last record was
+# removed stays in the graph, and a report still links it; it is not counted (``cypher_left_without_source``), so the
+# pulses read as in a graph built from the records of today.
 REPORT_ACTORS_QUERY = (
     "CALL () { "
     "MATCH (rp:ThreatReport)-[ra:REPORTS_ACTOR]->(a:ThreatActor) WHERE ra.edgeguard_managed = true "
     f'AND toString(rp.record_ref) STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+    f"AND NOT {cypher_left_without_source('a')} "
     f'RETURN substring(rp.record_ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name '
     "UNION "
     f'MATCH (a:ThreatActor)-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id = "{OTX_FEED}" '

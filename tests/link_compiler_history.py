@@ -139,7 +139,8 @@ Kinds = Sequence[link_tlp.Kind]
 Pair = Tuple[str, str]
 Links = Dict[link_tlp.Kind, Dict[Pair, Dict[str, Any]]]
 FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle", "params", "lookup")
-# The failure classes the gate's G1 names (each in at least 20 scenarios per kind); the others are counted too.
+# The failure classes the gate's G1 names (each in at least 20 scenarios of every kind it can hit, ``faults_for``); the
+# others are counted too.
 G1_FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle")
 SETTLE_ONLY_FAULTS: Tuple[str, ...] = ("settle", "lookup")
 _SHARE_ENVS = ("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE")
@@ -407,13 +408,16 @@ def snap3(links: Links, fresh: Links, visit: Mapping[link_tlp.Kind, Set[str]], k
 
 def faults_for(kind: link_tlp.Kind, names: Sequence[str] = FAULTS) -> Tuple[str, ...]:
     """The faults of *names* that can hit *kind*: ``params`` only for a kind with per-run values, ``lookup`` only for a
-    kind with a settle lookup."""
+    kind with a settle lookup, ``refused`` only for a kind the removal share guards (2026-12-25; that it does not guard
+    the others is a test of ``test_link_kinds_findings_neo4j``)."""
     spec = lc.get_kind(kind)
     out = []
     for name in names:
         if name == "params" and spec.read_params is None:
             continue
         if name == "lookup" and spec.visit_lookup is None:
+            continue
+        if name == "refused" and not spec.share_guard:
             continue
         out.append(name)
     return tuple(out)

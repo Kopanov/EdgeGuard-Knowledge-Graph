@@ -47,6 +47,7 @@ from link_records import (
     MERGED_FROM_RESTRICTED,
     REPORT_LINK_REMOVED_AT,
     SOURCED_REMOVED_AT,
+    cypher_left_without_source,
 )
 from relationship_provenance import capped_event_ids, level_ord, native_as_list
 from report_records import PUBLIC_TLP
@@ -299,11 +300,9 @@ def create_tlp(data: Mapping[str, Any]) -> Optional[str]:
 def judged(node: str) -> str:
     """Cypher boolean: whether the compile judges *node*: it has a record entry, or EdgeGuard wrote it and its last
     record was removed."""
-    edge = f"({node})-[_nv_e:SOURCED_FROM]->(:Source)"
     return (
-        f"(EXISTS {{ MATCH {edge} WHERE _nv_e.record_tlps IS NOT NULL }} OR ({node}.{SOURCED_REMOVED_AT} IS NOT NULL "
-        f"AND (coalesce({node}.edgeguard_managed, false) = true OR coalesce({node}.edgeguard_enriched, false) = true) "
-        f"AND NOT EXISTS {{ MATCH {edge} WHERE _nv_e.link_facts IS NULL OR _nv_e.record_tlps IS NOT NULL }}))"
+        f"(EXISTS {{ MATCH ({node})-[_nv_e:SOURCED_FROM]->(:Source) WHERE _nv_e.record_tlps IS NOT NULL }} "
+        f"OR {cypher_left_without_source(node)})"
     )
 
 

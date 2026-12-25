@@ -233,9 +233,7 @@ class TestFix4CanonicalizationParity:
         trim()+toLower() parity (next test), so the two never disagree on what matches."""
         # 2026-12-19 (S2c): the link compiler's g9 looks each record's label (``mf``) up the same way.
         body = _g9_body()
-        assert (
-            "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name MATCH (e:Malware {name: _k6g_name})" in body
-        )
+        assert "UNWIND coalesce($family_targets[g6rec.mf], []) AS g6name MATCH (e:Malware {name: g6name})" in body
         assert "MATCH (e:Malware) " not in body, "no scan of every Malware node per indicator"
         assert ".family" not in body, "Malware.family is written by no writer"
 
@@ -264,7 +262,7 @@ class TestFix4CanonicalizationParity:
         src = self._src()
         # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only.
         assert src.count("_safe_run_batched(") > 0
-        assert ' WHERE _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> ""] AS _k6g_rec ' in _g9_body()
+        assert ' WHERE g6c.mf IS NOT NULL AND trim(g6c.mf) <> ""] AS g6rec ' in _g9_body()
 
 
 # ===========================================================================

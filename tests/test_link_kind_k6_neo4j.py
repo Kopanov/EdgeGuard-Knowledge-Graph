@@ -652,10 +652,10 @@ def test_s2_t7_g9b_asserts_a_family_with_its_record_s_refs_only(client, raw_driv
     if mutant:
         gen = spec.generators[3]
         assert gen.gid == "g9b"
-        union = f"apoc.coll.toSet(reduce(_k6b_u = [], _k6b_z IN {link_kinds._records('n', '_k6z', OTX)} | _k6b_u + _k6b_z.r))"
+        union = f"apoc.coll.toSet(reduce(b6u = [], b6z IN {link_kinds._records('n', '_k6z', OTX)} | b6u + b6z.r))"
         body = gen.body.replace(
-            "UNWIND CASE WHEN size(_k6b_rec.r) = 0 THEN [null] ELSE _k6b_rec.r END AS _k6b_ref",
-            f"UNWIND {union} AS _k6b_ref",
+            "UNWIND CASE WHEN size(b6rec.r) = 0 THEN [null] ELSE b6rec.r END AS b6ref",
+            f"UNWIND {union} AS b6ref",
         )
         assert body != gen.body
         mutated = lc.Generator(gen.gid, body, gen.starts, gen.reads, gen.report_feeds, gen.report_join)

@@ -191,7 +191,10 @@ class LinkKind:
     read fails (the batch's attempt fails). ``share_guard`` (2026-12-24): whether the removal share guards the kind
     (``decide_stale``). False for a kind with a finding of the scanner at an end: the scanner may give any number of its
     findings another CVE id at once, and a refusal then lasts, since no sync of EdgeGuard brings the old id back. What
-    EdgeGuard's records state there is guarded on the CVE's kind (K9, K22). A share of 0 still holds every stale link."""
+    EdgeGuard's records state there is guarded on the CVE's kind (K9, K22). A share of 0 still holds every stale link.
+    ``visit_first`` (2026-12-25): the settle reads the kind's visit set before it compiles any kind. True for a kind
+    whose ``visit_lookup`` follows own links another kind's compile moves (K23, K24: each finds the pair the other one
+    still states)."""
 
     rel_type: str
     start: str
@@ -203,6 +206,7 @@ class LinkKind:
     visit_lookup: Optional[Callable[[Any, "Touched", Optional[Mapping[str, Any]]], Iterable[str]]] = None
     batch_params: Optional[Callable[[Any, Sequence[str], Mapping[str, Any]], Dict[str, Any]]] = None
     share_guard: bool = True
+    visit_first: bool = False
 
     @property
     def kind(self) -> link_tlp.Kind:
@@ -1523,6 +1527,23 @@ def _compile_nodes(client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapp
     return node_view.compile_nodes(client, levels, ids)
 
 
+def _settle_reads(
+    client: Any, spec: LinkKind, touched: Touched
+) -> Tuple[Optional[Dict[str, Any]], List[str], Optional[BaseException]]:
+    """What the settle reads for one kind before its compile: its per-run values (None when they could not be read), its
+    visit set (what it could read of it, ``_visit_without_values``) and the first failure of the two reads."""
+    values: Optional[Dict[str, Any]] = None
+    error: Optional[BaseException] = None
+    try:
+        values = dict(spec.read_params(client)) if spec.read_params is not None else {}
+    except Exception as e:  # noqa: BLE001 - a plan-pass failure of the kind (0.8)
+        error = e
+    try:
+        return values, visit_set(client, spec, touched, values), error
+    except Exception as e:  # noqa: BLE001 - the kind closes what it has
+        return values, _visit_without_values(client, spec, touched, values), error or e
+
+
 def settle_kinds(
     client: Any,
     levels: Optional[link_tlp.LinkLevels],
@@ -1542,8 +1563,8 @@ def settle_kinds(
     ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Without a run start (*run_start* None)
     the read is not tried: the same ERROR (``ValueError``) at once, since a retry cannot read a run start. Then the
     node compile over the touched nodes (``node_view``; without a levels map it closes them). Then per
-    kind, independently (a failed kind does not stop the next): its per-run values (``LinkKind.read_params``), its visit set (``visit_set``) and
-    ``compile_kind`` over it. A kind that cannot start (no levels map, a per-run value or a visit read that failed)
+    kind, independently (a failed kind does not stop the next): its per-run values (``LinkKind.read_params``), its visit
+    set (``visit_set``; of a ``visit_first`` kind both are read before the first compile) and ``compile_kind`` over it. A kind that cannot start (no levels map, a per-run value or a visit read that failed)
     closes the own links of the visit set it has (``fail_kind``; without its values, the lookups give the superset they
     can read without them: 0.8, every link whose inputs the run wrote is closed). When
     nothing is touched (no node, no report, no report ref) every visit set is empty: no kind reads its per-run values,
@@ -1591,18 +1612,10 @@ def settle_kinds(
         out.seconds = time.monotonic() - t0
         return out
     out.nodes = _compile_nodes(client, levels, touched.nodes)
+    first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
-        error: Optional[BaseException] = None if levels is not None else ValueError("no levels map")
-        values: Optional[Dict[str, Any]] = None
-        try:
-            values = dict(spec.read_params(client)) if spec.read_params is not None else {}
-        except Exception as e:  # noqa: BLE001 - a plan-pass failure of the kind (0.8)
-            error = error or e
-        try:
-            visit = visit_set(client, spec, touched, values)
-        except Exception as e:  # noqa: BLE001 - the kind closes what it has
-            error = error or e
-            visit = _visit_without_values(client, spec, touched, values)
+        values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)
+        error = failure if levels is not None else ValueError("no levels map")
         out.visited += len(visit)
         if error is not None or values is None:
             out.results.append(fail_kind(client, spec, visit, error or RuntimeError("no values"), pass_name="settle"))

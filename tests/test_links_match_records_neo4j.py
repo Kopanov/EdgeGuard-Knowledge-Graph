@@ -351,10 +351,10 @@ def test_s2_t21_three_indicators_share_one_value(client, raw_driver, monkeypatch
         gen = spec.generators[3]
         assert gen.gid == "g9b"
         body = "MATCH (_k6v:Indicator) WHERE _k6v.value = n.value " + gen.body.replace(
-            "(n)-[_k6b_nr:SOURCED_FROM]", "(_k6v)-[_k6b_nr:SOURCED_FROM]"
+            "(n)-[b6nr:SOURCED_FROM]", "(_k6v)-[b6nr:SOURCED_FROM]"
         )
-        body = body.replace(" AS _k6b_rec ", " AS _k6b_rec WITH DISTINCT n, _k6b_rec ", 1)
-        assert "_k6v)-[_k6b_nr" in body
+        body = body.replace(" AS b6rec ", " AS b6rec WITH DISTINCT n, b6rec ", 1)
+        assert "_k6v)-[b6nr" in body
         starts = "MATCH (n:Indicator) RETURN n"
         mutated = lc.Generator(gen.gid, body, starts, gen.reads, gen.report_feeds, gen.report_join)
         gens = spec.generators[:3] + (mutated,) + spec.generators[4:]

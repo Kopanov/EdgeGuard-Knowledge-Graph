@@ -347,12 +347,13 @@ def _records(
     events = f"[{p}v IN {native_as_list(f'{p}e.sf.misp_event_ids')} WHERE {p}v IS NOT NULL | toString({p}v)]"
     refs = f"[{p}v IN {native_as_list(f'{p}e.sf.source_refs')} WHERE {p}v IS NOT NULL | toString({p}v)]"
     bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: [], b: false{of_edge}"
+    # One record per ref, or one without a ref; the refs and the record are each written once in the statement.
     fallback = (
-        f"CASE WHEN size({refs}) = 0 THEN [{{a: null, {bare}, r: []}}] "
-        f"ELSE [{p}f IN {refs} | {{a: null, {bare}, r: [{p}f]}}] END"
+        f"[{p}f IN CASE WHEN size({p}w) = 0 THEN [null] ELSE {p}w END | "
+        f"{{a: null, {bare}, r: [{p}v IN [{p}f] WHERE {p}v IS NOT NULL]}}]"
     )
     skipped = (
-        f'CASE WHEN {lost} THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, '
+        f'CASE WHEN {lost} THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {p}w, x: true, '
         f"es: [], mf: null, pf: [], b: true{of_skipped}}}] ELSE [] END"
     )
     records = (
@@ -360,10 +361,13 @@ def _records(
         f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END"
     )
     form = cypher_entries_of_form(p + "e.sf.record_tlps", p + "q", RECORD_TLPS)
+    # An edge whose entries are all read needs no refs of its own.
+    own_refs = f"CASE WHEN {p}e.sf.record_tlps IS NOT NULL AND NOT {lost} THEN [] ELSE {refs} END"
     return (
         f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} "
         f"| {{sf: {p}r, f: {p}s.source_id}}] | {p}acc + [{kept} IN [{form}] | "
-        f"[{lost} IN [{_skips(p + 'e.sf', kept, RECORD_TLPS, p + 'g')}] | {records} + {skipped}][0]][0])"
+        f"[{lost} IN [{_skips(p + 'e.sf', kept, RECORD_TLPS, p + 'g')}] | "
+        f"[{p}w IN [{own_refs}] | {records} + {skipped}][0]][0]][0])"
     )
 
 
@@ -395,15 +399,15 @@ def _raised(record: str, key: str, m_ord: str, p: str) -> str:
     *m_ord*); else *m_ord*. 2026-12-19 (S2c): the other refs are read at their level without D3's forcing
     (``_map_ord`` *unforced*): a ref forced red by a corrupt entry on another edge says nothing of this record's
     level, so it never explains it away (the forced ref itself still reads red through its own map level)."""
-    lo = f"{p}lo"
+    lo, at = f"{p}lo", f"{p}at"
     others = (
         f"[{p}s IN {record}.r WHERE {p}s <> {key} AND {is_report_ref(p + 's', p + 'q')} "
         f"| {_map_ord(p + 's', lo, p + 'o', unforced=True)}]"
     )
     return (
-        f"[{lo} IN [{level_ord(record + '.l', p + 'l')}] | "
-        f"CASE WHEN {record}.x THEN apoc.coll.max([{m_ord}, {lo}, {_AMBER}]) "
-        f"WHEN {lo} > apoc.coll.max([{m_ord}] + {others}) THEN {lo} ELSE {m_ord} END][0]"
+        f"[{lo} IN [{level_ord(record + '.l', p + 'l')}] | [{at} IN [{m_ord}] | "
+        f"CASE WHEN {record}.x THEN apoc.coll.max([{at}, {lo}, {_AMBER}]) "
+        f"WHEN {lo} > apoc.coll.max([{at}] + {others}) THEN {lo} ELSE {at} END][0]][0]"
     )
 
 
@@ -1332,7 +1336,7 @@ def _g9_body() -> str:
     """g9 (S2-4.2, O-D10): every record of the indicator with a family label (``mf``, any feed) asserts its refs, or
     its feed, to the Malware nodes the label names (``$family_targets``, keyed by the label as stored: the
     resolution of ``family_resolution.resolve_feed_families``, read once per pass). ``malware_family`` 0.8."""
-    p = "_k6g_"
+    p = "g6"
     c = f"{p}c"
     records = f'[{c} IN {_records("n", p + "n")} WHERE {c}.mf IS NOT NULL AND trim({c}.mf) <> ""]'
     ends = f"UNWIND coalesce($family_targets[{p}rec.mf], []) AS {p}name MATCH (e:Malware {{name: {p}name}}) "
@@ -1346,7 +1350,7 @@ def _g9b_body() -> str:
     ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
     asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
     ``otx_pulse`` 0.6."""
-    p = "_k6b_"
+    p = "b6"
     c = f"{p}c"
     records = f"[{c} IN {_records('n', p + 'n', OTX)} WHERE size({c}.pf) > 0]"
     fam = f"{p}fam"
@@ -1370,9 +1374,11 @@ _K6_STATED_READ = lc.Reads(
     "(t)-[:REPORTS_INDICATOR]->(n)",
 )
 
+# K6 has the longest statement: its generators' variables have short prefixes (``j6``, ``c6``, ``g6``, ``b6``, ``f6``), so
+# that Neo4j keeps its plan (``tests/test_link_kinds.py``, MAX_STATEMENT_CHARS).
 K6_REPORT_JOIN = lc.Generator(
     gid="report_join",
-    body=_report_join(K6, "_k6j_"),
+    body=_report_join(K6, "j6"),
     starts=(
         "MATCH (n:Indicator)<-[_k6js:REPORTS_INDICATOR]-(_k6jr:ThreatReport) WHERE _k6js.edgeguard_managed = true "
         "AND EXISTS { MATCH (_k6jr)-[_k6jm:REPORTS_MALWARE]->(:Malware) WHERE _k6jm.edgeguard_managed = true } "
@@ -1395,7 +1401,7 @@ K6_REPORT_JOIN = lc.Generator(
     report_join=True,
 )
 
-K6_CITED_REPORT = _cited_report(K6, "_k6c_")
+K6_CITED_REPORT = _cited_report(K6, "c6")
 
 K6_G9 = lc.Generator(
     gid="g9",
@@ -1453,7 +1459,7 @@ K6_G9B = lc.Generator(
 
 K6_FACTS = lc.Generator(
     gid="facts",
-    body=_facts_body("_k6f_", "Malware", _named_end("Malware", "_k6f_f.k")),
+    body=_facts_body("f6", "Malware", _named_end("Malware", "f6f.k")),
     starts="MATCH (n:Indicator)-[_k6fs:SOURCED_FROM]->(:Source) WHERE _k6fs.link_facts IS NOT NULL RETURN DISTINCT n",
     reads=(
         lc.Reads("Indicator", "link_facts with t = INDICATES and to = Malware"),
@@ -2433,6 +2439,7 @@ def _finding_spec(kind: link_tlp.Kind) -> lc.LinkKind:
         batch_size=None if of_finding else FINDINGS_BATCH_SIZE,
         visit_lookup=_findings_visit if of_finding else _cves_of_moved_findings_visit,
         share_guard=False,
+        visit_first=True,
     )
 
 
