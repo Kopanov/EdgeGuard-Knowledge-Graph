@@ -48,7 +48,7 @@ The core pipeline is functional, well-documented, and CI-verified. All CI jobs p
 - **Automated code review.** Pull requests are reviewed automatically against project rules kept in the repository.
 - **Resilience.** Circuit breakers guard the feed fetches and the sync's MISP and Neo4j connection checks; VirusTotal, AbuseIPDB, FIRST EPSS and the collectors' MISP writes have none ([RESILIENCE_CONFIG.md](RESILIENCE_CONFIG.md)). Timestamps are timezone-aware UTC throughout ([TIMESTAMPS.md](TIMESTAMPS.md)).
 - **CLI.** `preflight`, `doctor`, `stats`, `dag`, `checkpoint`, the baseline triggers, `clear` and the install commands ([CLI.md](CLI.md)).
-- **CI/CD pipeline.** Ruff, Mypy, unit tests with a 30% coverage floor, the Neo4j integration tests, both Docker image builds with Trivy scans, and `pip-audit`.
+- **CI/CD pipeline.** Ruff, Mypy, unit tests with an 85% coverage floor, the checks of the Prometheus and Alertmanager configuration, the Neo4j integration tests, both Docker image builds with Trivy scans, and `pip-audit`.
 
 ### Planned work
 
@@ -192,10 +192,11 @@ For the **launch-day pre-flight pass** that the operator must walk through befor
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — CI: coverage floor 85%, and `promtool` and `amtool` check the alert rules and the monitoring configuration.
 - 2026-12-24 — Airflow 3.4.1: both exceptions of the dependency audit are gone, and `preflight_ci.sh` runs its DAG parse step again.
 - 2026-12-23 — Five enrichment jobs after every sync and baseline.
 - 2026-12-23 — Dependency audit: one exception, an Airflow 3.3.x advisory whose fix exists only from 3.4.0.
