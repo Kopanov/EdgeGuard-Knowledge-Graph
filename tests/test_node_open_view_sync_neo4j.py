@@ -134,8 +134,9 @@ def test_an_amber_pulse_leaves_no_trace_on_a_node_open_feeds_give(sync):
     assert node["zone"] == ["energy"] and labels == ["Energy"]
     assert node["attack_ids"] == ["T1566"]
     assert node["pulse_malware_families"] == ["openfam"] and node["several_actor_pulses"] == [OPEN_PULSE]
-    # Without the clock: a fraction of a second can hold the digits of the event's id.
-    stated = json.dumps({k: v for k, v in node.items() if not hasattr(v, "iso_format")}, default=str)
+    # Without the clock: a fraction of a second can hold the digits of the event's id. No surface shows the internal ones.
+    public = {k: v for k, v in node.items() if k not in node_view.INTERNAL_PROPERTIES}
+    stated = json.dumps({k: v for k, v in public.items() if not hasattr(v, "iso_format")}, default=str)
     assert "misp_event_ids" in stated and not [w for w in (*AMBER_WORDS, "84", _uuid(4)) if w in stated]
 
 

@@ -297,7 +297,7 @@ def test_a_record_that_misp_gives_another_value_meanwhile_is_left_to_the_next_sy
     misp.put([(_event(81), [dict(FOX_ROW, value="moved.it.example")])])
     with caplog.at_level(logging.WARNING):
         sync(reports=[AMBER])
-    assert "1 of them not found there" in caplog.text
+    assert "1 more not found there" in caplog.text
     assert [n["value"] for n in _nodes(raw_driver).values() if "value" in n] == [V]
     sync((_event(81), [dict(FOX_ROW, value="moved.it.example")]))
     values = {n["value"]: n.get("malware_family") for n in _nodes(raw_driver).values() if n["source"]}
