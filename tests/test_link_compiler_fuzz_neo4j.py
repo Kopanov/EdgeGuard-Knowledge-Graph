@@ -2930,7 +2930,9 @@ def test_an_entry_a_read_cannot_use_is_skipped_by_every_read(client, raw_driver,
     refs read red), K5's and K6's per-pass reads, the build, the settle of a later run and the acceptance checks all
     complete, stored equals fresh, and check 18f names the entry as ``not_entry_form``. Before, the entry was of the
     form, so APOC's parse of it failed every read that met it. 2026-12-21 (owner decision): so with an entry that
-    parses and holds a value of another type than the writers give its key."""
+    parses and holds a value of another type than the writers give its key. 2026-12-26: it reads as restricted, so the
+    settle gives d1 the values of its open records from MISP; writing d1's record again replaces such an entry, which
+    starts as the record's own does, and leaves the one that starts with the emoji."""
     import link_kinds
 
     p = PIDS[0]
@@ -2954,18 +2956,27 @@ def test_an_entry_a_read_cannot_use_is_skipped_by_every_read(client, raw_driver,
     assert link_kinds.read_k5_params(client)["k5_pairs"] is not None
     assert link_kinds.read_k6_params(client)["family_targets"]
     assert all(r.ok for r in hist.build(client, KINDS))
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+
+    def check_the_graph(malformed: int) -> None:
+        checks = {c["check"]: c for c in vfb.run_checks(False, False).checks}
+        inputs_check = checks["link_inputs_well_formed"]
+        assert inputs_check["detail"]["not_entry_form"] == malformed, copy.deepcopy(inputs_check)
+        links = checks["links_match_their_records"]
+        assert links["ok"] is not False and not links["detail"].get("read_errors"), copy.deepcopy(links)
+
+    check_the_graph(malformed=1)
     touch = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
     assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0], "the settle"
     assert hist.differing(hist.own_links(raw_driver, KINDS), hist.fresh_links(client, KINDS)) == {}
     assert hist.written(hist.build(client, KINDS)) == 0
-    vfb = _vfb()
-    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
-    rep = vfb.run_checks(False, False)
-    checks = {c["check"]: c for c in rep.checks}
-    inputs_check = checks["link_inputs_well_formed"]
-    assert inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
-    links_check = checks["links_match_their_records"]
-    assert links_check["ok"] is not False and not links_check["detail"].get("read_errors"), copy.deepcopy(links_check)
+    left = _entries(raw_driver, "Indicator", "value", DOMAINS[1], feed)
+    (own,) = [json.loads(x) for x in left if x != bad]
+    dates = {"fs", "ls"}  # of the time MISP gives with the answer, which the first write did not have
+    assert {k: v for k, v in own.items() if k not in dates} == json.loads(entry), "the record as MISP holds it"
+    assert (bad in left) is (how not in TYPED)
+    check_the_graph(malformed=len(left) - 1)
 
 
 @pytest.mark.parametrize("how", ["{not json", "repeated level", "nested object", "25,001-emoji key", *TYPED])
