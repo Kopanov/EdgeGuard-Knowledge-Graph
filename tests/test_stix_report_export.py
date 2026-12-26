@@ -1080,8 +1080,8 @@ def test_t9_10_pair_facts_of_a_restricted_advisory_never_leave_even_when_read():
     ],
 )
 def test_t9_11_a_targets_id_carries_its_node_uuid(label, key_props):
-    """The id a report's ``object_refs`` name is ``<type>--<n.uuid>`` of the target (each key field escaped before
-    the join, so ``ipv4|x`` / ``y`` and ``ipv4`` / ``x|y`` are two ids)."""
+    """The id a report's ``object_refs`` name is ``<type>--<n.uuid>`` of the target (``ipv4|x`` / ``y`` and ``ipv4`` /
+    ``x|y`` are two ids)."""
     ref = stix_exporter._stix_ref_for(label, key_props)
     assert ref.split("--", 1)[1] == compute_node_uuid(label, key_props)
 
@@ -1112,19 +1112,21 @@ def test_t9_13_a_cve_bundle_reads_its_advisories_in_one_statement_whatever_their
     assert stix_exporter._REPORT_REFS_STATEMENT not in three and not [c for c in three if "_nodes" in c]
 
 
-def test_t9_11_the_ids_object_refs_name_are_the_targets_sdo_ids_with_escaped_fields():
+def test_t9_11_the_ids_object_refs_name_are_the_targets_sdo_ids():
     """T9-11 through the code under test: the ids ``_report_refs`` puts in ``object_refs`` equal the target's SDO id
-    and ``<type>--<node uuid>``, for key values the per-field escaping changes (a ``|`` inside a value, which an
-    unescaped join of ``indicator_type|value`` would read as another indicator)."""
+    and ``<type>--<node uuid>``, for a URL whose path has upper case, which its node and its id keep."""
     exporter = _bare_exporter()
     items = {
-        "Indicator": {"indicator_type": "domain", "value": "evil|domain.example"},
+        "Indicator": {"indicator_type": "url", "value": "http://twizt.net/Installed"},
         "Malware": {"name": "stanley"},
         "ThreatActor": {"name": "stanley"},
         "Technique": {"mitre_id": "T1685"},
         "CVE": {"cve_id": "CVE-2025-14847"},
         "Sector": {"name": "finance"},
     }
+    lower_case = stix_exporter._stix_ref_for(
+        "Indicator", {"indicator_type": "url", "value": "http://twizt.net/installed"}
+    )
     for label in (TR, VA):
         row: Dict[str, Any] = {}
         for link in stix_exporter._REPORT_LINKS:
@@ -1134,6 +1136,7 @@ def test_t9_11_the_ids_object_refs_name_are_the_targets_sdo_ids_with_escaped_fie
             row[f"{link.relationship}_refs"] = [item] if item is not None else None
             row[f"{link.relationship}_total"] = 1 if item is not None else None
         ids = set(stix_exporter._report_refs(label, row).ids)
+        assert lower_case not in ids, "another URL"
         expected = set()
         for link in stix_exporter._REPORT_LINKS_OF[label]:
             props = {**items[link.target_label], "edgeguard_managed": True}
@@ -1143,8 +1146,6 @@ def test_t9_11_the_ids_object_refs_name_are_the_targets_sdo_ids_with_escaped_fie
             assert sdo_id == f"{link.stix_type}--" + compute_node_uuid(link.target_label, items[link.target_label])
             expected.add(sdo_id)
         assert ids == expected, label
-    naive = stix_exporter._deterministic_id("indicator", "domain|evil|domain.example")
-    assert naive not in ids and f"indicator--{compute_node_uuid('Indicator', items['Indicator'])}" != naive
 
 
 def test_t9_10_report_times_take_one_form_on_the_sdo():

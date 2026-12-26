@@ -51,6 +51,12 @@ existing STIX SDO ID generator produces:
 Same UUID → cross-system traceability. The STIX exporter wraps it in
 ``indicator--<uuid>``; Neo4j stores it as ``n.uuid``.
 
+An Indicator's string is its lowercased type, ``|`` and its value exactly as its
+node stores it (``canonicalize_merge_key``, 2026-12-26), so two nodes never share
+an id (``http://twizt.net/Installed`` and ``http://twizt.net/installed`` are two
+URLs) and any spelling of one key gives one id. Every other label's string is
+lowercased.
+
 If you change ANY of these rules you break every existing UUID — never
 modify them without a coordinated migration of the entire graph.
 """
@@ -292,11 +298,12 @@ def canonicalize_field_value(v: Any) -> str:
        producing duplicate-but-divergent-uuid Malware nodes.)
     4. Replace ``|`` with ``%7C`` — the pipe character is the natural-key
        field SEPARATOR when joining multi-field keys (e.g. Indicator's
-       ``type|value``). If a value itself contains ``|``, the joined form
-       becomes ambiguous: ``Indicator(type="ipv4|x", value="y")`` and
-       ``Indicator(type="ipv4", value="x|y")`` would both render as
+       ``type|value``). If a field before the last contains ``|``, the
+       joined form becomes ambiguous: ``Indicator(type="ipv4|x", value="y")``
+       and ``Indicator(type="ipv4", value="x|y")`` would both render as
        ``"ipv4|x|y"`` and collide on uuid. Escaping eliminates the
-       ambiguity. (PR #34 round 25: red-team audit.)
+       ambiguity. (PR #34 round 25: red-team audit.) An Indicator's value,
+       the last field, is joined as it is (``canonical_node_key``).
     """
     if v is None:
         return ""
@@ -310,8 +317,8 @@ def _natural_key_string(canonical_label: str, key_dict: Dict[str, Any]) -> str:
     """Per-label natural-key string serialization.
 
     Matches the strings that ``stix_exporter._deterministic_id`` is called
-    with (e.g. for Indicator: ``f"{indicator_type}|{value}"``) so the resulting
-    UUID is identical across systems. Labels not handled explicitly fall back
+    with so the resulting UUID is identical across systems (an Indicator's
+    string is ``canonical_node_key``'s own). Labels not handled explicitly fall back
     to a sorted ``key=value|...`` form (deterministic but no STIX parity).
 
     ``canonical_label`` MUST be already lowercased + stripped — caller's job.
@@ -335,12 +342,19 @@ def canonical_node_key(label: str, key_dict: Dict[str, Any]) -> str:
 
     Form: ``f"{stix_or_label_type}:{natural_key_string}".lower()`` —
     matches ``_deterministic_id`` exactly so ``compute_node_uuid`` and that
-    helper produce the same UUID for the same logical entity.
+    helper produce the same UUID for the same logical entity. An Indicator's
+    value is taken exactly as its node stores it (``canonicalize_merge_key``:
+    lowercased where case has no meaning, a URL's path as given), neither
+    lowercased nor escaped after that; the STIX id of an indicator is made of
+    ``compute_node_uuid`` itself.
 
     Examples (frozen — do NOT change without a graph-wide migration):
 
         canonical_node_key("Indicator", {"indicator_type": "ipv4", "value": "203.0.113.5"})
         → "indicator:ipv4|203.0.113.5"
+
+        canonical_node_key("Indicator", {"indicator_type": "url", "value": "HTTP://Example.COM/Set.exe"})
+        → "indicator:url|http://example.com/Set.exe"
 
         canonical_node_key("ThreatActor", {"name": "APT28"})
         → "intrusion-set:apt28"   (note: STIX type, lowercased)
@@ -353,6 +367,13 @@ def canonical_node_key(label: str, key_dict: Dict[str, Any]) -> str:
     # construction. Falls through to the lowercased label name itself for
     # topology / unknown labels (no STIX parity, but still deterministic).
     obj_type = _STIX_TYPE_BY_LC_LABEL.get(canonical_label, canonical_label)
+    if canonical_label == "indicator":
+        # 2026-12-26: the value as the node holds it. Lowercased, two URLs whose paths differ only in case were two
+        # nodes with one uuid and one STIX id. The escaped type holds no "|", so the first one ends it and a value needs
+        # no escape ("a|b" and "a%7Cb" are two values).
+        value = canonicalize_merge_key("Indicator", key_dict).get("value")
+        indicator_type = canonicalize_field_value(key_dict.get("indicator_type")).lower()
+        return f"{obj_type}:{indicator_type}|{'' if value is None else value}"
     nks = _natural_key_string(canonical_label, key_dict)
     if not nks:
         # Mirror _deterministic_id's defensive fallback so the namespace stays
@@ -386,9 +407,9 @@ def compute_node_uuid(label: str, key_dict: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 #
 # The audit (Logic Tracker Tier S) caught that ``compute_node_uuid``
-# already lowercases its hash input (see ``canonical_node_key`` line 340)
-# but Cypher MERGE patterns like ``MERGE (n:Malware {name: $name})``
-# match case-SENSITIVELY. Result: ``Malware{name:"TrickBot"}`` (OTX) and
+# lowercases its hash input (``canonical_node_key``; an Indicator's is its
+# merge key since 2026-12-26) but Cypher MERGE patterns like
+# ``MERGE (n:Malware {name: $name})`` match case-SENSITIVELY. Result: ``Malware{name:"TrickBot"}`` (OTX) and
 # ``Malware{name:"trickbot"}`` (ThreatFox) become two distinct Neo4j
 # nodes that share the SAME ``n.uuid`` (because UUID is computed
 # case-insensitively). Two physically-different nodes claiming the

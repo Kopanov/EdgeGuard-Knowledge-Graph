@@ -118,7 +118,8 @@ again by the sync's rules differs from its links, or an uncapped report's indica
 Since 2026-11-28 it fails when the ``Vulnerability`` label, ResilMesh's scanner finding (several findings share one
 ``cve_id``), still holds EdgeGuard's old key ``vulnerability_key``, has no ONLINE RANGE index on ``cve_id`` alone
 under any name (a composite index that starts with ``cve_id`` does not count), or holds a node EdgeGuard created (8b, ``vulnerability_schema``, ``src/constraint_shapes.py``); the TLP and
-ownership checks 7 and 8 no longer judge the label.
+ownership checks 7 and 8 no longer judge the label. Since 2026-12-26 it fails when a node EdgeGuard created has no
+``uuid``, or two nodes of a label share one (8c, ``node_uuids_are_unique``).
 Since 2026-11-29 it judges the levels of the links built from records (``src/link_tlp.py``): a record is open when
 its report node's ``tlp`` is white, clear or green, a ref without a report node counts as amber for a feed that has
 report nodes, and a curated claim is at its ``claim_tlps`` level. It fails when an open feed or campaign link has no
@@ -392,6 +393,14 @@ EDGEGUARD_LABELS = (
     "ThreatReport",
     "VulnerabilityAdvisory",
 )
+# Check 8c: per label, the nodes EdgeGuard created, those with a uuid and the distinct uuids.
+NODE_UUID_COUNTS = {
+    label: (
+        f"MATCH (n:{label}) WHERE n.edgeguard_managed = true RETURN count(n) AS nodes, "
+        "count(n.uuid) AS with_uuid, count(DISTINCT n.uuid) AS distinct_uuids"
+    )
+    for label in EDGEGUARD_LABELS
+}
 # The report link types (``report_graph_checks.REPORT_REL_SPEC``: the six ThreatReport types and the two
 # VulnerabilityAdvisory types, all written by ``Neo4jClient.write_report_links``) join EDGEGUARD_REL_TYPES and the
 # provenance contract (2026-11-28).
@@ -2704,6 +2713,24 @@ def _links_match_records_check(rep: Report, levels: Any) -> None:
     rep.add("links_match_their_records", ok, detail)
 
 
+def node_uuids_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """8c ``node_uuids_are_unique`` from ``NODE_UUID_COUNTS``'s row per label: fails on a node without a uuid, on two
+    nodes of a label with one uuid and on a missing count; informational without a node."""
+    detail: Dict[str, Any] = {"judged_nodes": 0, "without_uuid": {}, "sharing_a_uuid": {}, "count_missing": []}
+    for label, row in rows.items():
+        nodes, with_uuid, distinct = (_count(row, k) for k in ("nodes", "with_uuid", "distinct_uuids"))
+        if nodes is None or with_uuid is None or distinct is None:
+            detail["count_missing"].append(label)
+            continue
+        detail["judged_nodes"] += nodes
+        if nodes > with_uuid:
+            detail["without_uuid"][label] = nodes - with_uuid
+        if with_uuid > distinct:
+            detail["sharing_a_uuid"][label] = with_uuid - distinct
+    defects = len(detail["without_uuid"]) + len(detail["sharing_a_uuid"]) + len(detail["count_missing"])
+    return rgc.set_verdict(defects, detail["judged_nodes"]), detail
+
+
 def node_view_verdict(
     labels: Mapping[str, Optional[Mapping[str, Any]]],
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
@@ -3147,6 +3174,10 @@ def run_checks(
         _one(VULNERABILITY_NODES_QUERY),
     )
     rep.add("vulnerability_schema", ok, detail)
+
+    # 8c. One uuid per node (2026-12-26): every node EdgeGuard created carries a uuid, and no two nodes of a label share
+    #     one: consumers and STIX ids name a node by it. Two URLs whose paths differ only in case had one before.
+    rep.add("node_uuids_are_unique", *node_uuids_verdict({label: _one(q) for label, q in NODE_UUID_COUNTS.items()}))
 
     # 9. ATT&CK for ICS: domain-consistent tactic links (always); presence (opt-in). 2026-11-02: informational
     #    without an IN_TACTIC link (``judged_edges``); whether the links exist is judged by 9c.

@@ -337,11 +337,10 @@ and every MISP-derived edge carries `r.src_uuid` / `r.trg_uuid`. Same input
   `MATCH (b {uuid: $trg_uuid})`.
 - Edge documents are self-describing for LLM/RAG consumers — `src_uuid` /
   `trg_uuid` resolve back to nodes lazily.
-- The UUID portion of a STIX SDO id (from `src/stix_exporter.py
-  _deterministic_id`) **equals** the corresponding Neo4j `n.uuid` for
-  Indicator, Malware, ThreatActor (→ STIX intrusion-set), Technique
-  (→ STIX attack-pattern), Vulnerability, CVE, Sector, Campaign. Tool is
-  the one documented exception — see [CLOUD_SYNC.md](CLOUD_SYNC.md).
+- The UUID portion of a STIX SDO id (`src/stix_exporter.py`) **equals** the
+  corresponding Neo4j `n.uuid` for Indicator, Malware, ThreatActor (→ STIX
+  intrusion-set), Technique (→ STIX attack-pattern), Vulnerability, CVE,
+  Sector, Campaign. Tool is the one documented exception — see [CLOUD_SYNC.md](CLOUD_SYNC.md).
 
 The implementation lives in [src/node_identity.py](../src/node_identity.py)
 and is wired into every node MERGE in `Neo4jClient` and into the link
@@ -535,10 +534,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — An indicator created from an alert gets its `uuid` as every other node does.
 - 2026-12-25 — The older VirusTotal module (`virustotal_collector.py`), which no DAG ran, is removed.
 - 2026-12-25 — The GraphQL API connects to a Neo4j that starts after it.
 - 2026-12-24 — The sync writes no links itself any more: `EDGEGUARD_REL_BATCH_SIZE` and the relationship batches are gone. `EMPLOYS_TECHNIQUE` starts at an actor only.

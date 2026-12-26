@@ -705,10 +705,12 @@ Notes:
   `src/stix_exporter.py`, served as `relationship_mappings` by
   `/stix/types`.
 - **Deterministic identifiers.** Every id is
-  `uuid5(5f2e1f9a-6a1b-5e0f-9b25-ed9ea2d574cb, "<type>:<natural key>".lower())`;
-  the namespace equals the one of `n.uuid` (`src/node_identity.py`,
-  checked when the module loads), so the UUID part of an SDO id is the
-  node's `n.uuid`. Tool is the documented exception
+  `uuid5(5f2e1f9a-6a1b-5e0f-9b25-ed9ea2d574cb, "<type>:<natural key>".lower())`,
+  but an `indicator` keeps the case of its `{value}`, which is the node's
+  `value`: a URL has its scheme and host in lower case and its path as given.
+  The namespace equals the one of `n.uuid` (`src/node_identity.py`, checked
+  when the module loads), so the UUID part of an SDO id is the node's
+  `n.uuid`. Tool is the documented exception
   ([CLOUD_SYNC.md](CLOUD_SYNC.md)): its id derives from the name, while
   `n.uuid` keys on the ATT&CK id; consumers match a tool by its
   `mitre-attack` reference.
@@ -817,10 +819,11 @@ for the full node/relationship mapping across both sides.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — Deterministic identifiers: the id of an `indicator` keeps the case of its value, so two URLs whose paths differ only in case have two ids.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only.
 - 2026-12-24 — TLP: a relationship is marked with the level of the least restricted record that states it; several graph links that are one STIX relationship give an object of the open ones (it took the most restrictive marking), and a partner's link is never folded with EdgeGuard's. An actor's relationship to a malware is the same object at every `depth` and `limit`. § 4 and § 8 say when `modified` goes back, and that a restricted record moves it.
 - 2026-12-24 — Objects that only restricted records give are not exported; a request for one returns the empty bundle of an unknown identifier.

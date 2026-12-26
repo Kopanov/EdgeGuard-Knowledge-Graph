@@ -175,6 +175,21 @@ def test_the_alert_path_merges_onto_the_stored_node(client, raw_driver):
     assert "resilmesh" in nodes[0]["source"]
 
 
+def test_an_indicator_an_alert_creates_has_its_uuid(client, raw_driver):
+    """The alert's link names its end by it, and no node is left without one."""
+    new = "http://setseta.com/New.exe"
+    with raw_driver.session() as session:
+        session.run(f"CREATE (:Alert:{LABEL} {{alert_id: 'a-1', uuid: 'u-alert', edgeguard_managed: true}})").consume()
+    assert client.create_indicator_from_alert(new.replace("setseta", "Setseta"), "url", "global")
+    assert client.link_alert_to_indicator("a-1", new)
+    with raw_driver.session() as session:
+        row = session.run(
+            f"MATCH (:Alert)-[r:INVOLVES]->(i:Indicator) SET i:{LABEL} RETURN i.value AS value, i.uuid AS uuid, "
+            "r.trg_uuid AS end"
+        ).single()
+    assert (row["value"], row["uuid"], row["end"]) == (new, _uuid(new), _uuid(new))
+
+
 def test_a_search_pasted_in_upper_case_finds_the_stored_node(client, raw_driver, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -209,3 +224,14 @@ def test_urls_whose_paths_differ_in_case_stay_two_nodes(client, raw_driver):
     assert client.merge_indicators_batch([_parsed_otx_attribute(PATH_UPPER)], source_id="alienvault_otx") == (1, 0)
     nodes = _url_nodes(raw_driver, PATH_LOWER)
     assert [(n["value"], n["sourced_from"]) for n in nodes] == [(PATH_UPPER, ["alienvault_otx"]), (PATH_LOWER, [])]
+    assert nodes[0]["uuid"] != nodes[1]["uuid"], "each has an id of its own"
+
+
+def test_two_new_urls_whose_paths_differ_in_case_get_two_uuids(client, raw_driver):
+    with raw_driver.session() as session:
+        session.run("MATCH (i:Indicator) WHERE i.value IN $v REMOVE i.uuid", v=[PATH_UPPER, PATH_LOWER]).consume()
+    items = [_parsed_otx_attribute(PATH_UPPER), _parsed_otx_attribute(PATH_LOWER)]
+    assert client.merge_indicators_batch(items, source_id="alienvault_otx") == (2, 0)
+    nodes = _url_nodes(raw_driver, PATH_LOWER)
+    assert [(n["value"], n["uuid"]) for n in nodes] == [(v, _uuid(v)) for v in (PATH_UPPER, PATH_LOWER)]
+    assert nodes[0]["uuid"] != nodes[1]["uuid"]

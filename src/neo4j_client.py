@@ -6859,10 +6859,9 @@ class Neo4jClient:
                     # value via ``canonicalize_merge_key`` BEFORE both UUID
                     # computation and the Cypher MERGE. Without this, an
                     # Indicator with ``value="Conti"`` (one feed) and
-                    # ``value="conti"`` (another feed) collided on uuid (UUID
-                    # is computed case-insensitively at node_identity.py:340)
-                    # but landed as TWO Cypher nodes (MERGE matches case-
-                    # sensitively). Canonicalization is per-type — IPs/hashes/
+                    # ``value="conti"`` (another feed) collided on uuid (it
+                    # then hashed the lower-cased key) but landed as TWO
+                    # Cypher nodes (MERGE matches case-sensitively). Canonicalization is per-type — IPs/hashes/
                     # domains lowercased; a URL's scheme and host lowercased,
                     # its path, emails and file paths left as-is (case is
                     # meaningful there). See node_identity.py
@@ -9500,6 +9499,8 @@ class Neo4jClient:
         data = {
             "indicator_type": normalized_type,
             "value": normalized_value,
+            # 2026-12-26: as every writer of a node; the link from the alert names its end by it.
+            "node_uuid": compute_node_uuid("Indicator", {"indicator_type": normalized_type, "value": normalized_value}),
             "tag": f"{zone_array[0]}_{normalized_type}",
             "zone": zone_array,
             # 2026-10 audit: every EdgeGuard node carries `tlp` (acceptance check `tlp_on_every_node`);
@@ -9548,7 +9549,7 @@ class Neo4jClient:
         MERGE (i:Indicator {{indicator_type: $indicator_type, value: $value}})
         ON CREATE SET i.first_imported_at = datetime(), i.edgeguard_managed = true
         ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE true END
-        SET i.last_updated = datetime(), i.tlp = coalesce(i.tlp, $tlp)
+        SET i.last_updated = datetime(), i.tlp = coalesce(i.tlp, $tlp), i.uuid = coalesce(i.uuid, $node_uuid)
         WITH i, {judged} AS _has_records
         FOREACH (_open IN CASE WHEN NOT _has_records OR {link_tlp.node_open("i")} THEN [1] ELSE [] END |
             SET {source_confidence_item("i", "$confidence_score")})

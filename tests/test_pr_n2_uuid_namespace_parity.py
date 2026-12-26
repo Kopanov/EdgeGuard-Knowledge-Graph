@@ -105,25 +105,17 @@ class TestNeo4jStixUuidParityE2E:
 
     def test_indicator_uuid_parity(self):
         from node_identity import compute_node_uuid
-        from stix_exporter import _deterministic_id
+        from stix_exporter import _stix_ref_for
 
-        # Sample logical Indicator: ipv4 address
-        ind_type = "ipv4"
-        value = "203.0.113.5"
+        # A URL: the case of its path is part of it
+        ind_type = "url"
+        value = "http://twizt.net/Installed"
 
         # Neo4j-side: compute_node_uuid uses the canonical natural-key map
         node_uuid_str = compute_node_uuid("Indicator", {"indicator_type": ind_type, "value": value})
 
-        # STIX-side: _deterministic_id needs the joined natural_key
-        # (mimicking the exporter's own call site at stix_exporter.py
-        # ``_indicator_sdo`` which does
-        # ``f"{canonicalize_field_value(ind_type)}|{canonicalize_field_value(value)}"``)
-        from node_identity import canonicalize_field_value
-
-        stix_id = _deterministic_id(
-            "indicator",
-            f"{canonicalize_field_value(ind_type)}|{canonicalize_field_value(value)}",
-        )
+        # STIX-side: the exporter's own expression of the id
+        stix_id = _stix_ref_for("Indicator", {"indicator_type": ind_type, "value": value})
         # STIX ID format: "indicator--<uuid>"
         assert stix_id.startswith("indicator--")
         stix_uuid_str = stix_id.split("--", 1)[1]

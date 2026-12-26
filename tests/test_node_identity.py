@@ -95,6 +95,11 @@ def test_canonical_node_key_format_is_lowercased_and_typed():
     assert canonical_node_key("Indicator", {"indicator_type": "ipv4", "value": "203.0.113.5"}) == (
         "indicator:ipv4|203.0.113.5"
     )
+    # An Indicator's value as its node stores it: the host of a URL lowercased, its path as given.
+    url = {"indicator_type": "URL", "value": " HTTP://Example.COM/Set.exe?a|b%7C "}
+    assert canonical_node_key("Indicator", url) == "indicator:url|http://example.com/Set.exe?a|b%7C"
+    assert canonical_node_key("Indicator", {"indicator_type": "sha256", "value": "AB12"}) == "indicator:sha256|ab12"
+    assert canonical_node_key("Indicator", {"indicator_type": "url"}) == "indicator:url|"
     # ThreatActor → STIX intrusion-set (MITRE convention).
     assert canonical_node_key("ThreatActor", {"name": "APT28"}) == "intrusion-set:apt28"
     # Technique → STIX attack-pattern.
@@ -303,17 +308,23 @@ def test_pipe_separator_escape_eliminates_collision():
     → identical canonical → identical uuid → silent collision of two
     logically distinct entities.
 
-    Fix: ``canonicalize_field_value`` replaces ``|`` with ``%7C`` BEFORE
-    joining, so the joined form is unambiguous. Pin the collision
-    elimination by computing both uuids and asserting they differ."""
+    Fix: ``canonicalize_field_value`` replaces ``|`` with ``%7C`` in the
+    type BEFORE joining, so the first ``|`` ends it and the joined form is
+    unambiguous. The value stays as it is (2026-12-26), so a URL with
+    ``|`` and one with ``%7C`` are two ids as they are two nodes."""
     from node_identity import compute_node_uuid
 
     u1 = compute_node_uuid("Indicator", {"indicator_type": "ipv4|x", "value": "y"})
     u2 = compute_node_uuid("Indicator", {"indicator_type": "ipv4", "value": "x|y"})
     assert u1 != u2, (
-        "pipe-separator collision not eliminated — Indicator canonical must escape '|' in values "
+        "pipe-separator collision not eliminated — Indicator canonical must escape '|' in the type "
         "so distinct (type, value) pairs produce distinct uuids"
     )
+    piped, encoded = (
+        compute_node_uuid("Indicator", {"indicator_type": "url", "value": f"http://a.example/{v}"})
+        for v in ("a|b", "a%7Cb")
+    )
+    assert piped != encoded
 
     # Common-case (no pipe) uuids must be UNCHANGED by the escape — this is
     # a backward-compatibility contract. If this fails, every existing
@@ -389,16 +400,16 @@ def test_stix_parity_holds_for_edge_case_inputs():
     The ``_deterministic_id`` helper in stix_exporter.py applies the same
     NFC+strip normalization as ``canonicalize_field_value`` so uuids
     converge for edge-case inputs."""
-    from node_identity import canonicalize_field_value, compute_node_uuid
-    from stix_exporter import _deterministic_id
+    from node_identity import compute_node_uuid
+    from stix_exporter import _deterministic_id, _stix_ref_for
 
-    # Edge case 1: pipe in value
-    n1 = compute_node_uuid("Indicator", {"indicator_type": "ipv4", "value": "x|y"})
-    s1 = _deterministic_id(
-        "indicator",
-        f"{canonicalize_field_value('ipv4')}|{canonicalize_field_value('x|y')}",
-    )
-    assert n1 == s1.split("--", 1)[1], "STIX parity broken for pipe-in-value Indicator"
+    # Edge case 1: pipe or upper case in an indicator's value
+    for key in (
+        {"indicator_type": "ipv4", "value": "x|y"},
+        {"indicator_type": "url", "value": "http://Twizt.net/Installed"},
+    ):
+        n1 = compute_node_uuid("Indicator", key)
+        assert _stix_ref_for("Indicator", key) == f"indicator--{n1}", "STIX parity broken for an Indicator"
 
     # Edge case 2: whitespace in malware name
     n2 = compute_node_uuid("Malware", {"name": "APT 28 "})
