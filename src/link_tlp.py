@@ -40,7 +40,14 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from link_records import ENTRY_PARAMS, LINK_FACTS, RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries
+from link_records import (
+    ENTRY_PARAMS,
+    LINK_FACTS,
+    RECORD_TLPS,
+    SETTLE_REFS_DUE,
+    cypher_entries_of_form,
+    cypher_skipped_entries,
+)
 from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS, tlp_level
 from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
@@ -865,12 +872,22 @@ CHANGED_QUERY = "\nUNION ALL\n".join(
 )
 
 
-# 2026-12-26: the EdgeGuard report nodes without a stamp, made since the last settle that succeeded: this run's, and those of
-# a run that ended before its settle. The nodes whose records cite one are visited (its ref read a missing report's level).
-UNSTAMPED_QUERY = "\nUNION ALL\n".join(
-    f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND n.edgeguard_managed = true AND n.link_tlp_settled IS NULL "
-    "RETURN n.record_ref AS record_ref"
-    for label in sorted(set(REPORT_LABELS.values()))
+# 2026-12-26: the reports a settle has to carry on besides those whose level changed, read from the graph and not from the
+# memory of the run that wrote them, which may have ended before its settle. ``record_ref``, and ``node``: true for a
+# report without a stamp, one that was deleted (``link_records.SETTLE_REFS_DUE``) and one whose node was written since
+# ``$since`` (edited, or given a level that was set back since): the nodes whose records cite it are visited; false for
+# one of which only links were written since then: the ends of its links are. ``$since``: the start of the first run since
+# the last settle that succeeded, null when every run settled.
+REPORTS_DUE_QUERY = "\nUNION ALL\n".join(
+    [
+        f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL WITH n, coalesce(n.last_updated >= $since, false) "
+        "OR (n.edgeguard_managed = true AND n.link_tlp_settled IS NULL) AS node "
+        "WHERE node OR n.links_updated_at >= $since RETURN n.record_ref AS record_ref, node"
+        for label in sorted(set(REPORT_LABELS.values()))
+    ]
+    + [
+        f'MATCH (s:Source {{source_id: "misp"}}) UNWIND s.{SETTLE_REFS_DUE} AS record_ref RETURN record_ref, true AS node'
+    ]
 )
 
 

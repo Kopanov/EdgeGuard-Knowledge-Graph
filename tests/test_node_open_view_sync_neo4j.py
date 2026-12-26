@@ -219,11 +219,13 @@ def test_a_node_an_alert_created_keeps_its_level_until_a_record_comes(client, sy
     assert (node["tlp"], node["source"], node["zone"]) == ("white", [FOX], ["energy"])
 
 
-def _shared_nodes(client, driver, run, *events: Any) -> Dict[str, Dict[str, Any]]:  # noqa: F811
-    """The node of every record of ``RECORDS`` after a sync over *events* and the node compile: its properties, with the
-    number of its CVSS nodes."""
+def _shared_nodes(client, driver, run, *events: Any, settle: bool = True) -> Dict[str, Dict[str, Any]]:  # noqa: F811
+    """The node of every record of ``RECORDS`` after a sync over *events*: its properties, with the number of its CVSS
+    nodes. Not *settle*: as the writes leave it."""
+    start = rm.MISPToNeo4jSync(neo4j_client=client)._read_run_start()
     run(*events)
-    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    if settle:
+        _settle(client, driver, start, FakeMisp(*events))
     out = {}
     with driver.session() as session:
         for name, record in RECORDS.items():
@@ -240,8 +242,8 @@ def _shared_nodes(client, driver, run, *events: Any) -> Dict[str, Dict[str, Any]
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["open first", "restricted first"])
 def test_a_restricted_record_gives_no_value_to_the_node_of_any_label(client, run, raw_driver, order):  # noqa: F811
     """An amber record beside an open one of the same CVE, malware, actor, technique, tactic or tool: the node is what
-    the open record alone gives. Its text and its lists would otherwise show on an open node on every surface, and the
-    node compile does not take them away while one record is open."""
+    the open record alone gives, and no write puts a value of the amber one on it. Its text and its lists would
+    otherwise show on an open node on every surface."""
     with raw_driver.session() as session:
         session.run(
             f"CREATE (:Source:{LABEL} {{source_id: 'cisa_kev', uuid: $uuid}})",
@@ -252,9 +254,15 @@ def test_a_restricted_record_gives_no_value_to_the_node_of_any_label(client, run
     alone = _shared_nodes(client, raw_driver, run, plain)
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) WHERE NOT n:Source DETACH DELETE n").consume()
-    both = _shared_nodes(client, raw_driver, run, *((plain, amber)[i] for i in order))
-    # The times of the write, and the ATT&CK id, which names the object and is no value of the record.
-    own = ("first_imported_at", "last_updated", "mitre_id")
+    events = [(plain, amber)[i] for i in order]
+    written = _shared_nodes(client, raw_driver, run, *events, settle=False)
+    for name, record in RECORDS.items():
+        given = (*record.gives, "cvss_nodes")
+        assert {p: written[name].get(p) for p in given} == {p: alone[name].get(p) for p in given}, (name, "the write")
+    both = _shared_nodes(client, raw_driver, run, *events)
+    # The times of the write, the ATT&CK id, which names the object and is no value of the record, and the sync's notes:
+    # the node names the amber record it leaves out.
+    own = {"first_imported_at", "last_updated", "mitre_id"} | node_view.INTERNAL_PROPERTIES
     for name in RECORDS:
         assert both[name]["tlp"] == "white", name
         assert {k: v for k, v in both[name].items() if k not in own} == {

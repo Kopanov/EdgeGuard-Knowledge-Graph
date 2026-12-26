@@ -768,10 +768,13 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         # GAP-13: the event's tlp tag edited by hand (the attribute's own tag dropped half the time); the sync reads
         # the event again.
         attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
-        attr.event_tags = [f"tlp:{rng.choice(LEVELS)}"]
+        edited = [f"tlp:{rng.choice(LEVELS)}"]
+        for other in inputs.attrs.values():
+            if other.event == attr.event:  # 2026-12-26: the tags of an event are those of all its attributes
+                other.event_tags = edited
+                change.attrs.add(other.uuid)
         if rng.random() < 0.5:
             attr.level = None
-        change.attrs.add(attr.uuid)
         change.gap13.add("event tag edited")
         return
     if set(kinds) & set(ATTACK_KINDS) and rng.random() < 0.08:
@@ -926,7 +929,9 @@ def _misp(inputs: Inputs) -> FakeMisp:
     events: Dict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
     for uuid in sorted(inputs.attrs):
         attr = inputs.attrs[uuid]
-        events.setdefault(attr.event, (_event(attr), []))[1].append(attr.misp())
+        event, attributes = events.setdefault(attr.event, (_event(attr), []))
+        assert event == _event(attr), "an event has one set of tags"
+        attributes.append(attr.misp())
     return FakeMisp(*events.values())
 
 

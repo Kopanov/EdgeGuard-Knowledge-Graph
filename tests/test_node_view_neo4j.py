@@ -60,6 +60,8 @@ def _derived(driver, uuid: str) -> Dict[str, Any]:
 
 
 def _compile(client) -> node_view.NodeViewResult:
+    """The compile of every node, after what the settle does before it (``_list_left_out``)."""
+    _list_left_out(client)
     return node_view.compile_nodes(client, client.read_link_levels())
 
 
@@ -512,16 +514,13 @@ def test_the_acceptance_check_finds_a_field_that_is_not_the_open_records(client,
     assert _acceptance(client, monkeypatch)[0] is False, "before the compile"
     assert _compile(client).ok
     ok, labels = _acceptance(client, monkeypatch)
-    assert (ok, labels["Indicator"]["fields"]) == (False, {link_records.VALUES_LEFT_OUT: 1}), (
-        "no settle judged its values"
-    )
-    _list_left_out(client)
-    ok, labels = _acceptance(client, monkeypatch)
     assert ok is True
     assert (labels["Indicator"]["judged_nodes"], labels["Malware"]["restricted_only"]) == (1, 1)
     assert labels["Malware"]["open_links_to_restricted_nodes"] == 1
     assert labels["CVE"]["note"] == "not exercised: no node has a record"
+    no_list = f"MATCH (n {{uuid: 'i1'}}) SET n.{link_records.VALUES_LEFT_OUT} = null"
     for change, label, fields in (
+        (no_list, "Indicator", {link_records.VALUES_LEFT_OUT: 1}),  # no settle judged its values
         ("MATCH (n {uuid: 'i1'}) SET n.misp_event_ids = n.misp_event_ids + '2'", "Indicator", {"misp_event_ids": 1}),
         ("MATCH (n {uuid: 'i1'}) SET n.pulse_malware_families = ['fam']", "Indicator", {"pulse_malware_families": 1}),
         ("MATCH (n {uuid: 'm1'}) SET n.tlp = 'white'", "Malware", {"tlp": 1}),

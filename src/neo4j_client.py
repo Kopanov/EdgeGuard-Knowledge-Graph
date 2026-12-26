@@ -3242,14 +3242,20 @@ def report_delete_query(label: str) -> str:
     """The statement that deletes the report nodes of *label* named by ``$refs`` that EdgeGuard created
     (``edgeguard_managed``), with every relationship they have, and stamps the indicators they listed
     (``link_records.REPORT_LINK_REMOVED_AT``); it returns the ``record_ref`` of each node it
-    deleted. A partner's node of the same key is never matched. Raises ValueError for any other label."""
+    deleted, and keeps them for the settle in the same statement (``link_records.SETTLE_REFS_DUE``): nothing else in the
+    graph names a deleted report to a later run. A partner's node of the same key is never matched. Raises ValueError
+    for any other label."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     return (
         f"UNWIND $refs AS ref MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true "
         "CALL (n) { MATCH (n)-[:REPORTS_INDICATOR]->(_end:Indicator) "
         f"SET _end.{link_records.REPORT_LINK_REMOVED_AT} = datetime() }} "
-        "DETACH DELETE n RETURN collect(ref) AS deleted"
+        "DETACH DELETE n WITH collect(ref) AS deleted "
+        'CALL (deleted) { MATCH (s:Source {source_id: "misp"}) WHERE size(deleted) > 0 '
+        f"SET s.{link_records.SETTLE_REFS_DUE} = "
+        f"apoc.coll.toSet(coalesce(s.{link_records.SETTLE_REFS_DUE}, []) + deleted) }} "
+        "RETURN deleted"
     )
 
 

@@ -53,7 +53,14 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 import link_tlp
 from graph_shape_checks import SECTOR_ZONES
-from link_records import ENTRY_PARAMS, REPORT_LINK_REMOVED_AT, SOURCED_REMOVED_AT, cypher_skipped_entries
+from link_records import (
+    ENTRY_PARAMS,
+    REPORT_LINK_REMOVED_AT,
+    SETTLE_DUE_SINCE,
+    SETTLE_REFS_DUE,
+    SOURCED_REMOVED_AT,
+    cypher_skipped_entries,
+)
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -67,7 +74,6 @@ __all__ = [
     "CompileResult",
     "RUN_START_QUERY",
     "SETTLE_DONE_QUERY",
-    "SETTLE_DUE_SINCE",
     "SETTLE_OPEN_QUERY",
     "SettleResult",
     "Touched",
@@ -1211,16 +1217,17 @@ def fail_kind(
 # The run start on Neo4j's clock (0.7.2, O-D30): the sync reads it when it starts, so it compares with the
 # ``updated_at`` and ``first_imported_at`` its writers set with ``datetime()``.
 RUN_START_QUERY = "RETURN datetime() AS now"
-# 2026-12-26: since when no settle has succeeded, on the ``Source`` node ``misp``: a run sets it to its start when it is not
-# set, a settle that succeeded takes it off. A run that was killed or failed before its settle wrote (a deleted record, a
-# rebuilt value) what only a settle carries on, and the next run may find no change of its own there: its settle therefore
-# starts from this time, not from its own start.
-SETTLE_DUE_SINCE = "settle_due_since"
+# 2026-12-26: since when no settle has succeeded (``link_records.SETTLE_DUE_SINCE``): a run sets it to its start when it is
+# not set, a settle that succeeded takes it off. A run that was killed or failed before its settle wrote (a deleted record,
+# a rebuilt value) what only a settle carries on, and the next run may find no change of its own there: its settle
+# therefore starts from this time, not from its own start.
 _SETTLE_NODE = 'MATCH (s:Source {source_id: "misp"}) '
 SETTLE_OPEN_QUERY = (
     f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = coalesce(s.{SETTLE_DUE_SINCE}, $now) RETURN s.{SETTLE_DUE_SINCE} AS now"
 )
-SETTLE_DONE_QUERY = f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = null RETURN count(s) AS nodes"
+SETTLE_DONE_QUERY = (
+    f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = null, s.{SETTLE_REFS_DUE} = null RETURN count(s) AS nodes"
+)
 # Element ids per statement of the visit-set reads.
 VISIT_BATCH_SIZE = 5000
 
@@ -1551,11 +1558,13 @@ class SettleResult:
         return sum(r.stats["written"] + r.stats["deleted"] + r.stats["closed"] for r in self.results)
 
 
-def _compile_nodes(client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]]) -> Any:
+def _compile_nodes(
+    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]], release: bool = True
+) -> Any:
     """The node compile (``node_view.compile_nodes``) of the nodes *ids*, before the link kinds (build spec NV-3)."""
     import node_view  # local: node_view reads the records with ``link_kinds``, which imports this module
 
-    return node_view.compile_nodes(client, levels, ids)
+    return node_view.compile_nodes(client, levels, ids, release=release)
 
 
 def _settle_reads(
@@ -1661,7 +1670,7 @@ def settle_kinds(
         out.seconds = time.monotonic() - t0
         return out
     compiled = {label: ids - frozenset(left_out.get(label, ())) for label, ids in touched.nodes.items()}
-    out.nodes = _compile_nodes(client, levels, compiled)
+    out.nodes = _compile_nodes(client, levels, compiled, release=False)
     first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
         values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)
@@ -1680,6 +1689,11 @@ def settle_kinds(
                 pass_name="settle",
             )
         )
+    gone = {label: compiled.get(label, frozenset()) & ids for label, ids in touched.removed.items()}
+    if out.ok and any(gone.values()):
+        # 2026-12-26: only now, with its links settled, a node another system created that lost its last record is its
+        # creator's again: until then ``SOURCED_REMOVED_AT`` leads the next settle to it.
+        out.nodes.ok &= _compile_nodes(client, levels, gone).ok
     out.seconds = time.monotonic() - t0
     return out
 

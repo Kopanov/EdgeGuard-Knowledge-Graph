@@ -320,7 +320,8 @@ def _records(
     it. *zones* (2026-12-23, the sector kinds): also ``z``, ``sz`` and ``sr``, the record's zones, those its source
     stated and ``"<zone>|<ref>"`` per ref that stated one (an edge without entries: its ``zones``, ``stated_zones`` and
     ``stated_refs``), and only the entries whose text names a sector are parsed. *view* (2026-12-24, the node compile,
-    ``node_view``): also ``z``, ``pp`` and ``sa`` of every entry (an edge without entries: its ``zones``)."""
+    ``node_view``): also ``z``, ``pp`` and ``sa`` of every entry (an edge without entries: its ``zones``), and ``ours``,
+    whether EdgeGuard wrote it: false for an edge without entries that another system created (2026-12-26)."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     kept, lost = f"{p}k", f"{p}b"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
@@ -335,11 +336,12 @@ def _records(
         )
         of_skipped = ", z: [], sz: [], sr: []"
     if view:
-        of_entry = f", z: coalesce({p}m.z, []), pp: coalesce({p}m.pp, []), sa: coalesce({p}m.sa, [])"
+        of_entry = f", z: coalesce({p}m.z, []), pp: coalesce({p}m.pp, []), sa: coalesce({p}m.sa, []), ours: true"
         of_edge = (
-            f", z: [{p}v IN {native_as_list(f'{p}e.sf.zones')} WHERE {p}v IS NOT NULL | toString({p}v)], pp: [], sa: []"
+            f", z: [{p}v IN {native_as_list(f'{p}e.sf.zones')} WHERE {p}v IS NOT NULL | toString({p}v)], pp: [], sa: [], "
+            f"ours: coalesce({p}e.sf.edgeguard_managed, false) = true"
         )
-        of_skipped = ", z: [], pp: [], sa: []"
+        of_skipped = ", z: [], pp: [], sa: [], ours: true"
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, r: {p}m.r, "
         f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}{of_entry}}}][0]"

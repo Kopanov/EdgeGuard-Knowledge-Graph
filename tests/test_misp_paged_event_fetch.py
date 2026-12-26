@@ -768,3 +768,31 @@ def test_post_json_retries_5xx_and_raises_4xx(monkeypatch):
     with pytest.raises(requests.exceptions.HTTPError):
         syncer._misp_post_json("/events/restSearch", {"eventid": "1"})
     assert syncer.session.post.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-26: an event the settle reads for a record MISP's search leaves out
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error", [requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError, MispTransientServerError]
+)
+def test_an_event_misp_does_not_give_whole_is_asked_for_once_per_settle(error):
+    """Each call tries for minutes, and a settle asks per batch of nodes. The others of the settle are still read."""
+    syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
+    syncer._events_not_given = set()
+    syncer._event_metadata = MagicMock(side_effect=lambda event_id: {"id": event_id, "attribute_count": "1"})
+    asked = []
+
+    def view(event_id):
+        asked.append(event_id)
+        if event_id == "1":
+            raise error("no whole event")
+        return {"id": event_id, "Attribute": [{"uuid": "B", "value": "x"}, {"uuid": "c", "deleted": True}]}
+
+    syncer.fetch_event_details = view
+    events = {}
+    assert [syncer._attributes_of_event("1", ["a"], events) for _ in range(3)] == [{}, {}, {}]
+    assert syncer._attributes_of_event("2", ["b", "c"], events) == {"b": {"uuid": "B", "value": "x"}}
+    assert asked == ["1", "2"]

@@ -49,6 +49,8 @@ __all__ = [
     "RECORD_REQUIRED_KEYS",
     "RECORD_TLPS",
     "REPORT_LINK_REMOVED_AT",
+    "SETTLE_DUE_SINCE",
+    "SETTLE_REFS_DUE",
     "SOURCED_REMOVED_AT",
     "VALUES_LEFT_OUT",
     "VALUES_STALE",
@@ -97,6 +99,11 @@ VALUES_LEFT_OUT = "values_left_out"
 # 2026-12-24 (S5): the same for an ``Indicator`` one of whose ``REPORTS_INDICATOR`` links was deleted (its report no longer
 # lists it, or is gone): the node compile then derives its ``attack_ids`` again.
 REPORT_LINK_REMOVED_AT = "report_link_removed_at"
+# On the ``Source`` node ``misp`` (2026-12-26): since when no settle has succeeded, and the refs of the report nodes deleted
+# since then. What a run wrote that was killed or failed before its settle is found by the next one: everything else it
+# touched carries a time (``link_compiler.open_settle``, ``link_tlp.REPORTS_DUE_QUERY``).
+SETTLE_DUE_SINCE = "settle_due_since"
+SETTLE_REFS_DUE = "settle_refs_due"
 
 # Build spec 0.2.2: the keys of a ``record_tlps`` entry.
 RECORD_REQUIRED_KEYS: Tuple[str, ...] = ("a", "e", "l", "r")

@@ -5989,7 +5989,8 @@ class MISPToNeo4jSync:
         fetches any event, so no record is written that no settle would carry to its links.
 
         The settle starts from the first run since the last settle that succeeded, when that is earlier
-        (``link_compiler.open_settle``, 2026-12-26): what a run wrote that ended before its settle is visited too.
+        (``link_compiler.open_settle``, 2026-12-26): what a run wrote that ended before its settle is visited too
+        (``_settle_was_due``).
 
         A client that is no ``Neo4jClient`` (a test double) gives None when it has no strict reads or its read fails
         (WARNING): the settle then compiles nothing, or fails at its touched read (``[LINK-TLP-FAILED] stage=touched``)
@@ -6005,7 +6006,10 @@ class MISPToNeo4jSync:
                 return None
         for attempt in (1, 2):
             try:
-                return link_compiler.open_settle(neo4j, link_compiler.read_run_start(neo4j))
+                now = link_compiler.read_run_start(neo4j)
+                start = link_compiler.open_settle(neo4j, now)
+                self._settle_was_due = start != now
+                return start
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
                     raise RunStartUnreadable(type(exc).__name__) from None
@@ -6069,7 +6073,8 @@ class MISPToNeo4jSync:
         *changed* None when the changed refs could not be read twice, *reads_ok* False when any read failed (each failed
         read counted once, ``stage=levels``). None for a client that answers no levels map, or a map but no list of
         changed refs, None included (a test double; the real client answers a list or raises): the settle then does
-        nothing."""
+        nothing. The reports a former run wrote that ended before its settle join those this run keeps in its memory
+        (``link_tlp.REPORTS_DUE_QUERY``, 2026-12-26)."""
         reads_ok = True
         levels: Optional[link_tlp.LinkLevels] = None
         try:
@@ -6091,6 +6096,15 @@ class MISPToNeo4jSync:
             return None
         else:
             changed = []
+        if isinstance(neo4j, neo4j_client_module.Neo4jClient):
+            try:
+                since = self._run_start if self.__dict__.get("_settle_was_due") else None
+                due = neo4j.run_strict(link_tlp.REPORTS_DUE_QUERY, {"since": since})
+                self._note_report_nodes_changed(str(row["record_ref"]) for row in due if row["node"])
+                self._note_report_refs_relinked(str(row["record_ref"]) for row in due if not row["node"])
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                self._link_tlp_failed("levels", type(exc).__name__)
+                reads_ok = False
         without_nodes: List[str] = []
         if levels is not None:
             try:
@@ -6179,7 +6193,10 @@ class MISPToNeo4jSync:
             return
         missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
         stats["link_tlp_missing_refs"] = missing
-        visit = sorted(set(changed) | missing_refs)
+        # 2026-12-26: after a run that ended before its settle also the reports it wrote: such a run may have carried a
+        # level to the links that was set back since.
+        written = self.__dict__.get("_report_nodes_changed") or () if self.__dict__.get("_settle_was_due") else ()
+        visit = sorted(set(changed) | missing_refs | set(written))
         l1_ok = True
         try:
             result = settle(levels, visit)
@@ -6242,8 +6259,8 @@ class MISPToNeo4jSync:
         changed refs could not be read, every report ref above white and the missing refs) and, as the report refs
         whose own links are visited, *changed* (the refs whose level changed, or what stands in for them), the missing
         refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); the refs of the reports whose
-        node the run created or deleted (``_report_nodes_changed``, 2026-12-23), and of those a run created that ended
-        before its settle (``link_tlp.UNSTAMPED_QUERY``, 2026-12-26), join *refs*; input health from this run's report
+        node the run created or deleted (``_report_nodes_changed``, 2026-12-23), those of a former run that ended before
+        its settle included (2026-12-26), join *refs*; input health from this run's report
         phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
         ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
         written, deleted or closed per kind (``link_tlp.kind_label``). A Neo4j client without strict reads (a test double) compiles
@@ -6252,15 +6269,7 @@ class MISPToNeo4jSync:
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
             return {}
-        made = set(self.__dict__.get("_report_nodes_changed") or ())
-        unstamped_ok = True
-        if isinstance(neo4j, neo4j_client_module.Neo4jClient):
-            try:
-                made |= {str(row["record_ref"]) for row in neo4j.run_strict(link_tlp.UNSTAMPED_QUERY, {})}
-            except Exception as exc:  # noqa: BLE001 — named by its type only
-                self._link_tlp_failed("levels", type(exc).__name__)
-                unstamped_ok = False
-        refs = sorted(set(refs) | made)
+        refs = sorted(set(refs) | set(self.__dict__.get("_report_nodes_changed") or ()))
         # The missing refs (in *refs*) too: a report deleted outside this run's memory leaves own links that cite it.
         report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
         try:
@@ -6305,8 +6314,6 @@ class MISPToNeo4jSync:
             if not kind_result.ok:
                 self._compiled_settle_ok = False
                 self._link_tlp_failed("compile", "/".join(kind_result.failed) or "failed", kind_result.kind)
-        if not unstamped_ok:
-            self._compiled_settle_ok = False
         stats["link_compile_touched"] = result.touched
         stats["link_compile_visited"] = result.visited
         stats["link_compile_kinds"] = len(result.results)
@@ -6314,7 +6321,8 @@ class MISPToNeo4jSync:
 
     def _read_held_values(self) -> None:
         """Before the events are read (2026-12-26): the records whose values their node leaves out, since they are not open
-        while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), with the uuid of that node.
+        while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), and the records of a node the settle
+        rebuilds anyway (``VALUES_STALE``), with the uuid of that node.
         ``parse_attribute``'s items of them are marked ``VALUES_HELD``. Read twice at most, then ``RunStartUnreadable``:
         a run that does not know them would put their values on a node readers serve."""
         self._held_values: Dict[str, Set[str]] = {}
@@ -6325,7 +6333,7 @@ class MISPToNeo4jSync:
             try:
                 held: Dict[str, Set[str]] = {}
                 for label in node_view.NODE_LABELS:
-                    for row in neo4j.run_strict(node_view.left_out_statement(label), {}):
+                    for row in neo4j.run_strict(node_view.left_out_statement(label), dict(link_records.ENTRY_PARAMS)):
                         held.setdefault(str(row["a"]), set()).add(str(row["uuid"]))
                 self._held_values = held
                 return
@@ -6401,6 +6409,7 @@ class MISPToNeo4jSync:
         stats["open_values_nodes"] = sum(len(rows) for rows in nodes.values())
         records = missing = 0
         events: Dict[str, Dict[str, Any]] = {}
+        self._events_not_given: Set[str] = set()
         for label, by_id in nodes.items():
             for batch in _batches(sorted(by_id), OPEN_VALUES_WRITE_BATCH):
                 if strict(label, node_view.reset_values_statement(label), {"nv_ids": batch}, batch) is None:
@@ -6560,17 +6569,19 @@ class MISPToNeo4jSync:
         """The attributes *uuids* of the event *event_id*, by uuid, as the sync reads a whole event, for those a search by
         uuid did not give: MISP takes rows out of that answer (Allowedlist entries, the sync account's default search
         filters) which the event itself lists. None of an event the sync reads by search too (above
-        ``EDGEGUARD_MISP_PAGED_FETCH_ABOVE`` attributes, or one MISP cannot give whole) or that is gone."""
+        ``EDGEGUARD_MISP_PAGED_FETCH_ABOVE`` attributes), that MISP cannot give whole, in time (asked once per settle: each
+        call tries for minutes), or that is gone."""
         event = events.get(event_id) or self._event_metadata(event_id)
         if event is None:
             return {}
         events[event_id] = event
         paged_above = _paged_fetch_above()
-        if paged_above > 0 and int(event.get("attribute_count") or 0) > paged_above:
+        if event_id in self._events_not_given or 0 < paged_above < int(event.get("attribute_count") or 0):
             return {}
         try:
             whole = self.fetch_event_details(event_id) or {}
-        except MispTransientServerError:
+        except (MispTransientServerError, requests.exceptions.RequestException):
+            self._events_not_given.add(event_id)
             return {}
         rows = {str(a.get("uuid") or "").lower(): a for a in coerce_misp_attribute_list(whole.get("Attribute"))}
         return {uuid: rows[uuid] for uuid in uuids if uuid in rows and not rows[uuid].get("deleted")}
@@ -9099,7 +9110,9 @@ class MISPToNeo4jSync:
             return False
 
         self._run_start = None
+        self._settle_was_due = False
         self._report_refs_relinked = set()
+        self._report_nodes_changed = set()
 
         # Initialized up-front so the accounting gauges always have a value
         # to read in the finally block — even on early-return or crash
@@ -9192,7 +9205,16 @@ class MISPToNeo4jSync:
                     sector or "all",
                 )
                 self.stats["zero_events"] = True
+                if self._settle_was_due:
+                    # 2026-12-26: a run that ended before its settle left links and values this one has to carry on.
+                    self._settle_link_tlp()
                 self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
+                if int(self.stats.get("link_tlp_errors", 0) or 0):
+                    msg = "no event to sync, and the settle a former run left due failed (grep -F [LINK-TLP-FAILED])"
+                    logger.error(msg)
+                    self._last_sync_failure_reason = msg
+                    record_collection_failure("misp_to_neo4j", msg)
+                    return False
                 record_collection_success("misp_to_neo4j")
                 return True
 

@@ -47,6 +47,8 @@ from link_records import (
     ENTRY_PARAMS,
     MERGED_FROM_RESTRICTED,
     REPORT_LINK_REMOVED_AT,
+    SETTLE_DUE_SINCE,
+    SETTLE_REFS_DUE,
     SOURCED_REMOVED_AT,
     VALUES_LEFT_OUT,
     VALUES_STALE,
@@ -268,8 +270,10 @@ LOCAL_PROPERTIES: Dict[str, Tuple[str, ...]] = {
 
 # Properties no surface shows: an answer made of a node's raw properties leaves them out (``query_api._node_props``).
 # The two ``shared_malware`` ones are the shared-malware rule a campaign was built with, whose names may be restricted spellings.
+# The last three are the sync's own notes on ``Source`` nodes.
 INTERNAL_PROPERTIES = frozenset(
     {MERGED_FROM_RESTRICTED, PARTNER_VALUES, VALUES_LEFT_OUT, VALUES_STALE, "shared_malware", "shared_malware_actors"}
+    | {SETTLE_DUE_SINCE, SETTLE_REFS_DUE, "report_phase_failed_at"}
 )
 
 
@@ -373,9 +377,11 @@ def _left_out_wrong(node: str, records: str) -> str:
 def _closed_not_listed(node: str, records: str) -> str:
     """Cypher boolean (2026-12-26): a record of the open *node* is closed and not in ``VALUES_LEFT_OUT``: its values may be
     on the node, from when it was open or from when no record kept the node open. The list names those without an
-    attribute (an entry no read understands, an edge without entries) as ``""``."""
+    attribute (an entry no read understands, an edge without entries) as ``""``. An edge another system linked its own
+    source with gave the node no value of EdgeGuard's: it is not judged (``ours``)."""
     listed = f"coalesce({node}.{VALUES_LEFT_OUT}, [])"
-    return f'any(_nv_x IN {records} WHERE _nv_x.o > {_OPEN} AND NOT coalesce(_nv_x.a, "") IN {listed})'
+    closed = f"_nv_x.ours AND _nv_x.o > {_OPEN}"
+    return f'any(_nv_x IN {records} WHERE {closed} AND NOT coalesce(_nv_x.a, "") IN {listed})'
 
 
 def _view(label: str, node: str = "n", check: bool = False) -> str:
@@ -419,7 +425,7 @@ def _view(label: str, node: str = "n", check: bool = False) -> str:
     wrong = f", v: {_left_out_wrong(node, '_nv_r')}" if check else ""
     return (
         f"WITH {node}, [_nv_x IN {_records(node, '_nv_', view=True)} | [_nv_w IN [{own}] | "
-        f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, w: _nv_w, o: {level}}}][0]] AS _nv_r "
+        f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, .ours, w: _nv_w, o: {level}}}][0]] AS _nv_r "
         f"WITH {node}, _nv_r, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}] AS _nv_o "
         f"WITH {node}, _nv_r, _nv_o, apoc.coll.sort(apoc.coll.toSet([_nv_x IN _nv_o | _nv_x.f])) AS _nv_feeds "
         f"WITH {node}, {{d: {{{derived}}}, r: size(_nv_o) = 0, e: size(_nv_r) = 0, "
@@ -457,7 +463,12 @@ def _cleared(label: str, inactive: str) -> str:
 # so), and one whose open records the sync has still to write again, which decides it anew: without the value a retired
 # indicator would count as active until then (the Wazuh lists).
 _BY_HAND = indicator_aging.manual_decommission_expr("n")
-_STAYS_INACTIVE = f"({_BY_HAND} OR (n.active = false AND coalesce(n.{VALUES_STALE}, false)))"
+
+
+def _stays_inactive(stale: str) -> str:
+    return f"({_BY_HAND} OR (n.active = false AND {stale}))"
+
+
 # The class G properties that name the feed a value came from (``last_reported_ref`` names its record).
 _NAMED_FEEDS = ("last_imported_from", "description_source", "last_reported_source")
 
@@ -507,10 +518,12 @@ def compile_statement(label: str) -> str:
     node with a closed record its list does not name (``_closed_not_listed``: a run that ended before its settle, then a
     build) gets the mark here, and the next sync gives it its values back. A CVE's CVSS nodes go with class G
     (its score is read from them); ``ATTACK_LISTS`` where none of ATT&CK's is. A node EdgeGuard did not create keeps its
-    class G values, and is its creator's again when its last record is gone. Returns ``nodes`` (judged), ``written`` and
-    ``restricted``."""
+    class G values, and is its creator's again when its last record is gone and ``$nv_release`` says so (the settle: once
+    its links are compiled). Returns ``nodes`` (judged), ``written`` and ``restricted``."""
+    stale = f"(coalesce(n.{VALUES_STALE}, false) OR _nv.u)"
+    inactive = _stays_inactive(stale)
     has_values = "n[_nv_g] IS NOT NULL" + (
-        f' AND NOT (_nv_g = "active" AND coalesce({_STAYS_INACTIVE}, false))' if label == "Indicator" else ""
+        f' AND NOT (_nv_g = "active" AND coalesce({inactive}, false))' if label == "Indicator" else ""
     )
     lists = ATTACK_LISTS.get(label, ())
     left = " OR ".join(f"n.{prop} IS NOT NULL" for prop in lists) or "false"
@@ -520,7 +533,6 @@ def compile_statement(label: str) -> str:
     scores = "(n)-[:HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2]->(_nv_s)"
     of_ours = "_nv_s.edgeguard_managed = true AND _nv_s.cve_id = n.cve_id"
     has_scores = f" OR EXISTS {{ MATCH {scores} WHERE {of_ours} }}" if label == "CVE" else ""
-    stale = f"(coalesce(n.{VALUES_STALE}, false) OR _nv.u)"
     named = label in _FOLDED_LABELS
     has_names = f" OR ({stale} AND n.merged_from IS NOT NULL)" if named else ""
     drop_names = (
@@ -544,9 +556,9 @@ def compile_statement(label: str) -> str:
         "FOREACH (_nv_1 IN CASE WHEN _nv_d THEN [1] ELSE [] END | SET n += _nv.d) "
         "FOREACH (_nv_1 IN CASE WHEN _nv_d AND _nv.p THEN [1] ELSE [] END | "
         f"SET n.{PARTNER_VALUES} = apoc.convert.toJson({{own: _nv.own, put: _nv.d}})) "
-        "FOREACH (_nv_1 IN CASE WHEN _nv.p AND _nv.e THEN [1] ELSE [] END | "
+        "FOREACH (_nv_1 IN CASE WHEN _nv.p AND _nv.e AND $nv_release THEN [1] ELSE [] END | "
         f"SET n.{PARTNER_VALUES} = null, n.edgeguard_enriched = null, n.{SOURCED_REMOVED_AT} = null) "
-        f"FOREACH (_nv_1 IN CASE WHEN _nv_g THEN [1] ELSE [] END | SET {_cleared(label, _STAYS_INACTIVE)}{drop_names}) "
+        f"FOREACH (_nv_1 IN CASE WHEN _nv_g THEN [1] ELSE [] END | SET {_cleared(label, inactive)}{drop_names}) "
         f"FOREACH (_nv_1 IN CASE WHEN _nv_u THEN [1] ELSE [] END | SET n.{VALUES_STALE} = true) "
         f"{drop_lists if lists else ''}"
         f"FOREACH (_nv_1 IN CASE WHEN {wrote} THEN [1] ELSE [] END | SET n.last_updated = datetime()) "
@@ -558,8 +570,9 @@ def compile_statement(label: str) -> str:
 
 
 def _judged_records(node: str, keep: str) -> str:
-    """Cypher ``WITH`` clauses on *node* that carry *keep* on: ``_nv_r``, its records as maps ``{a, e, r, w, o}``: the
-    attribute, its event, the reports it cites, its own level and its level with those reports (``_view``'s)."""
+    """Cypher ``WITH`` clauses on *node* that carry *keep* on: ``_nv_r``, its records as maps ``{a, e, r, w, o, ours}``: the
+    attribute, its event, the reports it cites, its own level and its level with those reports (``_view``'s), and
+    whether EdgeGuard wrote it."""
     from link_kinds import _map_ord, _records  # local, as in ``_view``
 
     refs = f"[_nv_f IN _nv_x.r | {_map_ord('_nv_f', '_nv_w', '_nv_m', unforced=True)}]"
@@ -567,7 +580,7 @@ def _judged_records(node: str, keep: str) -> str:
     return (
         f"WITH {keep}, [_nv_x IN {_records(node, '_nv_', view=True)} | "
         f"[_nv_w IN [{level_ord('_nv_x.l', '_nv_a')}] | "
-        f"{{a: _nv_x.a, e: _nv_x.es[0], r: _nv_x.r, w: _nv_w, o: {level}}}][0]] AS _nv_r "
+        f"{{a: _nv_x.a, e: _nv_x.es[0], r: _nv_x.r, w: _nv_w, o: {level}, ours: _nv_x.ours}}][0]] AS _nv_r "
     )
 
 
@@ -614,17 +627,23 @@ def mixed_statement(label: str) -> str:
         f"RETURN elementId(n) AS id, n.uuid AS uuid, _nv_s AS open, {'n.name' if named else 'null'} AS name, "
         f"_nv_m AS merged, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN} OR (NOT _nv_s AND _nv_x.w <= {_OPEN}) "
         "| {a: _nv_x.a, e: _nv_x.e, r: _nv_x.r}] AS records, "
-        f"[_nv_x IN _nv_r WHERE CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
+        f"[_nv_x IN _nv_r WHERE _nv_x.ours AND CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
         '| coalesce(_nv_x.a, "")] AS left'
     )
 
 
 def left_out_statement(label: str) -> str:
-    """The records (``a``) the nodes of *label* leave out, with the ``uuid`` of their node: a write of one of them must not
-    put its values there before the settle judged them (``VALUES_HELD``)."""
+    """The records (``a``) whose values a write of the sync must not put on their node (``uuid``) before the settle judged
+    them (``VALUES_HELD``): those the nodes of *label* leave out, and every record of a node whose values the settle
+    rebuilds anyway (``VALUES_STALE``), which may have no list yet."""
+    from link_kinds import _records  # local, as in ``_view``
+
+    waits = f"(n.{VALUES_STALE} = true AND n.edgeguard_managed = true)"
     return (
-        f"MATCH (n:{label}) WHERE n.{VALUES_LEFT_OUT} IS NOT NULL UNWIND n.{VALUES_LEFT_OUT} AS a "
-        "RETURN DISTINCT a, n.uuid AS uuid"
+        f"MATCH (n:{label}) WHERE n.{VALUES_LEFT_OUT} IS NOT NULL OR {waits} "
+        f"WITH n, coalesce(n.{VALUES_LEFT_OUT}, []) + CASE WHEN {waits} "
+        f"THEN [_nv_x IN {_records('n', '_nv_')} WHERE _nv_x.a IS NOT NULL | _nv_x.a] ELSE [] END AS _nv_l "
+        "UNWIND _nv_l AS a RETURN DISTINCT a, n.uuid AS uuid"
     )
 
 
@@ -804,11 +823,17 @@ def _batch(
 
 
 def compile_nodes(
-    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Optional[Mapping[str, Iterable[str]]] = None
+    client: Any,
+    levels: Optional[link_tlp.LinkLevels],
+    ids: Optional[Mapping[str, Iterable[str]]] = None,
+    *,
+    release: bool = True,
 ) -> NodeViewResult:
     """One pass of the node compile. *client*: a ``Neo4jClient`` (``run_strict``). *levels*: the levels map of the pass;
     without one the nodes of *ids* take the closed form. *ids*: the element ids to compile per label; None for every node
-    the compile judges (the build). Never raises for a failure of the graph: the result says it (``ok``)."""
+    the compile judges (the build). *release* false: a node another system created that lost its last record keeps the mark
+    that leads the next settle to it (``SOURCED_REMOVED_AT``), since its links are not compiled yet. Never raises for a
+    failure of the graph: the result says it (``ok``)."""
     out = NodeViewResult()
     t0 = time.monotonic()
     if levels is None:
@@ -816,7 +841,7 @@ def compile_nodes(
         out.ok = False
     for label in NODE_LABELS:
         row = out.counts[label] = dict.fromkeys(("nodes", "written", "restricted", "closed"), 0)
-        params = view_params(label, levels) if levels is not None else None
+        params = {**view_params(label, levels), "nv_release": release} if levels is not None else None
         if ids is not None:
             batch_ids = sorted({str(x) for x in ids.get(label, ()) if x})
         elif params is None:

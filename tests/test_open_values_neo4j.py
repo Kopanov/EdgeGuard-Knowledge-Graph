@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Sequence, Tuple
 
 import pytest
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -525,6 +526,23 @@ def _killed(sync, monkeypatch, events: Sequence[Any] = (), **kw: Any) -> None:
         sync(*events, ok=False, **kw)
 
 
+def _killed_before_the_links(sync, monkeypatch, *events: Any, **kw: Any) -> None:
+    """A run that ends after the settle compiled the nodes, before it compiled a link."""
+    with monkeypatch.context() as m:
+
+        def gone(*a: Any, **k: Any) -> Any:
+            raise KeyboardInterrupt
+
+        m.setattr(rm.link_compiler, "compile_kind", gone)
+        with pytest.raises(KeyboardInterrupt):
+            sync(*events, **kw)
+
+
+def _query(driver, text: str, **params: Any) -> list:  # noqa: F811
+    with driver.session() as session:
+        return [dict(row) for row in session.run(text, **params)]
+
+
 def test_a_report_that_came_in_a_run_that_failed_brings_the_values_back_in_the_next(
     sync,
     raw_driver,  # noqa: F811
@@ -605,6 +623,103 @@ def test_a_build_after_a_killed_run_opens_a_node_without_the_values_of_its_close
     assert node[link_records.VALUES_LEFT_OUT] == [_uuid(3)] and link_records.VALUES_STALE not in node
 
 
+@pytest.mark.parametrize("how", ["a failed rebuild", "a build after a killed run"])
+def test_a_node_that_waits_for_its_values_gets_none_before_the_settle(
+    client,  # noqa: F811
+    sync,
+    run,  # noqa: F811
+    raw_driver,  # noqa: F811
+    misp,
+    monkeypatch,
+    how,
+):
+    """The node is open and has no list of the records it leaves out yet: the next run reads every record again and must
+    not write the closed one's values on it, where they would be served until the settle, or for good if it ends first."""
+    pulse = (_event(83), [_pulse()])
+    if how == "a failed rebuild":
+        sync(OTHER, pulse, reports=[WHITE])
+        misp.down = True
+        sync(reports=[AMBER], ok=False)
+        misp.down = False
+    else:
+        sync(pulse, reports=[AMBER])
+        _killed(sync, monkeypatch, events=[OTHER])
+        assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    waiting = _node(raw_driver)
+    assert waiting["tlp"] == "white" and waiting[link_records.VALUES_STALE] is True
+    assert link_records.VALUES_LEFT_OUT not in waiting
+    s = rm.MISPToNeo4jSync(neo4j_client=client)
+    s._read_run_start()
+    s._read_held_values()
+    run(OTHER, pulse, held=s._held_values)
+    node = _node(raw_driver)
+    given = [k for k in node_view.GATED_PROPERTIES["Indicator"] if k != "active" and node.get(k) not in (None, [], "")]
+    assert (node["tlp"], given) == ("white", [])
+    sync(OTHER, pulse)
+    node = _node(raw_driver)
+    assert node["malware_family"] == "foxfam" and "targeted_countries" not in node
+    assert node[link_records.VALUES_LEFT_OUT] == [_uuid(3)] and link_records.VALUES_STALE not in node
+
+
+@pytest.mark.parametrize("label", ["Indicator", "ThreatActor"])
+def test_a_source_another_system_linked_closes_nothing(client, sync, raw_driver, label):  # noqa: F811
+    """Its link has no entry of a record and gave the node no value: a build and a sync leave the node as it is."""
+    names = [n for n, r in RECORDS.items() if r.label in ("ThreatActor", "Technique", "Malware")]
+    sync(OTHER, (_event(82), [rich_attribute(name, "white") for name in names]))
+    before = _nodes(raw_driver)
+    _query(
+        raw_driver,
+        f"MERGE (s:Source:{LABEL} {{source_id: 'partner_b'}}) WITH s MATCH (n:{label}) CREATE (n)-[:SOURCED_FROM]->(s)",
+    )
+    assert node_view.compile_nodes(client, client.read_link_levels()).total("written") == 0
+    sync()
+    assert _nodes(raw_driver) == before
+
+
+@pytest.mark.parametrize("levels", [(AMBER, WHITE), (WHITE, AMBER)], ids=["amber, white, amber", "white, amber, white"])
+def test_a_level_set_back_after_a_run_that_ended_before_its_links_is_carried_on(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+    levels,
+):
+    """The report no longer lists the indicator, whose record cites it. The killed run gave the node the report's new
+    level; the report is then as its last settle left it, so nothing but the time of its write names it."""
+    old, new = levels
+    unlisted = "old.it.example"
+    q = "MATCH (n:Indicator {value: $v}) RETURN properties(n) AS p"
+    sync((_event(83), [_pulse(), dict(_pulse(n=7), value=unlisted)]), reports=[old])
+    before = _nodes(raw_driver)
+    _killed_before_the_links(sync, monkeypatch, reports=[new])
+    assert link_tlp.is_open(_query(raw_driver, q, v=unlisted)[0]["p"]["tlp"]) is (new is WHITE), "carried to the node"
+    sync(reports=[old])
+    assert _nodes(raw_driver) == before
+
+
+def test_a_node_of_another_system_that_lost_its_last_record_loses_its_link_in_the_next_run(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """The killed run took the record off the node and compiled it; the link EdgeGuard gave it is still there."""
+    q = "MATCH (:Indicator {value: $v})-[r:INDICATES {edgeguard_managed: true}]->(:Malware) RETURN r.tlp AS tlp"
+    stamp = f"MATCH (n:Indicator {{value: $v}}) RETURN n.{link_records.SOURCED_REMOVED_AT} IS NULL AS free"
+    _query(
+        raw_driver,
+        f"CREATE (:Indicator:{LABEL} {{value: $v, indicator_type: 'domain', uuid: 'partner-1'}}) "
+        f"CREATE (:Malware:{LABEL} {{name: 'foxfam', uuid: 'mal-1', edgeguard_managed: true, tlp: 'white'}})",
+        v=V,
+    )
+    malware = next(n for n, r in RECORDS.items() if r.label == "Malware")
+    sync(OTHER, (_event(82), [rich_attribute(malware, "white")]))
+    assert _query(raw_driver, q, v=V) == [{"tlp": "white"}]
+    _killed_before_the_links(sync, monkeypatch, (_event(81), []))
+    assert _query(raw_driver, q, v=V) and _query(raw_driver, stamp, v=V) == [{"free": False}]
+    sync()
+    assert _query(raw_driver, q, v=V) == [] and _query(raw_driver, stamp, v=V) == [{"free": True}]
+    assert "edgeguard_enriched" not in _node(raw_driver) and "tlp" not in _node(raw_driver)
+
+
 def test_a_report_made_in_a_run_that_failed_opens_the_nodes_that_cite_it_in_the_next(
     sync,
     raw_driver,  # noqa: F811
@@ -622,11 +737,18 @@ def test_a_report_made_in_a_run_that_failed_opens_the_nodes_that_cite_it_in_the_
     assert (node["tlp"], node["targeted_countries"]) == ("white", ["Oz"])
 
 
-def test_an_open_record_misp_did_not_give_is_asked_for_again(sync, raw_driver, misp, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("fault", [None, requests.exceptions.ReadTimeout, requests.exceptions.ChunkedEncodingError])
+def test_an_open_record_misp_did_not_give_is_asked_for_again(sync, raw_driver, misp, monkeypatch, fault):  # noqa: F811
+    """Not in a search, and its event could not be read whole: gone, or MISP does not answer in time. The run succeeds."""
+
+    def view(event_id: str) -> None:
+        if fault is not None:
+            raise fault("no whole event")
+
     sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
     misp.filtered = {_uuid(1)}
     with monkeypatch.context() as m:
-        m.setattr(misp, "view", lambda event_id: None)
+        m.setattr(misp, "view", view)
         sync(reports=[AMBER], lost=1)
     node = _node(raw_driver)
     assert "malware_family" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(1), _uuid(3)]
@@ -729,12 +851,13 @@ def test_a_deleted_record_takes_the_times_its_source_gave_with_it(client, sync, 
     assert served() == fresh
 
 
-@pytest.mark.parametrize("fault", ["down", "deleted"])
+@pytest.mark.parametrize("fault", ["down", "deleted", "killed, then a build"])
 def test_the_aging_job_leaves_a_retired_indicator_without_values_retired(
     client,  # noqa: F811
     sync,
     raw_driver,  # noqa: F811
     misp,
+    monkeypatch,
     fault,
 ):
     """Without a report time the job would age it from its import, which is recent, and make it active."""
@@ -742,9 +865,14 @@ def test_the_aging_job_leaves_a_retired_indicator_without_values_retired(
     assert _node(raw_driver)["active"] is False and _node(raw_driver)["retired_by"] == "decay"
     if fault == "down":
         misp.down = True
-    else:
+    elif fault == "deleted":
         misp.put([(_event(81), [])])
-    sync(reports=[AMBER], ok=fault != "down", lost=int(fault == "deleted"))
+    if fault.startswith("killed"):
+        _killed(sync, monkeypatch, reports=[AMBER])
+        assert node_view.compile_nodes(client, client.read_link_levels()).ok
+        assert _node(raw_driver)[link_records.VALUES_STALE] is True
+    else:
+        sync(reports=[AMBER], ok=fault != "down", lost=int(fault == "deleted"))
     enrichment_jobs.decay_ioc_confidence(client)
     node = _node(raw_driver)
     assert "last_reported_at" not in node and (node["active"], node["retired_by"]) == (False, "decay")

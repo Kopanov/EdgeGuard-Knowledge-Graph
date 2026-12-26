@@ -542,7 +542,9 @@ def test_the_delete_statement_and_its_audit_line(monkeypatch, caplog):
     assert query == (
         "UNWIND $refs AS ref MATCH (n:ThreatReport {record_ref: ref}) WHERE n.edgeguard_managed = true "
         "CALL (n) { MATCH (n)-[:REPORTS_INDICATOR]->(_end:Indicator) SET _end.report_link_removed_at = datetime() } "
-        "DETACH DELETE n RETURN collect(ref) AS deleted"
+        "DETACH DELETE n WITH collect(ref) AS deleted "
+        'CALL (deleted) { MATCH (s:Source {source_id: "misp"}) WHERE size(deleted) > 0 '
+        "SET s.settle_refs_due = apoc.coll.toSet(coalesce(s.settle_refs_due, []) + deleted) } RETURN deleted"
     )
     assert [len(p["refs"]) for _q, p, _t in client.driver.calls] == [100, 30], "duplicates once, 100 per statement"
     assert all(q == query and t and t > 0 for q, _p, t in client.driver.calls)
