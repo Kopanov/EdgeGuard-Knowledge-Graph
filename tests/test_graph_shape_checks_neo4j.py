@@ -859,7 +859,20 @@ def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(gr
     _write(graph, "MATCH (:Technique {mitre_id: 'T0843.001'})-[r:SOURCED_FROM]->() REMOVE r.record_tlps")
     row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
     assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
+    # both ends closed: neither shows a domain, and the pair has its link by rule
+    close = "MATCH (s:Source {source_id: 'mitre_attck'}) MATCH (n:Technique {mitre_id: '%s'}) "
+    _write(graph, close % "T0843" + _closed_record("n") + " REMOVE n.attack_domain")
+    _write(graph, close % "T0843.001" + _closed_record("n"))
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
     _write(graph, "MATCH (n:Technique {mitre_id: 'T0843.001'}) DETACH DELETE n")
+    # so has an Enterprise pair with a closed parent: its lost link is a defect
+    _write(graph, close % "T1055" + _closed_record("n"))
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (0, 0, True)
+    _write(graph, "MATCH (:Technique {mitre_id: 'T1055.002'})-[r:SUBTECHNIQUE_OF]->() DELETE r")
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
     # none of them with ATT&CK's record: nothing was judged, which is no pass
     _write(graph, "MATCH (:Technique)-[r:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) DELETE r")
     row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)

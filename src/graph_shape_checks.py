@@ -156,16 +156,18 @@ IN_TACTIC_COMPLETE_QUERY = (
 
 # SUBTECHNIQUE_OF (2026-12-23, moved here from the acceptance script): every sub-technique (a dotted id) ATT&CK delivered
 # whose parent exists links to it. The link rests on the technique's own ATT&CK record, so a sub-technique only another
-# source named has none; ``without_attack_record`` counts those. The link joins ends of one ATT&CK domain, which a closed
-# end no longer shows, so an ICS pair with a closed end has none by rule: ``closed_end`` counts the unlinked pairs with a
-# closed end, no defect (2026-12-26).
+# source named has none; ``without_attack_record`` counts those. The link joins ends of one ATT&CK domain, an end without
+# one counting as Enterprise (``link_kinds``). A closed end shows no domain, so beside an open ICS end it has no link by
+# rule: ``closed_end`` counts those pairs, no defect (2026-12-26). Every other pair keeps its link, closed ends or not.
 SUBTECHNIQUE_OF_COMPLETE_QUERY = (
     "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
     "WITH s, " + _FROM_ATTACK % "s" + " AS from_attack "
     "OPTIONAL MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]}) "
     "WITH s, p, from_attack, "
     "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } AS unlinked "
-    f"WITH s, p, from_attack, unlinked, unlinked AND ({_closed_attack('s')} OR {_closed_attack('p')}) AS closed_end "
+    "WITH s, p, from_attack, unlinked, unlinked "
+    "AND coalesce(s.attack_domain, 'enterprise') <> coalesce(p.attack_domain, 'enterprise') "
+    f"AND ({_closed_attack('s')} OR {_closed_attack('p')}) AS closed_end "
     "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
     "sum(CASE WHEN unlinked AND NOT closed_end THEN 1 ELSE 0 END) AS edge_missing, "
     "sum(CASE WHEN closed_end THEN 1 ELSE 0 END) AS closed_end, "
