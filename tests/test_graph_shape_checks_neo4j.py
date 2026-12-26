@@ -211,6 +211,10 @@ IN_TACTIC_ROW = {
     "claims_with_target": 3,  # T1059: execution, persistence; T0807: the ICS execution only
     "edge_missing": 1,  # T1059 -> persistence
     "tactic_missing": 1,  # T1001
+    "missing_phases": ["enterprise|command-and-control"],
+    "closed_tactics": [],
+    "closed_techniques": 0,
+    "attack_techniques": 3,  # T1059, T0807, T1001
     "examples": ["T1001", "T1059"],
 }
 EMPLOYS_ROW = {
@@ -399,7 +403,8 @@ def test_each_counter_follows_its_defect(graph):
     assert _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY) == dict(IN_TACTIC_ROW, edge_missing=0, examples=["T1001"])
     _write(graph, f"CREATE (:Tactic:{LABEL} {{shortname: 'Command-And-Control', attack_domain: 'enterprise'}})")
     in_tactic = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
-    assert in_tactic == dict(IN_TACTIC_ROW, claims_with_target=4, edge_missing=1, tactic_missing=0, examples=["T1001"])
+    found = dict(IN_TACTIC_ROW, claims_with_target=4, tactic_missing=0, missing_phases=[])
+    assert in_tactic == dict(found, edge_missing=1, examples=["T1001"])
     assert gsc.in_tactic_verdict(in_tactic) is False  # the Tactic exists now, its link does not
 
     # the otx_pulse link labelled mitre_explicit, as the link compiler labels a pair ATT&CK's list states
@@ -455,7 +460,8 @@ def test_the_writers_links_pass_every_statement(graph):
     _run_writers(graph)
 
     rows = _all_rows(graph)
-    assert rows["in_tactic"] == dict(IN_TACTIC_ROW, claims_with_target=4, edge_missing=0, tactic_missing=0, examples=[])
+    found = dict(IN_TACTIC_ROW, claims_with_target=4, tactic_missing=0, missing_phases=[])
+    assert rows["in_tactic"] == dict(found, edge_missing=0, attack_techniques=4, examples=[])
     # the claims without a Technique and those without an ATT&CK record are still counted, not linked
     linked = {"ThreatActor": EMPLOYS_ROW, **IMPLEMENTS_ROWS, "Indicator": USES_ROW}
     for label, row in linked.items():
@@ -542,10 +548,116 @@ def test_a_technique_without_an_attack_record_is_counted_not_judged(graph):
     and has no link: counted apart, no defect; the same technique with the record is judged."""
     _write(graph, "MATCH (:Technique {mitre_id: 'T1059'})-[r:SOURCED_FROM]->() DELETE r")
     row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
-    assert row == dict(IN_TACTIC_ROW, without_attack_record=2, claims_with_target=1, edge_missing=0, examples=["T1001"])
+    found = dict(IN_TACTIC_ROW, without_attack_record=2, attack_techniques=2, claims_with_target=1, edge_missing=0)
+    assert row == dict(found, examples=["T1001"])
     _write(graph, ATTACK_RECORD % "mitre_id: 'T1003'")
     row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
     assert (row["without_attack_record"], row["edge_missing"], row["examples"]) == (1, 1, ["T1001", "T1003"])
+
+
+def _closed_record(node: str) -> str:
+    """The item edge of *node* to ATT&CK with one amber record, as the sync writes it."""
+    entry = link_records.encode({"a": "00000000-0000-4000-8000-000000000001", "e": "9", "l": "amber", "r": []})
+    return f"MERGE ({node})-[r:SOURCED_FROM]->(s) SET r.record_tlps = ['{entry}'], r.tlp = 'amber'"
+
+
+def test_a_closed_edge_holds_no_open_record(graph):
+    """``link_records.cypher_edge_closed``: record entries and none open at its own level. A value that contains the text of
+    a level is no level, and an edge without entries is not closed."""
+
+    def entry(level, **more):
+        return link_records.encode({"a": "00000000-0000-4000-8000-000000000001", "e": "9", "l": level, "r": [], **more})
+
+    cases = [
+        (["white"], False),
+        (["amber"], True),
+        (["amber", "red", "amber+strict"], True),
+        (["red", "green"], False),
+        (["clear"], False),
+    ]
+    rows = [{"record_tlps": [entry(level) for level in levels], "closed": closed} for levels, closed in cases]
+    rows.append({"record_tlps": [entry("amber", n='"l":"white"')], "closed": True})
+    rows += [{"record_tlps": [], "closed": False}, {"tlp": "amber", "closed": False}]
+    query = f"UNWIND $rows AS r RETURN r.closed AS wanted, {link_records.cypher_edge_closed('r')} AS found"
+    found = _rows(graph, query, {"rows": rows})
+    assert len(found) == len(rows) and all(x["wanted"] is x["found"] for x in found), found
+
+
+def test_a_closed_tactic_is_not_a_lost_one(graph):
+    """A Tactic whose ATT&CK record closed shows no ``shortname``, so the technique of its phase reaches no Tactic: no
+    defect. It accounts for the phase of its own name in its own domain only: 9 of the 12 ICS tactics share their short
+    name with an Enterprise one, and a Tactic that is gone beside such a closed one is a lost one."""
+    mitre = "MATCH (s:Source {source_id: 'mitre_attck'}) "
+    _write(
+        graph,
+        f"{mitre}CREATE (c:Tactic:{LABEL} {{mitre_id: 'TA0101', name: 'Command and Control'}}) {_closed_record('c')}",
+    )
+    _write(
+        graph,
+        "MATCH (t:Technique {mitre_id: 'T1059'}), (tc:Tactic {shortname: 'persistence'}) CREATE (t)-[:IN_TACTIC]->(tc)",
+    )
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert row == dict(IN_TACTIC_ROW, edge_missing=0, closed_tactics=["ics|command-and-control"], examples=["T1001"])
+    assert gsc.lost_phases(row) == ["enterprise|command-and-control"]  # the ICS tactic of that name is closed
+    assert gsc.in_tactic_verdict(row) is False
+    _write(
+        graph,
+        f"{mitre}CREATE (c:Tactic:{LABEL} {{mitre_id: 'TA0011', name: 'Command and Control'}}) {_closed_record('c')}",
+    )
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert (gsc.lost_phases(row), gsc.in_tactic_verdict(row)) == ([], True)
+    _write(graph, "MATCH (tc:Tactic {mitre_id: 'TA0104'}) DETACH DELETE tc")  # the ICS execution: T0807's phase
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert (gsc.lost_phases(row), gsc.in_tactic_verdict(row)) == (["ics|execution"], False)
+    # the first id after the ICS tactics' is an Enterprise one (Defense Impairment)
+    _write(
+        graph,
+        f"{mitre}CREATE (c:Tactic:{LABEL} {{mitre_id: 'TA0112', name: 'Defense Impairment'}}) {_closed_record('c')}",
+    )
+    assert "enterprise|defense-impairment" in _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)["closed_tactics"]
+
+
+def test_closed_techniques_are_counted(graph):
+    """A closed technique shows no phase. While one of ATT&CK's is open the phases are judged; when none is, nothing is,
+    whatever techniques only another source named the graph holds (T1003)."""
+    mitre = "MATCH (s:Source {source_id: 'mitre_attck'}) "
+    _write(graph, f"{mitre}MATCH (c:Technique {{mitre_id: 'T1001'}}) {_closed_record('c')} REMOVE c.tactic_phases")
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert (row["closed_techniques"], row["tactic_missing"], row["with_phases"]) == (1, 0, 3)
+    _write(
+        graph, f"{mitre}MATCH (c:Technique) WHERE c.mitre_id <> 'T1003' {_closed_record('c')} REMOVE c.tactic_phases"
+    )
+    _write(graph, "MATCH (c:Technique {mitre_id: 'T1003'}) REMOVE c.tactic_phases")
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert (row["techniques"], row["closed_techniques"], row["attack_techniques"]) == (7, 6, 6)
+    assert gsc.in_tactic_verdict(row) is None
+    # one of them open again, still without its phases
+    _write(
+        graph,
+        "MATCH (:Technique {mitre_id: 'T1059'})-[r:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) "
+        "SET r.record_tlps = [replace(r.record_tlps[0], 'amber', 'green')]",
+    )
+    assert gsc.in_tactic_verdict(_row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)) is False
+
+
+@pytest.mark.parametrize("label", ["ThreatActor", "Malware", "Tool"])
+def test_a_closed_claiming_node_is_not_asked_for_its_claims(graph, label):
+    """``mitre_nodes`` counts the nodes that must carry the claims: a closed one holds none. One that only lost its
+    ``source`` list is still counted."""
+    query = gsc.EMPLOYS_TECHNIQUE_COMPLETE_QUERY
+    query = gsc.IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES.get(label, query)
+    params = gsc.technique_params({})
+    _write(graph, f"MATCH (n:{label}) DETACH DELETE n")
+    mitre = "MATCH (s:Source {source_id: 'mitre_attck'}) "
+    _write(graph, f"{mitre}CREATE (c:{label}:{LABEL} {{name: 'itclosed', mitre_id: 'X1'}}) {_closed_record('c')}")
+    row = _row(graph, query, params)
+    assert (row["claims"], row["mitre_nodes"], gsc.technique_claims_verdict(row)) == (0, 0, None)
+    _write(
+        graph,
+        f"MATCH (:{label})-[r:SOURCED_FROM]->() SET r.record_tlps = [replace(r.record_tlps[0], 'amber', 'white')]",
+    )
+    row = _row(graph, query, params)
+    assert (row["mitre_nodes"], gsc.technique_claims_verdict(row)) == (1, False)
 
 
 @pytest.mark.parametrize("label", list(COMPILED_CLAIMS))
@@ -735,6 +847,32 @@ def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(gr
         "CREATE (s)-[:SUBTECHNIQUE_OF]->(p)",
     )
     assert gsc.subtechnique_of_verdict(_row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)) is True
+    # a closed end shows no domain, so an ICS pair has no link: counted apart; the same pair with open ends is a defect
+    _write(
+        graph,
+        f"MATCH (s:Source {{source_id: 'mitre_attck'}}) CREATE (p:Technique:{LABEL} {{mitre_id: 'T0843', "
+        f"attack_domain: 'ics'}})-[:SOURCED_FROM]->(s) CREATE (c:Technique:{LABEL} {{mitre_id: 'T0843.001'}}) "
+        + _closed_record("c"),
+    )
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (0, 1, True)
+    _write(graph, "MATCH (:Technique {mitre_id: 'T0843.001'})-[r:SOURCED_FROM]->() REMOVE r.record_tlps")
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
+    # both ends closed: neither shows a domain, and the pair has its link by rule
+    close = "MATCH (s:Source {source_id: 'mitre_attck'}) MATCH (n:Technique {mitre_id: '%s'}) "
+    _write(graph, close % "T0843" + _closed_record("n") + " REMOVE n.attack_domain")
+    _write(graph, close % "T0843.001" + _closed_record("n"))
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
+    _write(graph, "MATCH (n:Technique {mitre_id: 'T0843.001'}) DETACH DELETE n")
+    # so has an Enterprise pair with a closed parent: its lost link is a defect
+    _write(graph, close % "T1055" + _closed_record("n"))
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (0, 0, True)
+    _write(graph, "MATCH (:Technique {mitre_id: 'T1055.002'})-[r:SUBTECHNIQUE_OF]->() DELETE r")
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["closed_end"], gsc.subtechnique_of_verdict(row)) == (1, 0, False)
     # none of them with ATT&CK's record: nothing was judged, which is no pass
     _write(graph, "MATCH (:Technique)-[r:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) DELETE r")
     row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
@@ -753,6 +891,10 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
         "claims_with_target": 0,
         "edge_missing": 0,
         "tactic_missing": 0,
+        "missing_phases": [],
+        "closed_tactics": [],
+        "closed_techniques": 0,
+        "attack_techniques": 0,
         "examples": [],
     }
     assert rows["ThreatActor"] == dict(EMPLOYS_ROW, target_missing=5, claims_with_target=0, edge_missing=0, examples=[])
@@ -861,6 +1003,74 @@ def test_the_acceptance_script_reports_these_counters(graph, monkeypatch):
         assert checks[name]["detail"]["judged_edges"] == edges["all"] - 1, name
     nodes = _row(graph, "MATCH (n) RETURN count(n) AS c")["c"]
     assert checks["ownership_marker_on_nodes"]["detail"]["examined_nodes"] == nodes
+
+
+def test_a_cve_whose_nvd_record_is_closed_is_not_asked_for_nvds_values(graph, monkeypatch):
+    """Of a CVE whose NVD record closed while CISA's advisory stays open the node keeps the advisory's date and weakness
+    and none of NVD's values: checks 4, 17w3 and the score coverage leave it out. The same CVE with an open NVD record
+    lacks them."""
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(graph, statement, params))
+    entry = link_records.encode({"a": "00000000-0000-4000-8000-000000000002", "e": "9", "l": "white", "r": []})
+    _write(
+        graph,
+        f"""
+        MATCH (c:CVE) DETACH DELETE c WITH count(*) AS gone
+        MATCH (nvd:Source {{source_id: 'nvd'}})
+        CREATE (ics:Source:{LABEL} {{source_id: 'cisa_ics'}})
+        WITH nvd, ics, '{entry}' AS white
+        UNWIND range(1, 720) AS i
+        CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2020-' + toString(1000 + i), edgeguard_managed: true, cwe: ['CWE-79'],
+                published: '2020-01-01T00:00:00Z'}})
+        CREATE (c)-[r:SOURCED_FROM]->(nvd)
+        FOREACH (_ IN CASE WHEN i <= 120 THEN [1] ELSE [] END |
+          SET r.record_tlps = [white], c.source = ['nvd'], c.ref_tags = ['Patch'], c.cpe_type = ['a'],
+              c.result_impacts = ['x'], c.nvd_vuln_status = 'Analyzed', c.cna_vendors = ['v'], c.exploit_urls = ['u']
+          CREATE (c)-[:HAS_CVSS_v31]->(:CVSSv31:{LABEL}))
+        FOREACH (_ IN CASE WHEN i > 120 THEN [1] ELSE [] END |
+          SET r.record_tlps = [replace(white, 'white', 'amber')], r.tlp = 'amber', c.source = ['cisa_ics']
+          CREATE (c)-[:SOURCED_FROM {{record_tlps: [white]}}]->(ics))
+        """,
+    )
+    names = ("cve_resilmesh_properties_present", "cve_nvd_source_facts", "cve_cvss_coverage")
+
+    def judged() -> Dict[str, Any]:
+        rep = vfb.run_checks(False, False, False, False)
+        checks = {c["check"]: c for c in rep.checks}
+        size = [checks[n]["detail"].get("n", checks[n]["detail"].get("nvd_cves_not_rejected")) for n in names]
+        return {"ok": [checks[n]["ok"] for n in names], "size": size}
+
+    assert judged() == {"ok": [True, True, True], "size": [120, 120, 120]}
+    _write(
+        graph,
+        "MATCH (:CVE)-[r:SOURCED_FROM {tlp: 'amber'}]->() SET r.record_tlps = [replace(r.record_tlps[0], 'amber', 'white')]",
+    )
+    assert judged() == {"ok": [False, False, False], "size": [720, 720, 720]}  # one in six holds them
+
+
+def test_ics_techniques_present_judges_the_domain_of_open_techniques(graph, monkeypatch):
+    """With ``--require-ics``: a graph whose ICS techniques are all closed shows no domain and passes; an open technique
+    with an ICS id and no ICS domain lost it, whatever else is closed."""
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(graph, statement, params))
+
+    def present():
+        rep = vfb.run_checks(True, False, False, False)
+        (check,) = [c for c in rep.checks if c["check"] == "ics_techniques_present"]
+        return check["ok"], {k: check["detail"][k] for k in ("c", "closed", "open_without_domain")}
+
+    mitre = "MATCH (s:Source {source_id: 'mitre_attck'}) "
+    assert present() == (True, {"c": 1, "closed": 0, "open_without_domain": 0})
+    # its record is open, the domain was lost on the way
+    lost = f"{mitre}MATCH (c:Technique {{mitre_id: 'T0807'}}) {_closed_record('c')} SET c.attack_domain = 'enterprise'"
+    _write(graph, lost.replace("amber", "white"))
+    assert present() == (False, {"c": 0, "closed": 0, "open_without_domain": 1})
+    _write(graph, f"{mitre}CREATE (c:Technique:{LABEL} {{mitre_id: 'T0800'}}) {_closed_record('c')}")
+    assert present() == (False, {"c": 0, "closed": 1, "open_without_domain": 1})
+    _write(graph, f"{mitre}MATCH (c:Technique {{mitre_id: 'T0807'}}) {_closed_record('c')} REMOVE c.attack_domain")
+    assert present() == (True, {"c": 0, "closed": 2, "open_without_domain": 0})
+    _write(graph, "MATCH (t:Technique) WHERE t.mitre_id STARTS WITH 'T08' DETACH DELETE t")
+    assert present() == (False, {"c": 0, "closed": 0, "open_without_domain": 0})
 
 
 def test_the_source_statement_counts_item_and_report_edges_apart(graph):

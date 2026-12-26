@@ -647,6 +647,17 @@ def _fed_by(node: str, feed: str) -> str:
     return link_records.cypher_fed_by(node, f"'{feed}'")
 
 
+def _closed_from(node: str, feed: str) -> str:
+    """Cypher boolean: whether *feed* has records of the node and none is open (``link_records.cypher_closed_from``)."""
+    return link_records.cypher_closed_from(node, f"'{feed}'")
+
+
+def _open_from(node: str, feed: str) -> str:
+    """Cypher boolean: whether *feed* has a record of the node that is not closed. The node holds the values of open
+    records only, so a fact is expected on these nodes alone (2026-12-26)."""
+    return f"({_fed_by(node, feed)} AND NOT {_closed_from(node, feed)})"
+
+
 def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
     body = json.dumps({"statement": statement, "parameters": params or {}, "accessMode": "Read"}).encode()
     # Address, credentials and User-Agent from the shared helper: NEO4J_HTTP_URL, then NEO4J_HTTP,
@@ -1284,7 +1295,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
 
     # 17w3 (warning): NVD's facts on the CVEs NVD has had time to analyse.
     r = _one(
-        f"MATCH (c:CVE) WHERE {_fed_by('c', 'nvd')} AND c.published IS NOT NULL "
+        f"MATCH (c:CVE) WHERE {_open_from('c', 'nvd')} AND c.published IS NOT NULL "
         "AND datetime(c.published) < datetime() - duration({days: $lag}) RETURN count(c) AS n, "
         "sum(CASE WHEN c.nvd_vuln_status IS NOT NULL THEN 1 ELSE 0 END) AS with_nvd_vuln_status, "
         "sum(CASE WHEN c.cna_vendors IS NOT NULL OR c.cna_products IS NOT NULL THEN 1 ELSE 0 END) AS with_cna_names, "
@@ -1307,21 +1318,22 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         ok = all(shares[k] >= floor for k, floor in _CVE_NVD_FACT_SHARES.items())
         rep.add("cve_nvd_source_facts", ok, r, mandatory=False)
 
-    # 17w4: KEV's facts on every KEV CVE (fresh graphs; KEV edits are capped per run on a kept MISP), and on no other.
+    # 17w4: KEV's facts on every CVE with an open KEV record (fresh graphs; KEV edits are capped per run on a kept
+    # MISP), and on none without a KEV record.
     kev_props = ", ".join(f"c.{p}" for p in _KEV_ONLY_PROPS)
     r = _one(
-        f"MATCH (c:CVE) WITH c, {_fed_by('c', 'cisa_kev')} AS kev, "
+        f"MATCH (c:CVE) WITH c, {_fed_by('c', 'cisa_kev')} AS kev, {_open_from('c', 'cisa_kev')} AS kev_open, "
         f"size([v IN [{kev_props}] WHERE v IS NOT NULL]) > 0 AS has_kev_fact "
         "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, sum(CASE WHEN kev THEN 0 ELSE 1 END) AS other_cves, "
-        "sum(CASE WHEN kev AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
+        "sum(CASE WHEN kev_open THEN 1 ELSE 0 END) AS open_kev_cves, "
+        "sum(CASE WHEN kev_open AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
         "AS kev_cves_without_facts, "
         "sum(CASE WHEN NOT kev AND has_kev_fact THEN 1 ELSE 0 END) AS kev_facts_without_kev, "
         "collect(CASE WHEN NOT kev AND has_kev_fact THEN c.cve_id END)[..10] AS examples_without_kev"
     )
-    kev_cves = r.get("kev_cves") or 0
     rep.add(
         "cve_kev_source_facts",
-        (r.get("kev_cves_without_facts") == 0) if kev_cves else None,
+        (r.get("kev_cves_without_facts") == 0) if r.get("open_kev_cves") else None,
         {**r, "required": require_cve_source_facts},
         mandatory=require_cve_source_facts,
     )
@@ -1357,8 +1369,9 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         mandatory=False,
     )
 
-    # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every MITRE node with an id;
-    # the shares of techniques with platforms and of groups and software with domains (warnings); a tool alias.
+    # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every node with an id and an
+    # open record of MITRE's; the shares of techniques with platforms and of groups and software with domains
+    # (warnings); a tool alias.
     # The first clause judges every node of the graph (the inventory's count): INFO on an empty graph, a missing
     # count fails.
     r = _one(
@@ -1372,7 +1385,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         {**r, "judged_nodes": graph_nodes},
     )
     r = _one(
-        f"MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND {_fed_by('n', 'mitre_attck')} "
+        f"MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND {_open_from('n', 'mitre_attck')} "
         "AND n.mitre_id IS NOT NULL "
         "RETURN count(n) AS judged_nodes, sum(CASE WHEN n.attack_url IS NULL THEN 1 ELSE 0 END) AS without_attack_url, "
         "sum(CASE WHEN n.attack_url IS NOT NULL AND NOT n.attack_url =~ $form THEN 1 ELSE 0 END) AS attack_url_bad_form, "
@@ -1612,11 +1625,14 @@ def _fact_defect_expr(ref: str, fact: "feed_facts.FeedFact") -> str:
 def list_source_facts_statement(source: str) -> str:
     """Checks 17v and 17x for one source: over its Indicator ``SOURCED_FROM`` edges, the edges and nodes
     carrying each fact of the source, the largest list, the ``values_as_of`` range, the ThreatFox edges citing
-    several records, and the values of a wrong shape per fact (``bad_<prop>``). Counts only, never values."""
-    cols = ["count(r) AS list_source_edges"]
+    several records, and the values of a wrong shape per fact (``bad_<prop>``). Counts only, never values. A closed
+    edge (``closed_edges``) gives its node no value, so a node's fact is counted on the others only (2026-12-26)."""
+    closed = link_records.cypher_edge_closed("r")
+    cols = ["count(r) AS list_source_edges", f"sum(CASE WHEN {closed} THEN 1 ELSE 0 END) AS closed_edges"]
     for fact in feed_facts.facts_for(source):
         ref = f"{'r' if fact.place == feed_facts.PLACE_EDGE else 'n'}.{fact.prop}"
-        cols.append(f"count({ref}) AS with_{fact.prop}")
+        given = ref if fact.place == feed_facts.PLACE_EDGE else f"CASE WHEN NOT {closed} THEN {ref} END"
+        cols.append(f"count({given}) AS with_{fact.prop}")
         cols.append(f"sum({_fact_defect_expr(ref, fact)}) AS bad_{fact.prop}")
         if fact.kind in feed_facts.LIST_KINDS:
             cols.append(
@@ -1708,11 +1724,16 @@ def list_source_edge_facts_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tup
             entry["exercised"] = False
             detail["by_source"][source] = entry
             continue
+        if row.get("closed_edges"):
+            entry["closed_edges"] = row["closed_edges"]
         judged += edges
         shares = {}
         for place, prop in LIST_SOURCE_ALWAYS_GIVEN.get(source, ()):
             count = row.get(f"with_{prop}")
-            ratio = count / edges if isinstance(count, int) else None
+            given = edges - (row.get("closed_edges") or 0) if place == "node" else edges
+            if not given:
+                continue  # every record of the source is closed: its nodes hold none of its values
+            ratio = count / given if isinstance(count, int) else None
             shares[f"{place}.{prop}"] = round(ratio, 4) if ratio is not None else None
             if ratio is None or ratio < LIST_SOURCE_MIN_SHARE:
                 detail["short"].append(f"{source}.{prop}")
@@ -2283,10 +2304,12 @@ def feed_link_levels_verdict(
     link's stored ``tlp`` must be ``link_tlp.expected_level`` of its lists (the join of the stating reports for a link
     with a cited report level above white, ``link_tlp.r_join_applies``, the derive's condition since 2026-12-11; with
     no stating report it fails closed to the most restrictive cited level, counted as ``unjoined``). A link outside the
-    judged set must carry no ``tlp`` (``tlp_without_cause``). Levels and link ids only."""
+    judged set must carry no ``tlp`` (``tlp_without_cause``). A link at green whose open reports are white is no defect
+    here (``raised_to_green``, 2026-12-26): a green record that cites the report raises it, and the link's lists do not say
+    so; 18e compares the link with the records themselves. Levels and link ids only."""
     param = levels.as_param()
     detail: Dict[str, Any] = {"by_type": {}}
-    judged_total = mismatched_total = without_total = unjoined_total = 0
+    judged_total = mismatched_total = without_total = unjoined_total = raised_total = 0
     missing = False
     examples: List[Any] = []
     for label in OTX_TECHNIQUE_LABELS:
@@ -2298,7 +2321,11 @@ def feed_link_levels_verdict(
         pairs: Dict[str, int] = {}
         for row in label_rows:
             stored = _stored_link_level(row.get("tlp"))
+            by_record = stored == "green" and any(link_tlp.is_report_ref(ref) for ref in row.get("source_refs") or [])
             if row.get("judged") is not True:
+                if by_record:
+                    raised_total += 1
+                    continue
                 # the statement returns a link outside the judged set only when it carries a tlp
                 without += 1
                 examples.append(row.get("ex"))
@@ -2308,7 +2335,9 @@ def feed_link_levels_verdict(
             if link_tlp.r_join_applies(row, param) and not joined:
                 unjoined += 1
             expected = link_tlp.expected_level(row, param, joined=joined)
-            if stored != expected:
+            if expected is None and by_record:
+                raised_total += 1
+            elif stored != expected:
                 mismatched += 1
                 key = f"stored {stored or 'none'}, expected {expected or 'none'}"
                 pairs[key] = pairs.get(key, 0) + 1
@@ -2332,6 +2361,7 @@ def feed_link_levels_verdict(
             "mismatched": mismatched_total,
             "tlp_without_cause": without_total,
             "unjoined": unjoined_total,
+            "raised_to_green": raised_total,
             "examples": [x for x in examples if x is not None][:5],
             "kinds": [list(link_tlp.OTX_TECHNIQUE_KINDS[label]) for label in OTX_TECHNIQUE_LABELS],
         }
@@ -3064,7 +3094,7 @@ def run_checks(
     # the scope a short smoke baseline (7–30 days) fails this check with nothing wrong.
     # Below _MIN_ANALYSED_CVES analysed CVEs the check is informational.
     r = _one(
-        f"MATCH (c:CVE) WHERE {_fed_by('c', 'nvd')} AND c.published IS NOT NULL "
+        f"MATCH (c:CVE) WHERE {_open_from('c', 'nvd')} AND c.published IS NOT NULL "
         "AND datetime(c.published) < datetime() - duration({days: $lag}) RETURN count(c) AS n, "
         "sum(CASE WHEN c.cwe IS NOT NULL THEN 1 ELSE 0 END) AS cwe, "
         "sum(CASE WHEN c.ref_tags IS NOT NULL THEN 1 ELSE 0 END) AS ref_tags, "
@@ -3187,8 +3217,17 @@ def run_checks(
         "THEN 1 ELSE 0 END) AS c"
     )
     rep.add("in_tactic_same_domain", _judged(r.get("c"), r.get("judged_edges")), r)
-    r = _one("MATCH (t:Technique {attack_domain: 'ics'}) RETURN count(t) AS c")
-    rep.add("ics_techniques_present", (r.get("c") or 0) > 0 if require_ics else None, r, mandatory=require_ics)
+    # A closed technique shows no domain (2026-12-26). Only ATT&CK for ICS numbers techniques ``T08xx`` (it has others),
+    # so a graph without the domain passes when such techniques are closed and none is open: an open one lost it.
+    r = _one(
+        "MATCH (t:Technique) WITH t, t.mitre_id STARTS WITH 'T08' AS numbered "
+        "RETURN sum(CASE WHEN t.attack_domain = 'ics' THEN 1 ELSE 0 END) AS c, "
+        f"sum(CASE WHEN numbered AND {_closed_from('t', 'mitre_attck')} THEN 1 ELSE 0 END) AS closed, "
+        f"sum(CASE WHEN numbered AND coalesce(t.attack_domain, '') <> 'ics' AND {_open_from('t', 'mitre_attck')} "
+        "THEN 1 ELSE 0 END) AS open_without_domain"
+    )
+    present = (r.get("c") or 0) > 0 or ((r.get("closed") or 0) > 0 and r.get("open_without_domain") == 0)
+    rep.add("ics_techniques_present", present if require_ics else None, r, mandatory=require_ics)
 
     # 9c. IN_TACTIC complete (2026-11-02, the link compiler): every kill-chain phase of a technique
     #     whose Tactic exists in the technique's ATT&CK domain has its IN_TACTIC, and a technique with phases
@@ -3323,7 +3362,10 @@ def run_checks(
     )
     # 2026-10 audit: once a MITRE actor exists the claims MUST exist too — zero claims then means the
     # `m` / `s` lists were lost between collector and node, exactly what this check is for.
-    mitre_actors = _one(f"MATCH (a:ThreatActor) WHERE {_fed_by('a', 'mitre_attck')} RETURN count(a) AS c").get("c") or 0
+    # A closed actor holds no claim (2026-12-26).
+    mitre_actors = (
+        _one(f"MATCH (a:ThreatActor) WHERE {_open_from('a', 'mitre_attck')} RETURN count(a) AS c").get("c") or 0
+    )
 
     def _uses_ok(row: Dict[str, Any]) -> Optional[bool]:
         if mitre_actors == 0:

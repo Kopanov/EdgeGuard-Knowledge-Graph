@@ -42,10 +42,17 @@ step 9 runs with, ``family_resolution.resolve_feed_families``) and ``$names`` (M
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from attack_software_names import cypher_family_name_variants
-from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form, cypher_fed_by, cypher_feeds
+from link_records import (
+    ENTRY_PARAMS,
+    RECORD_TLPS,
+    cypher_closed_from,
+    cypher_entries_of_form,
+    cypher_fed_by,
+    cypher_feeds,
+)
 from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
 from relationship_provenance import as_list
 
@@ -97,10 +104,26 @@ def partner_link(rel_var: str) -> str:
 # link, by rule: its claims are not judged, and ``without_attack_record`` counts them.
 _FROM_ATTACK = "EXISTS { (%s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) }"
 
+
+def _closed_attack(node: str) -> str:
+    """Cypher: no ATT&CK record of *node* is open (2026-12-26). Its facts are off the node (``node_view``): a phase, a
+    claim, the domain or the ``shortname`` it lacks is no defect."""
+    return cypher_closed_from(node, "'mitre_attck'")
+
+
 # IN_TACTIC: every kill-chain phase of a technique ATT&CK delivered whose Tactic exists in the technique's ATT&CK domain
 # (by ``shortname``, case-insensitive) has its IN_TACTIC. ``tactic_missing`` counts the techniques with phases
 # and no such Tactic at all (the tactics are lost: a limited collection keeps every tactic).
 # ``without_attack_record``: the techniques with phases and no ATT&CK record, not judged.
+# A closed Tactic shows no ``shortname``, so its phase finds no Tactic (2026-12-26). ``missing_phases``: the different
+# phases, ``"<domain>|<phase>"``, of the techniques of ``tactic_missing``; ``closed_tactics``: the closed tactics in the
+# same form, by what stays on the node: the short name its ``name`` gives (``Credential Access``: ``credential-access``)
+# and the domain its id gives (``ICS_TACTIC_IDS``). ``lost_phases`` tells a closed tactic from a lost one by them.
+# ``closed_techniques``: the techniques whose phases are off for the same reason, ``attack_techniques``: those with an
+# ATT&CK record, open or closed (no other source gives a technique phases).
+# The first and last tactic id of ATT&CK for ICS (v19.2; the next id, ``TA0112``, is an Enterprise tactic). An ICS tactic
+# of a later version outside them reads as Enterprise: closed, it accounts for no ICS phase, and the check fails.
+ICS_TACTIC_IDS: Tuple[str, str] = ("TA0100", "TA0111")
 IN_TACTIC_COMPLETE_QUERY = (
     "MATCH (t:Technique) "
     f"WITH t, [p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS stored, "
@@ -113,25 +136,41 @@ IN_TACTIC_COMPLETE_QUERY = (
     "WITH t, stored, from_attack, phases, tc, tc IS NOT NULL AND NOT EXISTS { (t)-[:IN_TACTIC]->(tc) } AS unlinked "
     "WITH t, stored, from_attack, phases, count(tc) AS tactics, "
     "sum(CASE WHEN unlinked THEN 1 ELSE 0 END) AS unlinked_tactics "
-    "RETURN count(t) AS techniques, sum(CASE WHEN size(stored) > 0 THEN 1 ELSE 0 END) AS with_phases, "
+    "WITH count(t) AS techniques, sum(CASE WHEN size(stored) > 0 THEN 1 ELSE 0 END) AS with_phases, "
     "sum(CASE WHEN size(stored) > 0 AND NOT from_attack THEN 1 ELSE 0 END) AS without_attack_record, "
     "sum(tactics) AS claims_with_target, sum(unlinked_tactics) AS edge_missing, "
     "sum(CASE WHEN size(phases) > 0 AND tactics = 0 THEN 1 ELSE 0 END) AS tactic_missing, "
     "collect(CASE WHEN unlinked_tactics > 0 OR (size(phases) > 0 AND tactics = 0) THEN t.mitre_id END)[..10] "
-    "AS examples"
+    "AS examples, "
+    "collect(CASE WHEN tactics = 0 THEN [p IN phases | coalesce(t.attack_domain, 'enterprise') + '|' + p] END) AS found "
+    "RETURN techniques, with_phases, without_attack_record, claims_with_target, edge_missing, tactic_missing, "
+    "reduce(seen = [], p IN reduce(every = [], l IN found | every + l) | "
+    "CASE WHEN p IN seen THEN seen ELSE seen + [p] END) AS missing_phases, "
+    f"COLLECT {{ MATCH (c:Tactic) WHERE c.shortname IS NULL AND {_closed_attack('c')} "
+    f"RETURN CASE WHEN '{ICS_TACTIC_IDS[0]}' <= c.mitre_id <= '{ICS_TACTIC_IDS[1]}' THEN 'ics' ELSE 'enterprise' END "
+    "+ '|' + replace(toLower(trim(coalesce(c.name, ''))), ' ', '-') } AS closed_tactics, "
+    f"COUNT {{ MATCH (c:Technique) WHERE {_closed_attack('c')} }} AS closed_techniques, "
+    "COUNT { MATCH (c:Technique) WHERE " + _FROM_ATTACK % "c" + " } AS attack_techniques, examples"
 )
 
 
 # SUBTECHNIQUE_OF (2026-12-23, moved here from the acceptance script): every sub-technique (a dotted id) ATT&CK delivered
 # whose parent exists links to it. The link rests on the technique's own ATT&CK record, so a sub-technique only another
-# source named has none; ``without_attack_record`` counts those.
+# source named has none; ``without_attack_record`` counts those. The link joins ends of one ATT&CK domain, an end without
+# one counting as Enterprise (``link_kinds``). A closed end shows no domain, so beside an open ICS end it has no link by
+# rule: ``closed_end`` counts those pairs, no defect (2026-12-26). Every other pair keeps its link, closed ends or not.
 SUBTECHNIQUE_OF_COMPLETE_QUERY = (
     "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
     "WITH s, " + _FROM_ATTACK % "s" + " AS from_attack "
     "OPTIONAL MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]}) "
+    "WITH s, p, from_attack, "
+    "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } AS unlinked "
+    "WITH s, p, from_attack, unlinked, unlinked "
+    "AND coalesce(s.attack_domain, 'enterprise') <> coalesce(p.attack_domain, 'enterprise') "
+    f"AND ({_closed_attack('s')} OR {_closed_attack('p')}) AS closed_end "
     "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
-    "sum(CASE WHEN p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } THEN 1 ELSE 0 END) "
-    "AS edge_missing, "
+    "sum(CASE WHEN unlinked AND NOT closed_end THEN 1 ELSE 0 END) AS edge_missing, "
+    "sum(CASE WHEN closed_end THEN 1 ELSE 0 END) AS closed_end, "
     "sum(CASE WHEN from_attack THEN 0 ELSE 1 END) AS without_attack_record"
 )
 
@@ -140,7 +179,8 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     """Cypher: the claims ``claims`` of the ``label`` nodes, each translated through ``$revoked`` as the writer
     translates it, how many reach an existing Technique (``claims_with_target``) and how many of those lack
     their ``rel_type`` link (of ``match_type``, when given). With a ``match_type`` the statement also counts the
-    MITRE nodes of the label (``mitre_nodes``), which must carry the claims. 2026-12-23: a kind the link compiler
+    MITRE nodes of the label (``mitre_nodes``), which must carry the claims (a closed one holds none and is not
+    counted, 2026-12-26). 2026-12-23: a kind the link compiler
     writes (``link_tlp.COMPILED_KINDS``) leaves a partner's pair to the partner, so a partner's link counts as linked
     (``partner_link``) and the statement counts those claims apart (``with_partner_link``); it judges the claims of the
     nodes with an ATT&CK record only (``_FROM_ATTACK``) and counts the others in ``without_attack_record``."""
@@ -162,7 +202,8 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     columns = ", with_partner_link, without_attack_record" if compiled else ""
     not_judged = " - without_attack_record" if compiled else ""
     mitre_nodes = (
-        f", COUNT {{ MATCH (x:{label}) WHERE {cypher_fed_by('x', "'mitre_attck'")} }} AS mitre_nodes"
+        f", COUNT {{ MATCH (x:{label}) WHERE {cypher_fed_by('x', "'mitre_attck'")} AND NOT {_closed_attack('x')} }} "
+        "AS mitre_nodes"
         if match_type
         else ""
     )
@@ -368,9 +409,11 @@ MALWARE_INDICATES_COUNTS_QUERY = (
 
 # The share of the EdgeGuard CVEs NVD delivered, not REJECTED, that have a CVSS sub-node. ``status`` and
 # ``source`` are lists (a scalar reads as a one-entry list); CVEs only another feed delivered (CISA KEV, CISA
-# ICS, OTX) are left out, and so are REJECTED records, which carry no score.
+# ICS, OTX) are left out, and so are REJECTED records, which carry no score, and CVEs whose NVD record is closed, whose
+# scores are off the graph (2026-12-26).
 CVE_CVSS_COVERAGE_QUERY = (
     f"MATCH (c:CVE) WHERE c.edgeguard_managed = true AND {cypher_fed_by('c', "'nvd'")} "
+    f"AND NOT {cypher_closed_from('c', "'nvd'")} "
     f"AND NOT 'rejected' IN [x IN {as_list('c.status')} | toLower(toString(x))] "
     "RETURN count(c) AS nvd_cves_not_rejected, "
     "sum(CASE WHEN EXISTS { (c)-[:" + "|".join(CVSS_REL_TYPES) + "]->() } THEN 1 ELSE 0 END) AS nvd_cves_with_cvss"
@@ -405,12 +448,30 @@ def sector_params() -> Dict[str, Any]:
     return {"sector_zones": list(SECTOR_ZONES), **ENTRY_PARAMS}
 
 
+def lost_phases(row: Mapping[str, Any]) -> Optional[List[str]]:
+    """The phases of ``IN_TACTIC_COMPLETE_QUERY``'s *row* whose Tactic is lost: those that are no closed tactic's. None
+    when the row cannot tell (no count, or techniques without a Tactic and no phase named)."""
+    if row.get("tactic_missing") == 0:
+        return []
+    missing = row.get("missing_phases")
+    if not missing:
+        return None
+    return sorted(set(missing) - set(row.get("closed_tactics") or ()))
+
+
 def in_tactic_verdict(row: Mapping[str, Any]) -> Optional[bool]:
-    """Informational without a Technique. Else passes when no phase whose Tactic exists lacks its link, no
-    technique with phases reaches no Tactic, and some phase reaches one (techniques without any phase fail)."""
+    """Informational without a Technique, or when every one with an ATT&CK record is closed (its phases are off). Else passes when no phase
+    whose Tactic exists lacks its link, no phase of a technique that reaches no Tactic lost it (``lost_phases``), and some
+    phase reaches one (techniques without any phase fail; informational when every Tactic they name is closed)."""
     if not row.get("techniques"):
         return None
-    return row.get("edge_missing") == 0 and row.get("tactic_missing") == 0 and (row.get("claims_with_target") or 0) > 0
+    if row.get("closed_techniques") and row.get("closed_techniques") == row.get("attack_techniques"):
+        return None
+    if row.get("edge_missing") != 0 or lost_phases(row) != []:
+        return False
+    if row.get("claims_with_target"):
+        return True
+    return None if row.get("missing_phases") else False
 
 
 def technique_claims_verdict(row: Mapping[str, Any]) -> Optional[bool]:

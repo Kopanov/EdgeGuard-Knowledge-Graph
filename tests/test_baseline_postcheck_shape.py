@@ -630,15 +630,28 @@ class TestAttackShape:
         assert _postcheck(ep, monkeypatch, _rows(employs=employs, malware=malware), conf=LIMITED).error is None
         assert _postcheck(ep, monkeypatch, _rows(employs=employs, malware=malware)).error is None
 
-    @pytest.mark.parametrize("shape", ["730d", "masked", "cli"])
+    @pytest.mark.parametrize("shape", ["730d", "masked", "cli", "closed tactic", "lost beside a closed one"])
     def test_an_unlimited_run_judges_as_the_acceptance_verdicts(self, ep, monkeypatch, shape):
-        source = {"730d": ROWS_730D, "masked": MASKED_730D, "cli": CLI_SHAPE}[shape]
+        closed = {
+            "tactic_missing": 24,
+            "missing_phases": ["enterprise|collection"],
+            "closed_tactics": ["enterprise|collection"],
+        }
+        lost = {**closed, "closed_tactics": ["ics|collection"]}
+        source = {
+            "730d": ROWS_730D,
+            "masked": MASKED_730D,
+            "cli": CLI_SHAPE,
+            "closed tactic": {**ROWS_730D, "in_tactic": {**ROWS_730D["in_tactic"], **closed}},
+            "lost beside a closed one": {**ROWS_730D, "in_tactic": {**ROWS_730D["in_tactic"], **lost}},
+        }[shape]
         rows = _rows(**{k: source[k] for k in ("in_tactic", "employs", "malware", "tool")})
         out = _postcheck(ep, monkeypatch, rows)
         expected_fail = gsc.in_tactic_verdict(rows["in_tactic"]) is False or any(
             gsc.technique_claims_verdict(rows[k]) is False for k in ("employs", "malware", "tool")
         )
         assert ("INV-4" in out.message) is expected_fail
+        assert expected_fail is (shape in ("masked", "cli", "lost beside a closed one"))
 
     # 2026-11-30 (build spec L2-11, L2-T7): INV-4's clause, check 19a's count of the technique pairs OTX reports state
     # without their link. The counts of the 2026-11-29 test instance: 3,089 OTX report nodes, 13,138 actor and 70,145

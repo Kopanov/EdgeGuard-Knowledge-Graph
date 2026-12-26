@@ -164,7 +164,7 @@ def test_subtechnique_statement_judges_what_the_link_compiler_states():
     statement = gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY
     assert "MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]})" in statement
     assert "(s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'})" in statement
-    assert "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) }" in statement
+    assert "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } AS unlinked" in statement
 
 
 def test_sector_statement_judges_the_kinds_the_link_compiler_states():
@@ -190,6 +190,16 @@ def test_cve_coverage_reads_list_or_scalar_status_and_source():
 
 # Rows the statements returned on the iMac 730-day graph of 1 Nov 2026 (read-only, 2 Nov 2026).
 _IN_TACTIC = {"techniques": 824, "with_phases": 824, "claims_with_target": 1024, "edge_missing": 0, "tactic_missing": 0}
+
+
+_NO_PHASES = {**_IN_TACTIC, "with_phases": 0, "claims_with_target": 0}
+
+
+def _phases(missing, closed, **changes):
+    """``_IN_TACTIC`` with techniques whose phases *missing* reach no tactic, beside the closed tactics *closed*."""
+    return {**_IN_TACTIC, "tactic_missing": 97, "missing_phases": missing, "closed_tactics": closed, **changes}
+
+
 _EMPLOYS = {
     "claims": 4854,
     "claiming_actors": 177,
@@ -215,6 +225,23 @@ _USES = {
         (dict(_IN_TACTIC, claims_with_target=0, tactic_missing=824), False),
         # the ICS tactics lost: the 106 ICS techniques reach no tactic, the 899 Enterprise phases are linked
         (dict(_IN_TACTIC, claims_with_target=899, tactic_missing=106), False),
+        # a closed tactic accounts for the phase of its own name in its own domain
+        (_phases(["enterprise|collection", "enterprise|impact"], ["enterprise|impact", "enterprise|collection"]), True),
+        (_phases(["enterprise|collection", "ics|collection"], ["enterprise|collection", "ics|collection"]), True),
+        (_phases(["enterprise|collection", "ics|collection"], ["enterprise|collection"]), False),
+        (_phases(["enterprise|execution"], ["ics|execution"]), False),  # the Enterprise tactic of that name is lost
+        (_phases(["enterprise|exfiltration"], ["enterprise|privilege-escalation"]), False),
+        (_phases(["enterprise|collection"], []), False),
+        (_phases(["enterprise|collection"], ["enterprise|collection"], edge_missing=1), False),
+        # techniques without a tactic and no phase named: the row cannot tell
+        (_phases([], ["enterprise|collection"]), False),
+        (dict(_IN_TACTIC, tactic_missing=97, closed_tactics=["enterprise|collection"]), False),
+        # every tactic closed, every technique of ATT&CK closed (beside one only another source named): nothing to judge;
+        # one open technique without phases fails, and so do techniques without a single ATT&CK record
+        (_phases(["enterprise|collection"], ["enterprise|collection"], claims_with_target=0), None),
+        (dict(_NO_PHASES, closed_techniques=823, attack_techniques=823), None),
+        (dict(_NO_PHASES, closed_techniques=823, attack_techniques=824), False),
+        (dict(_NO_PHASES, closed_techniques=0, attack_techniques=0), False),
         # a row without its defect counts fails
         ({"techniques": 824, "with_phases": 824, "claims_with_target": 1024}, False),
         # the CLI graph of 31 Oct 2026: techniques without their kill-chain phases

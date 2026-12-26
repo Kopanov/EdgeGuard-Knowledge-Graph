@@ -894,8 +894,9 @@ def test_18c_joins_a_restricted_ref_the_levels_map_does_not_hold(client, raw_dri
     """O-D27 (2026-12-11, build spec S1-1): 18c reads the stating reports when a cited report level is above white,
     also for a restricted entry whose ref the levels map does not hold. Here report W is white (the map holds only
     levels above white) and the link cites W as ``amber|W`` (a record raised above its report's level). The rows
-    statement's ``joined`` names W, which states the pair, so 18c counts no unjoined link and expects W's white; the
-    old condition (a cited ref of the map) left ``joined`` empty, counted the link unjoined and expected amber."""
+    statement's ``joined`` names W, which states the pair, so 18c counts no unjoined link. The link rests on the amber
+    record only: 18c expects amber, as the derive gives, and fails on the same link without a level (it would be served
+    as open)."""
     _reports(client, raw_driver, [W])
     _done(raw_driver, [W])
     _state(raw_driver, W, "T1566")
@@ -926,8 +927,17 @@ def test_18c_joins_a_restricted_ref_the_levels_map_does_not_hold(client, raw_dri
     assert [(r["judged"], r["joined"], r["tlp"]) for r in rows] == [(True, [W], None)]
     assert link_tlp.r_join_applies(rows[0], levels.as_param()) is True
     ok, detail = _otx_checks(raw_driver)["18c"]
-    assert ok is True, detail
-    assert (detail["judged_links"], detail["defects"], detail["unjoined"]) == (1, 0, 0)
+    assert (ok, detail["judged_links"], detail["defects"], detail["unjoined"]) == (False, 1, 1, 0)
+    mismatches = detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["mismatches_by_level"]
+    assert mismatches == {"stored none, expected amber": 1}
+    stated = {"kind": "R", "feed": "alienvault_otx", "key": W, "stated": True}
+    derived = link_tlp.derive(
+        [{**stated, "level": level} for level in ("white", "amber")], ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique")
+    )
+    assert (derived["tlp"], derived["restricted_refs"]) == ("amber", props["restricted_refs"])
+    _create(raw_driver, f"MATCH (:Malware:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->() SET r.tlp = $tlp", tlp=derived["tlp"])
+    ok, detail = _otx_checks(raw_driver)["18c"]
+    assert (ok, detail["judged_links"], detail["defects"], detail["unjoined"]) == (True, 1, 0, 0)
 
 
 def test_a_link_holds_every_statement_apart(client, raw_driver, monkeypatch):

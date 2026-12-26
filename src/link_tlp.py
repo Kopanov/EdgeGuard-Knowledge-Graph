@@ -368,7 +368,8 @@ def expected_level(
     kind. The R part is the cited report refs' levels (an open ref at its map level, a restricted one at its entry's
     level); for a ``STATING_JOIN`` kind whose cited report levels include one above white (``r_join_applies``,
     2026-12-11: the derive's condition, build spec 0.4.4.4; it was "cites a ref in the map") it is the joined reports'
-    levels, or, when no joined report remains, the most restrictive cited level (fail closed, counted as unjoined).
+    levels, a restricted one at its entry's level when that is stricter (a record stricter than the report it cites
+    raises the ref, 2026-12-26), or, when no joined report remains, the most restrictive cited level (fail closed, counted as unjoined).
     ``tlp`` is the least of the R part, the restricted entries of other kinds, the claim levels and ``attribute_tlp``.
 
     With a levels map built from a link's assertions (each R key at its key level when above white) this is the
@@ -376,12 +377,9 @@ def expected_level(
     cited, r_levels = _cited_report_levels(row, levels)
     entries = [p for p in (parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None]
     if joined is not None and any(rank(level) > TLP_RANK["white"] for level in r_levels):
-        stating = [ref for ref in joined if ref in cited]
-        if stating:
-            r_levels = [levels.get(ref, "white") for ref in stating]
-        else:
-            worst = most_restrictive(r_levels)
-            r_levels = [worst] if worst is not None else []
+        stating = [[levels.get(ref, "white"), lvl] for ref, lvl in zip(cited, r_levels, strict=True) if ref in joined]
+        worst = [most_restrictive(pair) for pair in stating or [r_levels]]
+        r_levels = [level for level in worst if level is not None]
     other = [lvl for lvl, key in entries if not is_report_ref(key)]
     claims = [p[0] for p in (parse_entry(e) for e in row.get("claim_tlps") or []) if p is not None]
     attribute = [row["attribute_tlp"]] if row.get("attribute_tlp") else []
