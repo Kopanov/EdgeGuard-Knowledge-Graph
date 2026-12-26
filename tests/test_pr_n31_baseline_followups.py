@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -397,25 +398,32 @@ class TestPRN31PreflightInvariants:
             "PR-N31: preflight must verify lock max-age is 48h (PR-N29 M3)"
         )
 
+    @pytest.mark.parametrize("venv", [True, False], ids=["venv", "system python3"])
     @pytest.mark.parametrize("without", [None, "full_neo4j_sync", "build_relationships", "run_enrichment_jobs"])
-    def test_checks_for_critical_chain_retries_zero(self, tmp_path, without):
+    def test_checks_for_critical_chain_retries_zero(self, tmp_path, without, venv):
         """Part (c) run on the DAG file as it is, and with ``retries=0`` removed from one baseline task: that task fails,
-        although comments and the task below it still name the argument (2026-12-21)."""
+        although comments and the task below it still name the argument (2026-12-21). A Compose installation has no
+        ``.venv``: the system's ``python3`` reads the file there."""
         dag = (REPO_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
         if without:
             at = dag.index("\n    retries=0,", dag.rindex(f'task_id="{without}"'))
             dag = dag[:at] + dag[at + len("\n    retries=0,") :]
         (tmp_path / "dags").mkdir()
         (tmp_path / "dags" / "edgeguard_pipeline.py").write_text(dag)
-        python = tmp_path / ".venv" / "bin" / "python"
+        python = tmp_path / ".venv" / "bin" / "python" if venv else tmp_path / "bin" / "python3"
         python.parent.mkdir(parents=True)
         python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
         text = self.PREFLIGHT_FILE.read_text()
         section = text[text.index("# (c) all three critical-chain tasks") : text.index("# (d) sentinel class")]
         done = subprocess.run(
-            ["bash", "-c", 'pass() { echo "PASS|$*"; }\nfail() { echo "FAIL|$*"; }\n' + section],
+            [
+                shutil.which("bash") or "bash",
+                "-c",
+                'pass() { echo "PASS|$*"; }\nfail() { echo "FAIL|$*"; }\n' + section,
+            ],
             cwd=tmp_path,
+            env={"PATH": str(tmp_path / "bin")},
             capture_output=True,
             text=True,
             timeout=60,

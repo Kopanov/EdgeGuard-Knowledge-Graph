@@ -238,4 +238,5 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.20.0.0/16
+        # As in docker-compose.yml: set a free range when another network has this one.
+        - subnet: ${EDGEGUARD_MONITORING_SUBNET:-172.20.0.0/16}

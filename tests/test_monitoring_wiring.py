@@ -153,6 +153,28 @@ def test_the_monitoring_file_resolves_only_together_with_the_application_file():
     assert "-f docker-compose.yml -f docker-compose.monitoring.yml up -d" in target
 
 
+def _subnet(document: dict, network: str, env: dict) -> str:
+    """The address range Compose gives *network* with *env* (``${NAME:-default}``: also for an empty value)."""
+    (config,) = document["networks"][network]["ipam"]["config"]
+    match = re.fullmatch(r"\$\{(\w+):-([^}]+)\}", config["subnet"])
+    assert match, f"{network}: a fixed range cannot be moved when another project's network has it"
+    return env.get(match[1]) or match[2]
+
+
+def test_the_address_ranges_of_both_networks_can_be_moved():
+    """Docker refuses a network whose range another one has. Both ranges come from the block Docker hands out to other
+    projects by itself, so a host with a few of them can need another one; the defaults stay what they were."""
+    names = {"edgeguard_net": "EDGEGUARD_DOCKER_SUBNET", "edgeguard_monitoring": "EDGEGUARD_MONITORING_SUBNET"}
+    files = {"edgeguard_net": _APP_COMPOSE, "edgeguard_monitoring": _MON_COMPOSE}
+    defaults = {net: _subnet(files[net], net, {}) for net in names}
+    assert defaults == {"edgeguard_net": "172.21.0.0/16", "edgeguard_monitoring": "172.20.0.0/16"}
+    assert {net: _subnet(files[net], net, dict.fromkeys(names.values(), "")) for net in names} == defaults
+    template = (_ROOT / ".env.example").read_text()
+    for net, name in names.items():
+        assert _subnet(files[net], net, {name: "10.77.0.0/24"}) == "10.77.0.0/24"
+        assert f"\n# {name}={defaults[net]}\n" in template
+
+
 def _slack_url_sources(config: dict) -> list:
     """(receiver, problem) for every Slack config that cannot load or has no URL source."""
     problems = []

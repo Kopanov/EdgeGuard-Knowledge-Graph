@@ -375,7 +375,18 @@ fi
 # Operators must render alertmanager.yml from a template (envsubst,
 # helm, kustomize, etc.) BEFORE Alertmanager starts. This preflight
 # now refuses both shapes (literal placeholder + un-rendered env var).
+#
+# The refusal is for an installation that runs Alertmanager: it is started with
+# the Compose profile ``alerts`` only. Where it does not run, nothing reads the
+# file, and the shipped placeholder is a warning that no alert reaches anyone.
 hdr "[7b] alertmanager pager wiring (PR-N24 B2)"
+ALERTMANAGER_USED=0
+if [[ ",${COMPOSE_PROFILES:-}," == *",alerts,"* ]]; then
+  ALERTMANAGER_USED=1
+elif command -v docker >/dev/null 2>&1 \
+  && docker ps --filter 'name=^/?edgeguard_alertmanager$' --format '{{.Names}}' 2>/dev/null | grep -q .; then
+  ALERTMANAGER_USED=1
+fi
 if [ -f prometheus/alertmanager.yml ]; then
   # Only fail when the placeholder appears as a YAML *value* (quoted
   # scalar), NOT when it appears in an explanatory ``#`` comment. The
@@ -389,7 +400,11 @@ if [ -f prometheus/alertmanager.yml ]; then
   # against uncommented YAML content.
   if sed 's/#.*$//' prometheus/alertmanager.yml | \
      grep -qE "'<YOUR_PAGERDUTY_KEY>'|\"<YOUR_PAGERDUTY_KEY>\"|'<YOUR_API_KEY>'|\"<YOUR_API_KEY>\"|'<PLACEHOLDER>'|\"<PLACEHOLDER>\"|'XXXXXXXX-XXXX'|\"XXXXXXXX-XXXX\"|'\\\$\\{[A-Z_][A-Z0-9_]*\\}'|\"\\\$\\{[A-Z_][A-Z0-9_]*\\}\""; then
-    fail "prometheus/alertmanager.yml still contains a placeholder OR un-rendered \${...} env-var template as a YAML value — PagerDuty will silently 403 every alert (Alertmanager does NOT expand env vars in YAML). Render alertmanager.yml via envsubst/helm/kustomize before Alertmanager starts, OR insert a real PagerDuty integration key directly."
+    if [[ "$ALERTMANAGER_USED" -eq 1 ]]; then
+      fail "prometheus/alertmanager.yml still contains a placeholder OR un-rendered \${...} env-var template as a YAML value — PagerDuty will silently 403 every alert (Alertmanager does NOT expand env vars in YAML). Render alertmanager.yml via envsubst/helm/kustomize before Alertmanager starts, OR insert a real PagerDuty integration key directly."
+    else
+      warn "no Alertmanager found (container edgeguard_alertmanager, Compose profile alerts): alerts show in Prometheus only. prometheus/alertmanager.yml still holds a placeholder: render it before you start Alertmanager"
+    fi
   else
     pass "alertmanager.yml has no placeholder or un-rendered env-template pager key values"
   fi
@@ -480,13 +495,15 @@ fi
 
 # (c) all three critical-chain tasks have retries=0 in the baseline DAG
 RETRIES_ZERO_COUNT=0
+DAG_PY=".venv/bin/python"  # a Compose installation has no .venv
+[[ -x "$DAG_PY" ]] || DAG_PY="python3"
 for task in full_neo4j_sync build_relationships run_enrichment_jobs; do
   # The arguments of the last task with that id, up to the operator's closing
   # parenthesis: the baseline's (the sync DAG names two of its tasks the same).
   # The argument's own line, not the comments that mention it.
-  if .venv/bin/python -c "
+  if "$DAG_PY" -c "
 import sys
-text = open('dags/edgeguard_pipeline.py').read()
+text = open('dags/edgeguard_pipeline.py', encoding='utf-8').read()
 idx = text.rfind('task_id=\"$task\"')
 sys.exit(0 if '\n    retries=0,' in text[idx:text.find('\n)\n', idx)] else 1)
 " 2>/dev/null; then

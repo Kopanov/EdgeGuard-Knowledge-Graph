@@ -57,6 +57,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -239,6 +240,40 @@ class TestB2AlertmanagerNoPlaceholderPagerKey:
             "${...} in YAML)"
         )
 
+    @staticmethod
+    def _check_7b(tmp_path, key_line, *, profiles="", containers=None):
+        """The preflight check itself, run on a file. *containers*: the names ``docker ps`` lists, None without Docker."""
+        script = (SCRIPTS / "preflight_baseline.sh").read_text()
+        check = script[script.index('hdr "[7b]') : script.index("\n# ----", script.index('hdr "[7b]'))]
+        if key_line is not None:
+            (tmp_path / "prometheus").mkdir()
+            (tmp_path / "prometheus" / "alertmanager.yml").write_text(
+                f"receivers:\n  - name: critical\n    pagerduty_configs:\n      - {key_line}\n"
+            )
+        tools = tmp_path / "bin"
+        tools.mkdir()
+        for name in ("sed", "grep"):
+            found = shutil.which(name)
+            assert found is not None
+            (tools / name).symlink_to(found)
+        if containers is not None:
+            # As docker filters: the name pattern is a regular expression, matched with and without the leading slash.
+            (tools / "docker").write_text(
+                f"#!{sys.executable}\nimport re, sys\n"
+                "arg = sys.argv[sys.argv.index('--filter') + 1]\nassert sys.argv[1] == 'ps' and arg.startswith('name=')\n"
+                f"print(*[n for n in {list(containers)!r} if re.search(arg[5:], n) or re.search(arg[5:], '/' + n)], sep='\\n', end='')\n"
+            )
+            (tools / "docker").chmod(0o755)
+        report = "set -uo pipefail\nhdr() { :; }\n" + "".join(
+            f'{name}() {{ echo "{name}: $*"; }}\n' for name in ("pass", "warn", "fail")
+        )
+        env = {"PATH": str(tools), **({"COMPOSE_PROFILES": profiles} if profiles else {})}
+        bash = shutil.which("bash")
+        assert bash is not None
+        return subprocess.run(
+            [bash, "-c", report + check], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20
+        )
+
     @pytest.mark.parametrize(
         "key_line, verdict",
         [
@@ -251,19 +286,41 @@ class TestB2AlertmanagerNoPlaceholderPagerKey:
         ids=["placeholder", "unrendered variable", "unrendered variable, single quotes", "a key", "no file"],
     )
     def test_preflight_refuses_a_pager_key_that_is_none(self, tmp_path, key_line, verdict):
-        """The preflight check itself, run on a file: Alertmanager sends the text as it stands, so with a
-        placeholder no critical alert of the baseline reaches anyone."""
-        script = (SCRIPTS / "preflight_baseline.sh").read_text()
-        check = script[script.index('hdr "[7b]') : script.index("\n# ----", script.index('hdr "[7b]'))]
-        if key_line is not None:
-            (tmp_path / "prometheus").mkdir()
-            (tmp_path / "prometheus" / "alertmanager.yml").write_text(
-                f"receivers:\n  - name: critical\n    pagerduty_configs:\n      - {key_line}\n"
-            )
-        report = "hdr() { :; }\n" + "".join(f'{name}() {{ echo "{name}: $*"; }}\n' for name in ("pass", "warn", "fail"))
-        run = subprocess.run(["bash", "-c", report + check], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+        """Alertmanager sends the text as it stands, so with a placeholder no critical alert of the baseline
+        reaches anyone."""
+        run = self._check_7b(tmp_path, key_line, containers=["edgeguard_alertmanager"])
         assert run.stdout.startswith(f"{verdict}: "), (run.stdout, run.stderr)
         assert run.stdout.count("\n") == 1
+
+    @pytest.mark.parametrize(
+        "profiles, containers, verdict",
+        [
+            ("", None, "warn"),
+            ("", [], "warn"),
+            ("", ["edgeguard_neo4j", "edgeguard_prometheus", "other_edgeguard_alertmanager_old"], "warn"),
+            ("host-monitoring", [], "warn"),
+            ("alerts", None, "fail"),
+            ("host-monitoring,alerts", [], "fail"),
+            ("", ["edgeguard_neo4j", "edgeguard_alertmanager"], "fail"),
+        ],
+        ids=["no Docker", "nothing runs", "other containers", "another profile", "profile", "two profiles", "it runs"],
+    )
+    def test_the_shipped_pager_key_stops_a_launch_only_where_alertmanager_runs(
+        self, tmp_path, profiles, containers, verdict
+    ):
+        """The repository ships the file with the variable in it, and Alertmanager starts with the profile ``alerts``
+        only: without it nothing reads the file, and the preflight of a fresh installation could never pass."""
+        shipped = next(
+            line.strip()[2:]
+            for line in (PROMETHEUS / "alertmanager.yml").read_text().splitlines()
+            if "- service_key:" in line
+        )
+        assert shipped == "service_key: '${EDGEGUARD_PAGERDUTY_INTEGRATION_KEY}'"
+        run = self._check_7b(tmp_path, shipped, profiles=profiles, containers=containers)
+        assert run.stdout.startswith(f"{verdict}: "), (run.stdout, run.stderr)
+        assert run.stdout.count("\n") == 1 and run.stderr == ""
+        if verdict == "warn":
+            assert "alerts show in Prometheus only" in run.stdout and "render it before you start" in run.stdout
 
 
 # ===========================================================================

@@ -161,8 +161,8 @@ docker compose up -d
 # 3. Run the launch-day pre-flight (catches missing creds, broken APOC,
 #    stale baseline_lock, missing baseline hardening invariants — see [11] in
 #    docs/BASELINE_LAUNCH_CHECKLIST.md); the script reads the exported settings
-#    Checks [10]-[12] use the repository's .venv (./install.sh --python); check [7b]
-#    fails until prometheus/alertmanager.yml holds a real PagerDuty key or no PagerDuty receiver.
+#    Check [10] uses the repository's .venv (./install.sh --python); check [7b] passes
+#    once prometheus/alertmanager.yml holds a real PagerDuty key or no PagerDuty receiver.
 set -a; . ./.env; set +a
 EDGEGUARD_PREFLIGHT_STRICT=1 ./scripts/preflight_baseline.sh --launch-path=dag
 
@@ -196,6 +196,7 @@ _Last updated: 2026-12-25_
 
 ## History
 
+- 2026-12-25 — Preflight: checks `[11]` and `[12]` need no `.venv`; `[7b]` warns where no Alertmanager runs.
 - 2026-12-25 — GraphQL: a failed field answers fixed text instead of the text of the database error.
 - 2026-12-25 — CI: coverage floor 88% over all of `src/`, and `promtool` and `amtool` check the alert rules and the monitoring configuration.
 - 2026-12-24 — Airflow 3.4.1: both exceptions of the dependency audit are gone, and `preflight_ci.sh` runs its DAG parse step again.
