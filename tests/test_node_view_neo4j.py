@@ -59,10 +59,10 @@ def _derived(driver, uuid: str) -> Dict[str, Any]:
     return {key: node[key] for key in keys if key in node}
 
 
-def _compile(client) -> node_view.NodeViewResult:
+def _compile(client, **kw) -> node_view.NodeViewResult:
     """The compile of every node, after what the settle does before it (``_list_left_out``)."""
     _list_left_out(client)
-    return node_view.compile_nodes(client, client.read_link_levels())
+    return node_view.compile_nodes(client, client.read_link_levels(), **kw)
 
 
 def _list_left_out(client) -> None:
@@ -267,7 +267,7 @@ def test_a_node_that_lost_its_last_record_is_closed_and_a_node_without_records_i
     world.add("ThreatActor", "a2", "claimed", props={"source": ["pkg"]}, edges=[Edge("pkg", facts=[claim])])
     build(raw_driver, world)
     untouched = {u: _node(raw_driver, u) for u in ("a1", "a2", "c3", "i1")}
-    assert _compile(client).ok
+    assert _compile(client, release=True).ok
     assert {u: _node(raw_driver, u) for u in untouched} == untouched
     first, second = _node(raw_driver, "c1"), _node(raw_driver, "c2")
     assert (first["tlp"], first["source"], first.get("tag"), first.get("cwe")) == ("amber", [], None, None)
@@ -363,7 +363,14 @@ def test_a_partners_node_keeps_the_values_its_creator_gave_it(client, raw_driver
         f"n.{link_records.SOURCED_REMOVED_AT} = datetime()",
         t=own,
     )
-    assert _compile(client).ok
+    # Until the settle has compiled its links it is closed, and keeps the mark that leads the next settle to it.
+    for written in (int(own != "red"), 0):
+        assert _compile(client).counts["CVE"]["written"] == written
+        node = _node(raw_driver, "p1")
+        assert node["tlp"] == ("red" if own == "red" else "amber") and node["edgeguard_enriched"] is True
+        assert (node["source"], node["tags"]) == (before["source"], before["tags"])
+        assert link_records.SOURCED_REMOVED_AT in node
+    assert _compile(client, release=True).ok
     node = _node(raw_driver, "p1")
     assert {key: node.get(key) for key in before} == before and node.get("tlp") == own
     assert not {"edgeguard_enriched", node_view.PARTNER_VALUES, link_records.SOURCED_REMOVED_AT} & set(node)

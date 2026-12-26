@@ -1770,7 +1770,7 @@ MISP is the source of truth: an attribute deleted there, edited to another value
 | The event is gone | On a full sync only, once MISP confirms it: its entries go. An event that cannot be confirmed keeps them |
 | The event's creator organisation is not in the allowlist (`EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `_NAMES`) any more | On a full sync: as a gone event. The limit below holds for an allowlist set wrong |
 
-An edge left without an entry is deleted; the node stays. A node whose last record went is closed at the settle: a node EdgeGuard created loses the values its records gave and is at least amber, so no API serves it; a partner's node gets its creator's own `source`, `tags`, `tag`, `zone` and `tlp` back. A sync limited to one sector removes nothing.
+An edge left without an entry is deleted; the node stays. A node whose last record went is closed at the settle: a node EdgeGuard created loses the values its records gave and is at least amber, so no API serves it; a partner's node gets its creator's own `source`, `tags`, `tag`, `zone` and `tlp` back once its links are settled, and is at least amber until then. A sync limited to one sector removes nothing.
 
 What the retraction does not undo: one event can hold a value from two sources; the sync writes the record of one of them ([MISP_SOURCES.md](MISP_SOURCES.md)). When that attribute is deleted, the other is written by the next full sync, or when it changes. EdgeGuard's own events hold one source each.
 

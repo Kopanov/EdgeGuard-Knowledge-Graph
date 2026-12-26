@@ -4,6 +4,7 @@ same MISP gives, for every label (``MISPToNeo4jSync._rebuild_open_values``). MIS
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import sys
@@ -719,6 +720,39 @@ def test_a_node_of_another_system_that_lost_its_last_record_loses_its_link_in_th
     assert _query(raw_driver, q, v=V) == [] and _query(raw_driver, stamp, v=V) == [{"free": True}]
     node = _node(raw_driver)
     assert not {"edgeguard_enriched", node_view.PARTNER_VALUES} & node.keys() and node["source"] == []
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["restricted in an earlier run", "deleted while restricted"])
+def test_a_node_of_another_system_whose_restricted_record_is_gone_is_never_served(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+    seen,
+):
+    """EdgeGuard cannot tell what the record gave the node from its creator's values: the node is closed while its links
+    are compiled, and after a run in which a link kind failed; then it is its creator's again."""
+    served = f"MATCH (n:Indicator {{value: $v}}) RETURN {link_tlp.node_served('n')} AS s, n.malware_family AS family"
+    _query(raw_driver, f"CREATE (:Indicator:{LABEL} {{value: $v, indicator_type: 'domain', uuid: 'partner-1'}})", v=V)
+    sync(OTHER)
+    assert _query(raw_driver, served, v=V) == [{"s": True, "family": "foxfam"}]
+    event = _event(81)
+    if seen:
+        sync((event, [_fox(1, "amber", malware_family="foxfam")]))
+        assert _query(raw_driver, served, v=V) == [{"s": False, "family": "foxfam"}]
+    during, compile_kind = [], rm.link_compiler.compile_kind
+
+    def watched(client, spec, *a: Any, **k: Any) -> Any:  # noqa: F811
+        during.append(_query(raw_driver, served, v=V)[0]["s"])
+        result = compile_kind(client, spec, *a, **k)
+        return dataclasses.replace(result, ok=False, failed=["planted"]) if len(during) == 1 else result
+
+    with monkeypatch.context() as m:
+        m.setattr(rm.link_compiler, "compile_kind", watched)
+        sync((event, []), ok=False)
+    assert len(during) > 1 and set(during) == {False}
+    assert _query(raw_driver, served, v=V) == [{"s": False, "family": "foxfam"}]
+    sync()
+    assert not _query(raw_driver, served, v=V)[0]["s"] and "edgeguard_enriched" not in _node(raw_driver)
 
 
 def test_a_report_made_in_a_run_that_failed_opens_the_nodes_that_cite_it_in_the_next(

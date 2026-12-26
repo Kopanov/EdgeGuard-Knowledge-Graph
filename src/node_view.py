@@ -388,9 +388,9 @@ def _view(label: str, node: str = "n", check: bool = False) -> str:
     """Cypher ``WITH`` clauses on *node*: ``_nv``, the map ``{d, r, c, m, e, p, own}``: ``d`` its class D values, ``r``
     whether no record is open, ``c`` whether none is open at its own level, ``m`` whether none of ATT&CK's is, ``e``
     whether it has no record, ``p`` whether EdgeGuard did not create it. The values such a node had, ``own``, stay
-    beside the compiled ones, and alone when no record is left. ``u``: the node is open, EdgeGuard's, and
-    ``_closed_not_listed``. *check* adds ``v``, ``_left_out_wrong``. Reads
-    ``$link_levels``, ``$link_unforced`` and ``$link_bare_feeds``."""
+    beside the compiled ones, and alone when no record is left (at least amber until ``$nv_release``). ``u``: the node is
+    open, EdgeGuard's, and ``_closed_not_listed``. *check* adds ``v``, ``_left_out_wrong``. Reads ``$link_levels``,
+    ``$link_unforced`` and ``$link_bare_feeds``."""
     from link_kinds import _map_ord, _records  # local: link_kinds imports the compiler, whose settle runs this module
 
     own = level_ord("_nv_x.l", "_nv_a")
@@ -423,6 +423,8 @@ def _view(label: str, node: str = "n", check: bool = False) -> str:
         values["tag"] = f"CASE WHEN {node}.tag IN _nv_feeds THEN {node}.tag ELSE _nv_feeds[0] END"
     derived = ", ".join(f"{prop}: {value}" for prop, value in values.items())
     wrong = f", v: {_left_out_wrong(node, '_nv_r')}" if check else ""
+    # 2026-12-26: no reader may serve it by the creator's level while it is still ``edgeguard_enriched``.
+    gone = "_nv_own" if check else "CASE WHEN $nv_release THEN _nv_own ELSE _nv_own {.*, tlp: _nv.d.tlp} END"
     return (
         f"WITH {node}, [_nv_x IN {_records(node, '_nv_', view=True)} | [_nv_w IN [{own}] | "
         f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, .ours, w: _nv_w, o: {level}}}][0]] AS _nv_r "
@@ -436,7 +438,8 @@ def _view(label: str, node: str = "n", check: bool = False) -> str:
         f"{wrong}}} AS _nv "
         f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_held(node)} END AS _nv_p "
         f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_partner_own(label, node, '_nv_p')} END AS _nv_own "
-        f"WITH {node}, _nv {{.r, .c, .m, .e, .p, .u{', .v' if check else ''}, own: _nv_own, d: CASE WHEN NOT _nv.p THEN _nv.d WHEN _nv.e THEN _nv_own "
+        f"WITH {node}, _nv {{.r, .c, .m, .e, .p, .u{', .v' if check else ''}, own: _nv_own, "
+        f"d: CASE WHEN NOT _nv.p THEN _nv.d WHEN _nv.e THEN {gone} "
         f"ELSE {_with_partner_own(label)} END}} AS _nv "
     )
 
@@ -518,8 +521,8 @@ def compile_statement(label: str) -> str:
     node with a closed record its list does not name (``_closed_not_listed``: a run that ended before its settle, then a
     build) gets the mark here, and the next sync gives it its values back. A CVE's CVSS nodes go with class G
     (its score is read from them); ``ATTACK_LISTS`` where none of ATT&CK's is. A node EdgeGuard did not create keeps its
-    class G values, and is its creator's again when its last record is gone and ``$nv_release`` says so (the settle: once
-    its links are compiled). Returns ``nodes`` (judged), ``written`` and ``restricted``."""
+    class G values. When its last record is gone it is closed, and its creator's again once ``$nv_release`` says so (the
+    settle, when its links are compiled). Returns ``nodes`` (judged), ``written`` and ``restricted``."""
     stale = f"(coalesce(n.{VALUES_STALE}, false) OR _nv.u)"
     inactive = _stays_inactive(stale)
     has_values = "n[_nv_g] IS NOT NULL" + (
@@ -827,13 +830,13 @@ def compile_nodes(
     levels: Optional[link_tlp.LinkLevels],
     ids: Optional[Mapping[str, Iterable[str]]] = None,
     *,
-    release: bool = True,
+    release: bool = False,
 ) -> NodeViewResult:
     """One pass of the node compile. *client*: a ``Neo4jClient`` (``run_strict``). *levels*: the levels map of the pass;
     without one the nodes of *ids* take the closed form. *ids*: the element ids to compile per label; None for every node
-    the compile judges (the build). *release* false: a node another system created that lost its last record keeps the mark
-    that leads the next settle to it (``SOURCED_REMOVED_AT``), since its links are not compiled yet. Never raises for a
-    failure of the graph: the result says it (``ok``)."""
+    the compile judges (the build). *release*: a node another system created that lost its last record is its creator's
+    again; only the settle says so, once its links are compiled. Until then it is closed and keeps the mark that leads the
+    next settle to it (``SOURCED_REMOVED_AT``). Never raises for a failure of the graph: the result says it (``ok``)."""
     out = NodeViewResult()
     t0 = time.monotonic()
     if levels is None:

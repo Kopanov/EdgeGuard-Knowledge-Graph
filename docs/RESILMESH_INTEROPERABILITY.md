@@ -374,8 +374,8 @@ LIMIT 50
 
 **A node you created.** When EdgeGuard has a record of it (`edgeguard_enriched`), its `source`, `tags`, `tag`, `zone` and
 `tlp` hold your values with EdgeGuard's open ones beside them, and the stricter of the two levels. Change them as you like:
-a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, your values stand alone
-again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
+a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, the node is at
+least amber until the sync has removed EdgeGuard's links; then your values stand alone again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
 never merges your node with another: when the graph holds a second name of the same actor or malware, both nodes stay.
 
 Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values`,

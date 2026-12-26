@@ -1559,7 +1559,7 @@ class SettleResult:
 
 
 def _compile_nodes(
-    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]], release: bool = True
+    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]], release: bool = False
 ) -> Any:
     """The node compile (``node_view.compile_nodes``) of the nodes *ids*, before the link kinds (build spec NV-3)."""
     import node_view  # local: node_view reads the records with ``link_kinds``, which imports this module
@@ -1670,7 +1670,7 @@ def settle_kinds(
         out.seconds = time.monotonic() - t0
         return out
     compiled = {label: ids - frozenset(left_out.get(label, ())) for label, ids in touched.nodes.items()}
-    out.nodes = _compile_nodes(client, levels, compiled, release=False)
+    out.nodes = _compile_nodes(client, levels, compiled)
     first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
         values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)
@@ -1693,7 +1693,7 @@ def settle_kinds(
     if out.ok and any(gone.values()):
         # 2026-12-26: only now, with its links settled, a node another system created that lost its last record is its
         # creator's again: until then ``SOURCED_REMOVED_AT`` leads the next settle to it.
-        out.nodes.ok &= _compile_nodes(client, levels, gone).ok
+        out.nodes.ok &= _compile_nodes(client, levels, gone, release=True).ok
     out.seconds = time.monotonic() - t0
     return out
 
