@@ -50,6 +50,7 @@ __all__ = [
     "RECORD_TLPS",
     "REPORT_LINK_REMOVED_AT",
     "SOURCED_REMOVED_AT",
+    "VALUES_LEFT_OUT",
     "VALUES_STALE",
     "decode",
     "encode",
@@ -89,6 +90,10 @@ SOURCED_REMOVED_AT = "sourced_removed_at"
 # On a node that lost a record entry, or whose values are being rebuilt (2026-12-26): its values may be those of a record that
 # no longer states them. The sync rebuilds them from the open records and removes the mark (``node_view.mixed_statement``).
 VALUES_STALE = "values_stale"
+# On a node EdgeGuard created, the attributes of the records that are open at their own level and whose values are not on
+# it, since a report closed them when its values were last rebuilt or merged (2026-12-26). A record joins or leaves the
+# node's values when its level and this list disagree (``node_view.mixed_statement``).
+VALUES_LEFT_OUT = "values_left_out"
 # 2026-12-24 (S5): the same for an ``Indicator`` one of whose ``REPORTS_INDICATOR`` links was deleted (its report no longer
 # lists it, or is gone): the node compile then derives its ``attack_ids`` again.
 REPORT_LINK_REMOVED_AT = "report_link_removed_at"
@@ -358,6 +363,18 @@ def cypher_folded_names(node: str) -> str:
     """Cypher list: every name the merge jobs folded into *node* (``merged_from`` and ``merged_from_restricted``), for
     the internal steps that find the node a folded name went to. A list APOC left as one string counts as one name."""
     return f"(coalesce([] + {node}.merged_from, []) + coalesce([] + {node}.{MERGED_FROM_RESTRICTED}, []))"
+
+
+def cypher_entry_text(entry: str, key: str) -> str:
+    """Cypher: the text value of the key *key* of the entry text *entry*, without a parse; null when it has no such key.
+    ``encode`` escapes every quote inside a value, so ``"a":"`` and ``"e":"`` occur only as the entry's own keys."""
+    return f"""split(split({entry}, '"{key}":"')[1], '"')[0]"""
+
+
+def cypher_no_seen_dates(edge: str) -> str:
+    """``SET`` items (2026-12-26): take the first and last times a source gives off its ``SOURCED_FROM`` *edge*. They are the
+    earliest and latest of all its records, so they may be those of a record the edge no longer has."""
+    return f"{edge}.source_reported_first_at = null, {edge}.source_reported_last_at = null"
 
 
 def cypher_feeds(node: str) -> str:

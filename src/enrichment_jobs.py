@@ -124,6 +124,9 @@ def _aging_job_statements(policy: AgingPolicy) -> Tuple[str, str, str]:
     # One that only its report keeps from view has them still (``node_view``, class G): a restricted campaign counts it by
     # ``active``, and it opens with them when the report does.
     aged_node = f"({link_tlp.node_open('n')} OR n.{EVALUATED_AT} IS NOT NULL)"
+    # 2026-12-26: one retired by its age whose values are off (``node_view.reset_values_statement``) has no report time to
+    # age from: it stays retired until its open records are written again.
+    aged_node += f" AND NOT coalesce(n.retired_by = 'decay' AND n.{EVALUATED_AT} IS NULL, false)"
     select = f"MATCH (n:Indicator) WHERE {basis_expr('n')} IS NOT NULL AND {aged_node} {changed}"
     outer = f"{select} RETURN n"
     inner = f"CALL apoc.lock.nodes([n]) {changed} SET n += aged"
@@ -1763,6 +1766,7 @@ _KEPT_OF_A_RESTRICTED_DUPLICATE = (
     "active",
     "first_imported_at",
     link_records.MERGED_FROM_RESTRICTED,
+    link_records.VALUES_STALE,
     "pulse_ids",
     "reported_techniques",
 )
@@ -1787,6 +1791,26 @@ def _closed_canonical_gives_nothing(label: str) -> str:
     gone += ", ".join(f"_c.{prop} = null" for prop in node_view.GATED_PROPERTIES[label])
     joined = f"NOT {link_tlp.node_open('c')} AND any(d IN dups WHERE {link_tlp.node_open('d')})"
     return f"FOREACH (_c IN CASE WHEN {joined} THEN [c] ELSE [] END | SET {gone})\n"
+
+
+def _values_left_out(label: str) -> str:
+    """Cypher clause on ``c`` and ``dups`` before the merge (2026-12-26): the kept node lists every record of the group whose
+    values it will not have (``link_records.VALUES_LEFT_OUT``): those each node left out, and all of a node that gives
+    none, a duplicate EdgeGuard does not serve or such a canonical (``_closed_canonical_gives_nothing``). A kept node
+    EdgeGuard did not create has no such list."""
+    listed = link_records.VALUES_LEFT_OUT
+
+    def of(node: str, gives_none: str) -> str:
+        entries = f"[({node})-[_se:SOURCED_FROM]->(:Source) | coalesce(_se.{link_records.RECORD_TLPS}, [])]"
+        keys = f"[_x IN apoc.coll.flatten({entries}) | coalesce({link_records.cypher_entry_text('_x', 'a')}, '')]"
+        return f"CASE WHEN {gives_none} THEN {keys} ELSE coalesce({node}.{listed}, []) END"
+
+    closed = f"NOT {link_tlp.node_open('c')} AND any(d IN dups WHERE {link_tlp.node_open('d')})"
+    of_dups = f"reduce(_l = [], d IN dups | _l + {of('d', 'NOT ' + link_tlp.node_open('d'))})"
+    return (
+        f"SET c.{listed} = [_l IN [apoc.coll.sort(apoc.coll.toSet({of('c', closed)} + {of_dups}))] "
+        "WHERE size(_l) > 0 AND c.edgeguard_managed = true][0]\n"
+    )
 
 
 def _alias_merge_apply_cypher(
@@ -1832,6 +1856,7 @@ def _alias_merge_apply_cypher(
     unserved = of_duplicates(f"NOT {link_tlp.node_open('d')}", "d.name + coalesce([] + d.merged_from, [])")
     return (
         _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
+        + _values_left_out(label)
         + _closed_canonical_gives_nothing(label)
         + """SET c.aliases = apoc.coll.toSet(coalesce(c.aliases, []) + [d IN dups WHERE """
         + link_tlp.node_open("d")

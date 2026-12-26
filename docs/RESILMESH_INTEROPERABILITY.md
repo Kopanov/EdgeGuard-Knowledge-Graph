@@ -379,7 +379,7 @@ again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps t
 never merges your node with another: when the graph holds a second name of the same actor or malware, both nodes stay.
 
 Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values`,
-`merged_from_restricted`, `values_stale` or a campaign's `shared_malware`: they are EdgeGuard's own bookkeeping and can name what only
+`merged_from_restricted`, `values_stale`, `values_left_out` or a campaign's `shared_malware`: they are EdgeGuard's own bookkeeping and can name what only
 restricted records give.
 
 The `source` and `tag` properties provide finer-grained **intelligence-source-level** provenance (which external feed provided the data), while `edgeguard_managed` provides **system-level** ownership (EdgeGuard wrote this).
@@ -902,7 +902,7 @@ _Last updated: 2026-12-26_
 
 ## History
 
-- 2026-12-26 — `values_stale` joins the properties never to pass on.
+- 2026-12-26 — `values_stale` and `values_left_out` join the properties never to pass on.
 - 2026-12-24 — No generic `USES`: the link compiler writes the technique links; the sync's own writer is gone.
 - 2026-12-24 — `n.tlp` is the level of a node's open view, whose fields hold open records only; restricted-only nodes are served by no API or export. New: "Reading open data with Cypher" (§ 3.4), filters for nodes, links and `SOURCED_FROM` edges, and what EdgeGuard does with the values of a node a partner created.
 - 2026-12-24 — Merges of two names of one actor or malware: a partner's link moves to the kept node as written (it was joined with EdgeGuard's link of the pair), and a node another system created is neither merged into nor merged away. A partner's `SOURCED_FROM` stays beside EdgeGuard's (the sync took it over).

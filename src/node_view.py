@@ -48,9 +48,11 @@ from link_records import (
     MERGED_FROM_RESTRICTED,
     REPORT_LINK_REMOVED_AT,
     SOURCED_REMOVED_AT,
+    VALUES_LEFT_OUT,
     VALUES_STALE,
     cypher_folded_names,
     cypher_left_without_source,
+    cypher_no_seen_dates,
 )
 from relationship_provenance import capped_event_ids, level_ord, native_as_list
 from report_records import PUBLIC_TLP
@@ -68,10 +70,11 @@ __all__ = [
     "compile_statement",
     "create_tlp",
     "derived_properties",
-    "held_records_statement",
     "judged",
+    "left_out_statement",
     "mixed_statement",
     "open_links_statement",
+    "own_confidence_statement",
     "rebuilt_statement",
     "reset_values_statement",
     "stale_statement",
@@ -236,6 +239,7 @@ _COMMON_LOCAL = (
     "last_updated",
     SOURCED_REMOVED_AT,
     VALUES_STALE,
+    VALUES_LEFT_OUT,
     "retired_at",
     "retired_by",
     PARTNER_VALUES,
@@ -265,7 +269,7 @@ LOCAL_PROPERTIES: Dict[str, Tuple[str, ...]] = {
 # Properties no surface shows: an answer made of a node's raw properties leaves them out (``query_api._node_props``).
 # The two ``shared_malware`` ones are the shared-malware rule a campaign was built with, whose names may be restricted spellings.
 INTERNAL_PROPERTIES = frozenset(
-    {MERGED_FROM_RESTRICTED, PARTNER_VALUES, VALUES_STALE, "shared_malware", "shared_malware_actors"}
+    {MERGED_FROM_RESTRICTED, PARTNER_VALUES, VALUES_LEFT_OUT, VALUES_STALE, "shared_malware", "shared_malware_actors"}
 )
 
 
@@ -289,8 +293,8 @@ def values_open(data: Mapping[str, Any]) -> bool:
     """Whether the values of a sync item (or write row) *data* may reach its node (class G): its own record, the first
     of ``records``, is open at its own level. The item holds the values of that record; a stricter copy of the value
     adds its record, never its values (``run_misp_to_neo4j._dedupe_parsed_items``). An item without a record is judged
-    by its ``tlp``; one without either is open (a writer outside the sync, whose node the compile does not judge). An
-    record marked ``VALUES_HELD`` gives none: its report closes it, on a node another record keeps open."""
+    by its ``tlp``; one without either is open (a writer outside the sync, whose node the compile does not judge). A
+    record marked ``VALUES_HELD`` gives none: its node lists it among those left out (``VALUES_LEFT_OUT``)."""
     records = list(data.get("records") or ())
     if records:
         return link_tlp.is_open(records[0].get("l")) and not records[0].get(VALUES_HELD)
@@ -354,12 +358,23 @@ def _with_partner_own(label: str) -> str:
     return "{" + ", ".join(out) + "}"
 
 
-def _view(label: str, node: str = "n") -> str:
+def _left_out_wrong(node: str, records: str) -> str:
+    """Cypher boolean (2026-12-26): the class G values of *node* are not those of its open records. They are the values of
+    each of *records* that is open at its own level, except those ``VALUES_LEFT_OUT`` lists; so one is wrong that is open and
+    listed, or closed by a report and not listed."""
+    listed = f"coalesce({node}.{VALUES_LEFT_OUT}, [])"
+    return (
+        f"any(_nv_x IN {records} WHERE _nv_x.w <= {_OPEN} "
+        f'AND (_nv_x.o <= {_OPEN}) = (coalesce(_nv_x.a, "") IN {listed}))'
+    )
+
+
+def _view(label: str, node: str = "n", check: bool = False) -> str:
     """Cypher ``WITH`` clauses on *node*: ``_nv``, the map ``{d, r, c, m, e, p, own}``: ``d`` its class D values, ``r``
     whether no record is open, ``c`` whether none is open at its own level, ``m`` whether none of ATT&CK's is, ``e``
     whether it has no record, ``p`` whether EdgeGuard did not create it. The values such a node had, ``own``, stay
-    beside the compiled ones, and alone when no
-    record is left. Reads ``$link_levels``, ``$link_unforced`` and ``$link_bare_feeds``."""
+    beside the compiled ones, and alone when no record is left. *check* adds ``v``, ``_left_out_wrong``. Reads
+    ``$link_levels``, ``$link_unforced`` and ``$link_bare_feeds``."""
     from link_kinds import _map_ord, _records  # local: link_kinds imports the compiler, whose settle runs this module
 
     own = level_ord("_nv_x.l", "_nv_a")
@@ -391,6 +406,7 @@ def _view(label: str, node: str = "n") -> str:
         # The feed the node was first taken from, while that feed has an open record of it.
         values["tag"] = f"CASE WHEN {node}.tag IN _nv_feeds THEN {node}.tag ELSE _nv_feeds[0] END"
     derived = ", ".join(f"{prop}: {value}" for prop, value in values.items())
+    wrong = f", v: {_left_out_wrong(node, '_nv_r')}" if check else ""
     return (
         f"WITH {node}, [_nv_x IN {_records(node, '_nv_', view=True)} | [_nv_w IN [{own}] | "
         f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, w: _nv_w, o: {level}}}][0]] AS _nv_r "
@@ -399,10 +415,10 @@ def _view(label: str, node: str = "n") -> str:
         f"WITH {node}, {{d: {{{derived}}}, r: size(_nv_o) = 0, e: size(_nv_r) = 0, "
         f"p: coalesce({node}.edgeguard_managed, false) <> true, "
         f"c: none(_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN}), "
-        f'm: none(_nv_x IN _nv_r WHERE _nv_x.f = "{_ATTACK}" AND _nv_x.w <= {_OPEN})}} AS _nv '
+        f'm: none(_nv_x IN _nv_r WHERE _nv_x.f = "{_ATTACK}" AND _nv_x.w <= {_OPEN}){wrong}}} AS _nv '
         f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_held(node)} END AS _nv_p "
         f"WITH {node}, _nv, CASE WHEN _nv.p THEN {_partner_own(label, node, '_nv_p')} END AS _nv_own "
-        f"WITH {node}, _nv {{.r, .c, .m, .e, .p, own: _nv_own, d: CASE WHEN NOT _nv.p THEN _nv.d WHEN _nv.e THEN _nv_own "
+        f"WITH {node}, _nv {{.r, .c, .m, .e, .p{', .v' if check else ''}, own: _nv_own, d: CASE WHEN NOT _nv.p THEN _nv.d WHEN _nv.e THEN _nv_own "
         f"ELSE {_with_partner_own(label)} END}} AS _nv "
     )
 
@@ -436,9 +452,10 @@ _NAMED_FEEDS = ("last_imported_from", "description_source", "last_reported_sourc
 
 def _not_of_open_records(node: str = "n") -> str:
     """Cypher list (2026-12-26): what an open node EdgeGuard created names although none of its open records gives it, a
-    feed or a record, or a folded name (``merged_from``) that is a restricted one too; and ``VALUES_STALE``, on any node:
-    the sync has not rebuilt its values. The sign that a value of a record that was closed or removed is served. A
-    description a partner wrote (``RESILMESH_NATIVE_SOURCE``) is of no feed."""
+    feed or a record, or a folded name (``merged_from``) that is a restricted one too; ``VALUES_LEFT_OUT`` when its values
+    are not those of its open records (``_left_out_wrong``); and ``VALUES_STALE``, on any node: the sync has not rebuilt
+    them. The sign that a value of a record that was closed or removed is served. A description a partner wrote
+    (``RESILMESH_NATIVE_SOURCE``) is of no feed."""
     feeds = ", ".join(f'"{prop}"' for prop in _NAMED_FEEDS)
     ref = f"{node}.last_reported_ref"
     judged_here = "NOT _nv.r AND NOT _nv.p"
@@ -449,6 +466,7 @@ def _not_of_open_records(node: str = "n") -> str:
         'THEN ["last_reported_ref"] ELSE [] END '
         f"+ CASE WHEN any(_nv_f IN {node}.merged_from WHERE _nv_f IN {node}.{MERGED_FROM_RESTRICTED}) "
         'THEN ["merged_from"] ELSE [] END '
+        f'+ CASE WHEN {judged_here} AND _nv.v THEN ["{VALUES_LEFT_OUT}"] ELSE [] END '
         f'+ CASE WHEN {node}.{VALUES_STALE} = true THEN ["{VALUES_STALE}"] ELSE [] END)'
     )
 
@@ -473,9 +491,10 @@ def outer_statement(label: str) -> str:
 def compile_statement(label: str) -> str:
     """The compile of the nodes ``$nv_ids`` of *label*: class D where a value differs, with the sector labels of its
     zones, and class G removed where no record is open at its own level, or where the sync could not rebuild it
-    (``VALUES_STALE``), a CVE's CVSS nodes with it (its score is read from them); ``ATTACK_LISTS`` where none of
-    ATT&CK's is. A node EdgeGuard did not create keeps its class G values, and is its creator's again when its last
-    record is gone. Returns ``nodes`` (judged), ``written`` and ``restricted``."""
+    (``VALUES_STALE``: the names folded into an actor or malware then count as restricted too), a CVE's CVSS nodes with it
+    (its score is read from them); ``ATTACK_LISTS`` where none of ATT&CK's is. A node EdgeGuard did not create keeps its
+    class G values, and is its creator's again when its last record is gone. Returns ``nodes`` (judged), ``written`` and
+    ``restricted``."""
     has_values = "n[_nv_g] IS NOT NULL" + (
         f' AND NOT (_nv_g = "active" AND coalesce({_STAYS_INACTIVE}, false))' if label == "Indicator" else ""
     )
@@ -487,6 +506,15 @@ def compile_statement(label: str) -> str:
     scores = "(n)-[:HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2]->(_nv_s)"
     of_ours = "_nv_s.edgeguard_managed = true AND _nv_s.cve_id = n.cve_id"
     has_scores = f" OR EXISTS {{ MATCH {scores} WHERE {of_ours} }}" if label == "CVE" else ""
+    stale = f"coalesce(n.{VALUES_STALE}, false)"
+    named = label in _FOLDED_LABELS
+    has_names = f" OR ({stale} AND n.merged_from IS NOT NULL)" if named else ""
+    drop_names = (
+        f", n.{MERGED_FROM_RESTRICTED} = CASE WHEN {stale} THEN {_all_folded_restricted()} "
+        f"ELSE n.{MERGED_FROM_RESTRICTED} END, n.merged_from = CASE WHEN {stale} THEN null ELSE n.merged_from END"
+        if named
+        else ""
+    )
     drop_scores = (
         "WITH n, _nv, _nv_d, _nv_g, _nv_m "
         f"CALL (n, _nv_g) {{ MATCH {scores} WHERE _nv_g AND {of_ours} DETACH DELETE _nv_s }} "
@@ -495,15 +523,15 @@ def compile_statement(label: str) -> str:
         f"UNWIND $nv_ids AS _nv_id MATCH (n:{label}) WHERE elementId(n) = _nv_id AND {judged('n')} "
         f"{_view(label)}"
         f"WITH n, _nv, size({_differs()}) > 0 OR (_nv.p AND NOT _nv.e AND n.{PARTNER_VALUES} IS NULL) AS _nv_d, "
-        f"(_nv.c OR coalesce(n.{VALUES_STALE}, false)) AND NOT _nv.p "
-        f"AND (any(_nv_g IN $nv_gated WHERE {has_values}){has_scores}) AS _nv_g, "
+        f"(_nv.c OR {stale}) AND NOT _nv.p "
+        f"AND (any(_nv_g IN $nv_gated WHERE {has_values}){has_scores}{has_names}) AS _nv_g, "
         f"_nv.m AND NOT _nv.p AND ({left}) AS _nv_m "
         "FOREACH (_nv_1 IN CASE WHEN _nv_d THEN [1] ELSE [] END | SET n += _nv.d) "
         "FOREACH (_nv_1 IN CASE WHEN _nv_d AND _nv.p THEN [1] ELSE [] END | "
         f"SET n.{PARTNER_VALUES} = apoc.convert.toJson({{own: _nv.own, put: _nv.d}})) "
         "FOREACH (_nv_1 IN CASE WHEN _nv.p AND _nv.e THEN [1] ELSE [] END | "
         f"SET n.{PARTNER_VALUES} = null, n.edgeguard_enriched = null, n.{SOURCED_REMOVED_AT} = null) "
-        f"FOREACH (_nv_1 IN CASE WHEN _nv_g THEN [1] ELSE [] END | SET {_cleared(label, _STAYS_INACTIVE)}) "
+        f"FOREACH (_nv_1 IN CASE WHEN _nv_g THEN [1] ELSE [] END | SET {_cleared(label, _STAYS_INACTIVE)}{drop_names}) "
         f"{drop_lists if lists else ''}"
         "FOREACH (_nv_1 IN CASE WHEN _nv_d OR _nv_g OR _nv_m THEN [1] ELSE [] END | SET n.last_updated = datetime()) "
         f"{_sector_labels('_nv.d.zone')}"
@@ -535,8 +563,11 @@ _SEVERAL = (
 
 
 def stale_statement(label: str) -> str:
-    """Every node of *label* marked ``VALUES_STALE``: this run's, and those of a run that failed before their rebuild."""
-    return f"MATCH (n:{label}) WHERE n.{VALUES_STALE} = true RETURN elementId(n) AS id"
+    """Every node of *label* whose values the sync may have to rebuild although no write of this run touched it: marked
+    ``VALUES_STALE`` (also by a run that failed before the rebuild), or with a record left out (``VALUES_LEFT_OUT``), whose
+    report may have opened in such a run."""
+    where = f"n.{VALUES_STALE} = true OR n.{VALUES_LEFT_OUT} IS NOT NULL"
+    return f"MATCH (n:{label}) WHERE {where} RETURN elementId(n) AS id"
 
 
 def mixed_statement(label: str) -> str:
@@ -545,49 +576,53 @@ def mixed_statement(label: str) -> str:
     open node could show what a closed record beside the open one says, or one MISP no longer holds. Rebuilt is a node
     EdgeGuard created
 
-    * that is open and has a record that is not (its own level, or a report it cites), or one that cites a report whose
-      level changed in this run (``$nv_changed``: it may have opened again);
+    * that is open and whose values are not those of its open records (``_left_out_wrong``: a report closed one of them, or
+      opened one again);
     * that lost a record entry (``VALUES_STALE``).
 
     ``records``: the ``{a, e}`` of its open records; of a node without one (``open`` false), of those open at their own
-    level, whose values stay until the report opens. ``uuid``, and of an actor or malware ``name`` and ``merged`` (the
-    names folded into it)."""
+    level, whose values stay until the report opens. ``left``: the attributes ``VALUES_LEFT_OUT`` lists afterwards, the
+    records a report closes; of a closed actor or malware with folded names every record, so that the name an open record
+    gives is found when one opens. ``uuid``, and of an actor or malware ``name`` and ``merged`` (the names folded into
+    it)."""
     named = label in _FOLDED_LABELS
+    merged = cypher_folded_names("n") if named else "[]"
     return (
         f"UNWIND $nv_ids AS _nv_id MATCH (n:{label}) WHERE elementId(n) = _nv_id "
-        f"AND coalesce(n.edgeguard_managed, false) = true AND (n.{VALUES_STALE} = true OR {_SEVERAL}) "
+        f"AND coalesce(n.edgeguard_managed, false) = true "
+        f"AND (n.{VALUES_STALE} = true OR n.{VALUES_LEFT_OUT} IS NOT NULL OR {_SEVERAL}) "
         f"{_judged_records('n', 'n')}"
-        f"WITH n, _nv_r, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}] AS _nv_o "
-        f"WHERE n.{VALUES_STALE} = true OR (size(_nv_o) > 0 AND (size(_nv_o) < size(_nv_r) "
-        "OR any(_nv_x IN _nv_r WHERE any(_nv_f IN _nv_x.r WHERE _nv_f IN $nv_changed)))) "
-        f"WITH n, size(_nv_o) > 0 AS _nv_s, "
-        f"CASE WHEN size(_nv_o) > 0 THEN _nv_o ELSE [_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN}] END AS _nv_o "
+        f"WITH n, _nv_r, any(_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}) AS _nv_s "
+        f"WHERE n.{VALUES_STALE} = true OR (_nv_s AND {_left_out_wrong('n', '_nv_r')}) "
+        f"WITH n, _nv_s, {merged} AS _nv_m, [_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN}] AS _nv_r "
         f"RETURN elementId(n) AS id, n.uuid AS uuid, _nv_s AS open, {'n.name' if named else 'null'} AS name, "
-        f"{cypher_folded_names('n') if named else '[]'} AS merged, "
-        "[_nv_x IN _nv_o | {a: _nv_x.a, e: _nv_x.e}] AS records"
+        f"_nv_m AS merged, [_nv_x IN _nv_r WHERE NOT _nv_s OR _nv_x.o <= {_OPEN} | {{a: _nv_x.a, e: _nv_x.e}}] AS records, "
+        f"[_nv_x IN _nv_r WHERE CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
+        '| coalesce(_nv_x.a, "")] AS left'
     )
 
 
-def held_records_statement(label: str) -> str:
-    """The records (``a``, with the ``uuid`` of their node) that are open at their own level and closed by a report, on an
-    open node of *label* EdgeGuard created: a write of one of them must not put its values on that node, which readers
-    serve (``VALUES_HELD``)."""
+def left_out_statement(label: str) -> str:
+    """The records (``a``) the nodes of *label* leave out, with the ``uuid`` of their node: a write of one of them must not
+    put its values there before the settle judged them (``VALUES_HELD``)."""
     return (
-        f"MATCH (n:{label}) WHERE coalesce(n.edgeguard_managed, false) = true AND {_SEVERAL} "
-        f"{_judged_records('n', 'n')}"
-        f"WITH n, _nv_r WHERE any(_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}) "
-        f"UNWIND [_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN} AND _nv_x.o > {_OPEN} AND _nv_x.a IS NOT NULL] AS _nv_x "
-        "RETURN DISTINCT _nv_x.a AS a, n.uuid AS uuid"
+        f"MATCH (n:{label}) WHERE n.{VALUES_LEFT_OUT} IS NOT NULL UNWIND n.{VALUES_LEFT_OUT} AS a "
+        "RETURN DISTINCT a, n.uuid AS uuid"
     )
+
+
+def _all_folded_restricted() -> str:
+    """Cypher list or null: every name folded into ``n``, for ``MERGED_FROM_RESTRICTED``."""
+    return _list_or_null(f"apoc.coll.toSet({cypher_folded_names('n')})")
 
 
 def reset_values_statement(label: str) -> str:
     """Take the class G values off the nodes ``$nv_ids`` of *label*, before the sync writes their open records again, and
-    mark them ``VALUES_STALE`` until it has. A CVE's CVSS nodes go too: its score is read from them. The names folded into
-    an actor or malware count as restricted until ``rebuilt_statement`` names those an open record gives."""
+    mark them ``VALUES_STALE`` until it has. A CVE's CVSS nodes go too: its score is read from them. So do the first and
+    last times its ``SOURCED_FROM`` edges hold of their sources' records. The names folded into an actor or malware count
+    as restricted until ``rebuilt_statement`` names those an open record gives."""
     folded = (
-        f", n.{MERGED_FROM_RESTRICTED} = {_list_or_null(f'apoc.coll.toSet({cypher_folded_names("n")})')}, "
-        "n.merged_from = null"
+        f", n.{MERGED_FROM_RESTRICTED} = {_all_folded_restricted()}, n.merged_from = null"
         if label in _FOLDED_LABELS
         else ""
     )
@@ -602,13 +637,21 @@ def reset_values_statement(label: str) -> str:
         f"AND coalesce(n.edgeguard_managed, false) = true "
         f"SET {_cleared(label, f'({_BY_HAND} OR n.active = false)')}{folded}, "
         f"n.{VALUES_STALE} = true, n.last_updated = datetime() "
-        f"{scores}RETURN count(n) AS nodes"
+        f"{scores}WITH n CALL (n) {{ MATCH (n)-[_nv_e:SOURCED_FROM {{edgeguard_managed: true}}]->(:Source) "
+        f"SET {cypher_no_seen_dates('_nv_e')} }} RETURN count(n) AS nodes"
     )
 
 
+def own_confidence_statement(label: str) -> str:
+    """Take ``confidence_score`` off the nodes ``$nv_names`` of *label* between the write of the records of the names folded
+    into them and that of their own, whose highest it then is: the merge keeps the canonical's, not the highest of both."""
+    return f"UNWIND $nv_names AS _nv_n MATCH (n:{label} {{name: _nv_n}}) SET n.confidence_score = null"
+
+
 def rebuilt_statement(label: str) -> str:
-    """Take the mark ``VALUES_STALE`` off the nodes ``$nv_rows`` (``{id, names}``) of *label*: their open records are
-    written again. Of the names folded into an actor or malware, *names* are those an open record gives."""
+    """Take the mark ``VALUES_STALE`` off the nodes ``$nv_rows`` (``{id, names, left}``) of *label*: their open records are
+    written again, without the records *left* (``VALUES_LEFT_OUT``). Of the names folded into an actor or malware, *names*
+    are those an open record gives."""
     held = f"n.{MERGED_FROM_RESTRICTED}"
     folded = (
         f", n.merged_from = {_list_or_null(f'[_nv_f IN {held} WHERE _nv_f IN _nv_row.names]')}, "
@@ -618,7 +661,8 @@ def rebuilt_statement(label: str) -> str:
     )
     return (
         f"UNWIND $nv_rows AS _nv_row MATCH (n:{label}) WHERE elementId(n) = _nv_row.id "
-        f"SET n.{VALUES_STALE} = null{folded} RETURN count(n) AS nodes"
+        f"SET n.{VALUES_STALE} = null, n.{VALUES_LEFT_OUT} = {_list_or_null('_nv_row.left')}{folded} "
+        "RETURN count(n) AS nodes"
     )
 
 
@@ -655,7 +699,7 @@ def check_statement(label: str) -> str:
     ``nodes``, ``restricted``, ``defects``, ``restricted_open`` (a restricted-only node whose stored ``tlp`` is open),
     ``fields`` (the properties that differ, each once per node) and up to 5 ``examples`` (uuids)."""
     return (
-        f"MATCH (n:{label}) WHERE {judged('n')} {_view(label)}"
+        f"MATCH (n:{label}) WHERE {judged('n')} {_view(label, check=True)}"
         f"WITH n, _nv, {_differs()} + {_not_of_open_records()} AS _nv_d "
         "RETURN count(n) AS nodes, sum(CASE WHEN _nv.r THEN 1 ELSE 0 END) AS restricted, "
         "sum(CASE WHEN size(_nv_d) > 0 THEN 1 ELSE 0 END) AS defects, "

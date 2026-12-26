@@ -6245,12 +6245,7 @@ class MISPToNeo4jSync:
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
             return {}
-        nodes_changed = set(self.__dict__.get("_report_nodes_changed") or ())
-        # A report whose node this run created brings values back only when records cited it without a node before the
-        # run; the values of a record written in this run are on their node (2026-12-26). Not known: all of them.
-        missing_before = self.__dict__.get("_refs_missing_at_start")
-        value_refs = set(refs) | (nodes_changed if missing_before is None else nodes_changed & missing_before)
-        refs = sorted(set(refs) | nodes_changed)
+        refs = sorted(set(refs) | set(self.__dict__.get("_report_nodes_changed") or ()))
         # The missing refs (in *refs*) too: a report deleted outside this run's memory leaves own links that cite it.
         report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
         try:
@@ -6270,7 +6265,7 @@ class MISPToNeo4jSync:
             refs=refs,
             report_refs=report_refs,
             report_phase_failed=phase_failed,
-            rebuild_values=lambda read, touched: self._rebuild_open_values(read, value_refs, touched),
+            rebuild_values=self._rebuild_open_values,
         )
         stats = self.__dict__.setdefault("stats", {})
         stats["link_compile_touched_seconds"] = round(result.touched_seconds, 3)
@@ -6301,27 +6296,29 @@ class MISPToNeo4jSync:
         return out
 
     def _read_held_values(self) -> None:
-        """Before the events are read (2026-12-26): the records whose values must stay off their node, since a report
-        closes them while another record keeps the node open (``node_view.held_records_statement``), with the uuid of that
-        node. ``parse_attribute``'s items of them are marked ``VALUES_HELD``. A failed read holds none back: the settle's
-        rebuild takes them off. Also the refs that records cite and that have no report node
-        (``_refs_missing_at_start``; None when not known)."""
+        """Before the events are read (2026-12-26): the records whose values their node leaves out, since a report closes
+        them while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), with the uuid of that node.
+        ``parse_attribute``'s items of them are marked ``VALUES_HELD``. Read twice at most, then ``RunStartUnreadable``:
+        a run that does not know them would put their values on a node readers serve."""
         self._held_values: Dict[str, Set[str]] = {}
-        self._refs_missing_at_start: Optional[Set[str]] = None
         neo4j = getattr(self, "neo4j", None)
-        if not callable(getattr(neo4j, "run_strict", None)) or not callable(getattr(neo4j, "read_link_levels", None)):
+        if not isinstance(neo4j, neo4j_client_module.Neo4jClient):
             return
-        try:
-            levels = neo4j.read_link_levels()
-            if not isinstance(levels, link_tlp.LinkLevels):
+        for attempt in (1, 2):
+            try:
+                held: Dict[str, Set[str]] = {}
+                for label in node_view.NODE_LABELS:
+                    for row in neo4j.run_strict(node_view.left_out_statement(label), {}):
+                        held.setdefault(str(row["a"]), set()).add(str(row["uuid"]))
+                self._held_values = held
                 return
-            self._refs_missing_at_start = {ref for refs in levels.missing.values() for ref in refs}
-            for label in node_view.NODE_LABELS:
-                params = node_view.view_params(label, levels)
-                for row in neo4j.run_strict(node_view.held_records_statement(label), params):
-                    self._held_values.setdefault(str(row["a"]), set()).add(str(row["uuid"]))
-        except Exception as exc:  # noqa: BLE001 - named by its type only
-            logger.warning("[OPEN-VALUES] the records a report closes could not be read: %s", type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001 - named by its type only
+                if attempt == 2:
+                    raise RunStartUnreadable(type(exc).__name__) from None
+                logger.warning(
+                    "[OPEN-VALUES] the records a node leaves out could not be read: %s; reading them once more",
+                    type(exc).__name__,
+                )
 
     def _hold_values(self, item: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """*item*, its record marked ``VALUES_HELD`` when ``_read_held_values`` names it on the node the item is of. On
@@ -6335,7 +6332,7 @@ class MISPToNeo4jSync:
         return item
 
     def _rebuild_open_values(
-        self, levels: "link_tlp.LinkLevels", changed: Iterable[str], touched: Mapping[str, Iterable[str]]
+        self, levels: "link_tlp.LinkLevels", touched: Mapping[str, Iterable[str]]
     ) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
         """Give an open node the values of its open records only (2026-12-26), before the settle's node compile
         (``link_compiler.settle_kinds``), which opens it.
@@ -6343,10 +6340,11 @@ class MISPToNeo4jSync:
         A value a record gives (``node_view.GATED_PROPERTIES``) is written when the record is open at its own level. When
         that record is made stricter, closed by its report or deleted in MISP while another keeps the node open, the
         value would stay and be served. So the values of the nodes ``node_view.mixed_statement`` finds among *touched*
-        (and those marked ``VALUES_STALE``) are taken off, and their open records are read from MISP again and written
-        as a sync writes them: the node is then what a fresh build gives. *changed*: the refs of the reports whose level
-        changed in this run, whose node it deleted, or whose missing node it created. Only nodes and their
-        ``SOURCED_FROM`` edges are written, no link.
+        and those of ``node_view.stale_statement`` are taken off, and their open records are read from MISP again and
+        written as a sync writes them: the node is then what a fresh build gives. The records a report closes are listed on
+        the node (``VALUES_LEFT_OUT``), so the settle that finds one open again, in this run or a later one, gives its
+        values back, and a node whose list is right is not written. Only nodes and their ``SOURCED_FROM`` edges are
+        written, no link.
 
         Returns the nodes rebuilt and those closed instead, element ids per label. A failure counts as one of the settle
         (``stage=values``): the run fails, keeps ``last_sync`` and stamps no report, so the next run rebuilds what this
@@ -6374,7 +6372,7 @@ class MISPToNeo4jSync:
             return None
 
         for label in node_view.NODE_LABELS:
-            params = {**node_view.view_params(label, levels), "nv_changed": sorted(set(changed))}
+            params = node_view.view_params(label, levels)
             marked = strict(label, node_view.stale_statement(label), {})
             ok &= marked is not None
             ids = {str(x) for x in touched.get(label, ()) if x} | {str(row["id"]) for row in marked or ()}
@@ -6385,15 +6383,19 @@ class MISPToNeo4jSync:
         stats = self.stats
         stats["open_values_nodes"] = sum(len(rows) for rows in nodes.values())
         records = missing = 0
+        events: Dict[str, Dict[str, Any]] = {}
         for label, by_id in nodes.items():
             for batch in _batches(sorted(by_id), OPEN_VALUES_WRITE_BATCH):
                 if strict(label, node_view.reset_values_statement(label), {"nv_ids": batch}, batch) is None:
                     ok = False
                     continue
                 try:
-                    read, lost, names = self._write_open_records(label, {node: by_id[node] for node in batch})
+                    read, lost, names = self._write_open_records(label, {node: by_id[node] for node in batch}, events)
                     records, missing = records + read, missing + lost
-                    given = [{"id": node, "names": sorted(names.get(node, ()))} for node in batch]
+                    given = [
+                        {"id": node, "names": sorted(names.get(node, ())), "left": sorted(set(by_id[node]["left"]))}
+                        for node in batch
+                    ]
                     neo4j.run_strict(node_view.rebuilt_statement(label), {"nv_rows": given})
                 except Exception as exc:  # noqa: BLE001 - named by its type only; the values stay off
                     self._link_tlp_failed("values", type(exc).__name__, label)
@@ -6402,8 +6404,8 @@ class MISPToNeo4jSync:
         if stats["open_values_nodes"] or not ok:
             logger.log(
                 logging.WARNING if missing or not ok else logging.INFO,
-                "[OPEN-VALUES] %d node(s) with a record that is not open, or that lost one (%s): values from %d open "
-                "record(s) of MISP; %d of them not found there; %d node(s) closed; %.2f s",
+                "[OPEN-VALUES] %d node(s) with a record that closed, opened again or is gone (%s): values from %d open "
+                "record(s) of MISP; %d more not found there; %d node(s) closed; %.2f s",
                 stats["open_values_nodes"],
                 ", ".join(f"{label} {len(rows)}" for label, rows in nodes.items() if rows),
                 records,
@@ -6416,13 +6418,14 @@ class MISPToNeo4jSync:
         return {label: set(rows) - closed.get(label, set()) for label, rows in nodes.items()}, closed
 
     def _write_open_records(
-        self, label: str, nodes: Mapping[str, Mapping[str, Any]]
+        self, label: str, nodes: Mapping[str, Mapping[str, Any]], events: Dict[str, Dict[str, Any]]
     ) -> Tuple[int, int, Dict[str, Set[str]]]:
         """Read the records of *nodes* (rows of ``node_view.mixed_statement`` by id) from MISP by their attribute uuids
-        and write them on their nodes, event by event in the order of a full sync. Returns the records read, those not
-        found (MISP returned none, or one that is of another object now: the next sync that reads its event moves it)
-        and, per node, the folded names an open record gives. The run's counts stay what they were: these attributes were
-        counted when their events were synced."""
+        and write them on their nodes, event by event in the order of a full sync; first those of the names folded into an
+        actor or malware, whose single values its own records then replace, as the merge keeps the canonical's. *events*
+        keeps the event metadata read. Returns the records read, those not found (MISP returned none, or one that is of
+        another object now: the next sync that reads its event moves it) and, per node, the folded names an open record
+        gives. The run's counts stay what they were: these attributes were counted when their events were synced."""
         wanted: Dict[str, str] = {}
         missing = 0
         for node_id, row in nodes.items():
@@ -6437,17 +6440,18 @@ class MISPToNeo4jSync:
                 key = str(attr.get("uuid") or "").lower()
                 if key in wanted:
                     attributes.setdefault(str(attr.get("event_id") or ""), {})[key] = attr
-        events: Dict[str, Dict[str, Any]] = {}
         for event_id in attributes:
-            event = self._event_metadata(event_id)
+            event = events.get(event_id) or self._event_metadata(event_id)
             if event is None:
                 raise RuntimeError("an event MISP no longer lists")
             events[event_id] = event
         found = 0
         names: Dict[str, Set[str]] = {}
+        folded: List[List[Dict[str, Any]]] = []
+        own: List[List[Dict[str, Any]]] = []
         counts = copy.deepcopy(self.stats)
         try:
-            for event_id in sorted(events, key=lambda e: (_event_sort_key(events[e]), _numeric_key(e))):
+            for event_id in sorted(attributes, key=lambda e: (_event_sort_key(events[e]), _numeric_key(e))):
                 items: List[Dict[str, Any]] = []
                 for key, attr in sorted(
                     attributes[event_id].items(), key=lambda pair: _numeric_key(str(pair[1].get("id") or ""))
@@ -6458,15 +6462,24 @@ class MISPToNeo4jSync:
                     found += 1
                     if node_view.values_open(item):
                         items.append(item)
-                items = _dedupe_parsed_items(items)
-                for item in items:
+                of_names: List[Dict[str, Any]] = []
+                of_nodes: List[Dict[str, Any]] = []
+                for item in _dedupe_parsed_items(items):
                     node_id = wanted[str(item["records"][0]["a"])]
-                    own = self._under_node_name(label, item, nodes[node_id])
-                    if own and nodes[node_id].get("open"):
-                        names.setdefault(node_id, set()).add(own)
-                failed = self._write_node_items(label, items)
-                if failed:
-                    raise RuntimeError(f"{failed} write(s) failed")
+                    name = self._under_node_name(label, item, nodes[node_id])
+                    (of_names if name else of_nodes).append(item)
+                    if name and nodes[node_id].get("open"):
+                        names.setdefault(node_id, set()).add(name)
+                folded.append(of_names)
+                own.append(of_nodes)
+            self._write_all(label, folded)
+            named = {item["name"] for items in folded for item in items}
+            if named:
+                named &= {
+                    canonicalize_merge_key(label, {"name": x.get("name")})["name"] for items in own for x in items
+                }
+                self.neo4j.run_strict(node_view.own_confidence_statement(label), {"nv_names": sorted(named)})
+            self._write_all(label, own)
         finally:
             self._take_feed_fact_drops()
             for event_id in attributes:
@@ -6474,6 +6487,12 @@ class MISPToNeo4jSync:
             self.stats.clear()
             self.stats.update(counts)
         return found, missing + len(wanted) - found, names
+
+    def _write_all(self, label: str, batches: Iterable[List[Dict[str, Any]]]) -> None:
+        for items in batches:
+            failed = self._write_node_items(label, items)
+            if failed:
+                raise RuntimeError(f"{failed} write(s) failed")
 
     @staticmethod
     def _folded_name(label: str, item: Mapping[str, Any], node: Mapping[str, Any]) -> Optional[str]:
@@ -9035,6 +9054,7 @@ class MISPToNeo4jSync:
             # ERROR ``[LINK-TLP-FAILED] stage=run_start <type>`` (``link_tlp_errors``), the run fails.
             try:
                 self._run_start = self._read_run_start()
+                self._read_held_values()
             except RunStartUnreadable as exc:
                 self._link_tlp_failed("run_start", exc.error_type)
                 msg = (
@@ -9045,7 +9065,6 @@ class MISPToNeo4jSync:
                 self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
                 record_collection_failure("misp_to_neo4j", msg)
                 return False
-            self._read_held_values()
             # Fetch events from MISP
             events = self.fetch_edgeguard_events(since=since, sector=sector)
 

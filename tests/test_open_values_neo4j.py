@@ -8,8 +8,9 @@ import json
 import logging
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, Iterator, Sequence, Tuple
 
 import pytest
 
@@ -23,6 +24,7 @@ from test_link_records_writers_neo4j import (  # noqa: E402, F401
     _attr,
     _event,
     _label_all,
+    _otx_source_tag,
     _uuid,
     client,
     raw_driver,
@@ -36,6 +38,7 @@ import link_tlp  # noqa: E402
 import node_view  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
+from stix_exporter import StixExporter  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -43,6 +46,7 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 CLOCK = ("first_imported_at", "last_updated", "aging_evaluated_at", link_records.SOURCED_REMOVED_AT)
 # The ATT&CK id names an actor or malware, it is no value of the record (class I): it stays when the record goes.
 NAMED_ID = ("Malware", "ThreatActor")
+MITRE_TAG = next(f"source:{tag}" for tag, feed in rm.MISPToNeo4jSync.SOURCE_MAPPING.items() if feed == "mitre_attck")
 
 
 @pytest.fixture
@@ -448,7 +452,7 @@ def test_a_record_deleted_while_the_run_goes_on_ends_without_values_and_without_
     misp.put([(_event(81), [])])
     with caplog.at_level(logging.WARNING):
         stats = sync(reports=[AMBER])
-    assert stats["open_values_nodes"] == 1 and "values from 0 open record(s) of MISP; 1 of them" in caplog.text
+    assert stats["open_values_nodes"] == 1 and "values from 0 open record(s) of MISP; 1 more" in caplog.text
     node = _node(raw_driver)
     assert link_records.VALUES_STALE not in node and "malware_family" not in node and "targeted_countries" not in node
 
@@ -464,6 +468,136 @@ def test_a_record_a_report_closes_is_not_written_on_the_open_node(client, sync, 
     client.merge_indicators_batch([item], source_id=OTX)
     assert "targeted_countries" not in _node(raw_driver)
     assert node_view.values_open(s._hold_values(s.parse_attribute(FOX_ROW, _event(81))))
+
+
+def test_a_run_that_cannot_read_the_records_left_out_ends_before_it_writes(client, monkeypatch, caplog):  # noqa: F811
+    s = rm.MISPToNeo4jSync(neo4j_client=client)
+    failing, strict, tried = node_view.left_out_statement("CVE"), client.run_strict, []
+
+    def run_strict(statement: str, params: Any = None, **kw: Any) -> Any:
+        if statement == failing:
+            tried.append(1)
+            raise ConnectionError("gone")
+        return strict(statement, params, **kw)
+
+    monkeypatch.setattr(client, "run_strict", run_strict)
+    with pytest.raises(rm.RunStartUnreadable) as raised:
+        s._read_held_values()
+    assert raised.value.error_type == "ConnectionError" and len(tried) == 2
+
+
+SECOND_PULSE = "ab" * 12
+CITED = {"another open report": SECOND_PULSE, "none any more": None}
+
+
+@pytest.mark.parametrize("cited", CITED)
+def test_a_record_left_out_that_cites_another_report_gives_its_values_again(sync, raw_driver, misp, cited):  # noqa: F811
+    """No report's level changes: the write of the record holds its values back, the settle finds it open."""
+    second = (SECOND_PULSE, "white", "T1566")
+    sync(OTHER, (_event(83), [_pulse()]), reports=[AMBER, second])
+    assert "targeted_countries" not in _node(raw_driver)
+    row = _pulse()
+    meta = dict(json.loads(row["comment"][len("OTX_META:") :]), pulse_id=CITED[cited])
+    if CITED[cited] is None:
+        meta = {"targeted_countries": meta["targeted_countries"]}
+    else:
+        meta.update(sap=[SECOND_PULSE], pa=[])
+    sync((_event(83), [dict(row, comment="OTX_META:" + json.dumps(meta))]))
+    updated = _nodes(raw_driver)
+    assert _node(raw_driver)["targeted_countries"] == ["Atlantis"]
+    _wipe(raw_driver)
+    sync(*misp.events.values(), reports=[AMBER, second])
+    assert _differences(updated, _nodes(raw_driver)) == {}
+
+
+def _killed(sync, monkeypatch, **kw: Any) -> None:
+    """A run that ends after its report phase, before the settle rebuilds a value."""
+    with monkeypatch.context() as m:
+
+        def gone(*a: Any, **k: Any) -> Any:
+            raise ConnectionError("gone")
+
+        m.setattr(rm.link_compiler, "read_touched", gone)
+        sync(ok=False, **kw)
+
+
+def test_a_report_that_came_in_a_run_that_failed_brings_the_values_back_in_the_next(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    present = (AMBER_PULSE, "white", "T1059")  # the feed has a report node, the pulse of the record has none
+    sync(OTHER, (_event(83), [_pulse()]), reports=[present])
+    assert _node(raw_driver)[link_records.VALUES_LEFT_OUT] == [_uuid(3)]
+    _killed(sync, monkeypatch, reports=[WHITE])
+    assert "targeted_countries" not in _node(raw_driver)
+    sync()
+    node = _node(raw_driver)
+    assert node["targeted_countries"] == ["Atlantis"] and link_records.VALUES_LEFT_OUT not in node
+
+
+def test_a_report_that_went_in_a_run_that_failed_takes_the_values_with_it_in_the_next(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    present = (AMBER_PULSE, "white", "T1059")
+    sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE, present])
+    _killed(sync, monkeypatch, no_report=[OPEN_PULSE])
+    sync()
+    node = _node(raw_driver)
+    assert "targeted_countries" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(3)]
+
+
+def test_a_sync_without_a_change_writes_no_node_whose_report_is_missing(sync, raw_driver, misp):  # noqa: F811
+    sync(OTHER, (_event(83), [_pulse()]), reports=[(AMBER_PULSE, "white", "T1059")])
+    before = _node(raw_driver)
+    misp.asked.clear()
+    assert sync()["open_values_nodes"] == 0 and misp.asked == []
+    assert _node(raw_driver) == before
+
+
+@pytest.mark.parametrize("gone", ["deleted", "of another feed now"])
+def test_a_deleted_record_takes_the_times_its_source_gave_with_it(client, sync, raw_driver, gone):  # noqa: F811
+    """The feed's edge holds the first and last times of all its records; the export reads them once the edge is open."""
+
+    def served() -> Tuple[Any, Any, Any]:
+        (found,) = [o for o in StixExporter(client).export_indicator(V)["objects"] if o["type"] == "indicator"]
+        return tuple(  # type: ignore[return-value]
+            found.get(k) for k in ("x_edgeguard_first_seen_at_source", "x_edgeguard_last_seen_at_source", "tlp")
+        )
+
+    white = _fox(1, "white", first_seen="2026-10-01 00:00:00 UTC", last_seen="2026-10-02 00:00:00 UTC")
+    amber = _fox(2, "amber", first_seen="2026-01-05 00:00:00 UTC", last_seen="2026-11-20 00:00:00 UTC")
+    sync((_event(81), [white]))
+    fresh = served()
+    assert str(fresh[0]).startswith("2026-10-01") and str(fresh[1]).startswith("2026-10-02")
+    sync((_event(83), [amber]))
+    assert served()[:2] == (None, None), "an edge with a closed record gives no times"
+    moved = dict(amber, Tag=[t if "ource" not in t["name"] else {"name": _otx_source_tag()} for t in amber["Tag"]])
+    sync((_event(83), [] if gone == "deleted" else [moved]))
+    assert served() == fresh
+
+
+@pytest.mark.parametrize("fault", ["down", "deleted"])
+def test_the_aging_job_leaves_a_retired_indicator_without_values_retired(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    misp,
+    fault,
+):
+    """Without a report time the job would age it from its import, which is recent, and make it active."""
+    sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
+    assert _node(raw_driver)["active"] is False and _node(raw_driver)["retired_by"] == "decay"
+    if fault == "down":
+        misp.down = True
+    else:
+        misp.put([(_event(81), [])])
+    sync(reports=[AMBER], ok=fault != "down")
+    enrichment_jobs.decay_ioc_confidence(client)
+    node = _node(raw_driver)
+    assert "last_reported_at" not in node and (node["active"], node["retired_by"]) == (False, "decay")
 
 
 # Three names of one actor in the public reference, and the MISP event each record is in.
@@ -525,6 +659,123 @@ def test_a_folded_name_is_public_while_an_open_record_gives_it(merged, sync, raw
     assert _folded(merged(snake="white", uroburos="white")) == (["snake", "uroburos"], [], ["snake", "uroburos"])
 
 
+@contextmanager
+def _unjudged_actors(client, monkeypatch) -> Iterator[None]:  # noqa: F811
+    """The settle cannot judge the values of the actors."""
+    failing, strict = node_view.mixed_statement("ThreatActor"), client.run_strict
+
+    def run_strict(statement: str, params: Any = None, **kw: Any) -> Any:
+        if statement == failing:
+            raise ConnectionError("gone")
+        return strict(statement, params, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(client, "run_strict", run_strict)
+        yield
+
+
+def test_a_build_after_a_failed_rebuild_opens_an_actor_without_its_folded_names(
+    client,  # noqa: F811
+    merged,
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """Which of them an open record gives is not judged yet; the merge keeps it that way, the next sync finds it."""
+    merged(turla="white", snake="white", uroburos="white")
+    with _unjudged_actors(client, monkeypatch):
+        sync((_event(82), [_actor("snake", "amber"), _actor("uroburos")]), ok=False)
+
+    def turla() -> Dict[str, Any]:
+        return next(n for n in _nodes(raw_driver).values() if n["name"] == "turla")
+
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    assert turla()["tlp"] == "white" and _folded(turla())[0] == []
+    enrichment_jobs.merge_alias_duplicate_actors(client)
+    _label_all(raw_driver)
+    assert "snake" not in (turla().get("merged_from") or []) and "snake" not in (turla().get("aliases") or [])
+    sync()
+    assert _folded(turla()) == (["uroburos"], ["snake"], ["uroburos"])
+
+
+def test_a_duplicate_that_waits_for_its_rebuild_is_rebuilt_after_the_merge(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    second = dict(_actor("snake"), uuid=_uuid(61), id="1061")
+    sync((_event(81), [_actor("turla")]), (_event(82), [_actor("snake")]), (_event(84), [second]))
+    with _unjudged_actors(client, monkeypatch):
+        sync((_event(82), [_actor("snake", "amber")]), ok=False)
+    enrichment_jobs.merge_alias_duplicate_actors(client)
+    _label_all(raw_driver)
+    sync()
+    ((node),) = _nodes(raw_driver).values()
+    assert _folded(node) == (["snake"], [], ["snake"])
+
+
+def test_a_folded_name_comes_back_when_the_report_of_its_record_opens(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """Its record is then the only one of the actor: no closed one is beside it."""
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    comment = "MITRE_USES_TECHNIQUES:" + json.dumps({"t": [], "pid": OPEN_PULSE})
+    snake = dict(_attr(51, "Snake", ["tlp:white", _otx_source_tag()]), type="threat-actor", comment=comment)
+    sync((_event(81), [_actor("turla")]), (_event(82), [snake]), reports=[WHITE])
+    enrichment_jobs.merge_alias_duplicate_actors(client)
+    _label_all(raw_driver)
+
+    def names() -> Tuple[Any, Any, Any]:
+        ((node),) = _nodes(raw_driver).values()
+        return _folded(node)
+
+    assert names() == (["snake"], [], ["snake"])
+    sync(reports=[AMBER])
+    assert names() == ([], ["snake"], [])
+    sync((_event(81), []))
+    assert names()[:2] == ([], ["snake"])
+    sync(reports=[WHITE])
+    assert names() == (["snake"], [], ["snake"])
+
+
+# The source tag of the actor's own record, and the confidence tag of the folded name's.
+ORIGINS = {"of ATT&CK": (MITRE_TAG, None), "of less confidence": (None, "confidence:high")}
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+def test_a_rebuilt_actor_keeps_what_the_merge_kept_of_its_own_records(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+    origin,
+):
+    """Its confidence and the feed it was last taken from are its own records', not those of a name folded into it."""
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    own_tag, confidence = ORIGINS[origin]
+
+    def actor(n: int, name: str, *tags: Any) -> Dict[str, Any]:
+        return dict(
+            _attr(n, name, ["tlp:white", *(t for t in tags if t)]), type="threat-actor", comment=f"What {n} is."
+        )
+
+    own = actor(50, "Turla", own_tag)
+    folded = actor(51, "Snake", _otx_source_tag(), confidence)
+    sync((_event(81), [own]), (_event(82), [folded]))
+    enrichment_jobs.merge_alias_duplicate_actors(client)
+    _label_all(raw_driver)
+    fresh = _nodes(raw_driver)
+    assert len(fresh) == 1
+    sync((_event(85), [actor(60, "Turla")]))
+    sync((_event(85), []))
+    assert _differences(_nodes(raw_driver), fresh) == {}
+
+
 def test_an_amber_pulse_alone_changes_nothing(sync, raw_driver):  # noqa: F811
     """The pulse was amber from the start: the node never held its values."""
     sync(
@@ -554,6 +805,7 @@ def test_the_check_names_a_value_of_a_record_that_is_not_open(client, sync, raw_
         {"last_reported_ref": _uuid(4)},
         {"last_imported_from": OTX},
         {link_records.VALUES_STALE: True},
+        {link_records.VALUES_LEFT_OUT: [_uuid(1)]},
     ):
         with raw_driver.session() as session:
             before = session.run("MATCH (n:Indicator {value: $v}) RETURN properties(n) AS p", v=V).single()["p"]

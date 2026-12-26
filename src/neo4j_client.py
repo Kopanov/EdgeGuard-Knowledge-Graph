@@ -1203,8 +1203,8 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
     """The end of a ``SOURCED_FROM`` write (2026-12-19, S1b, build spec 0.2.2 "Strip from every item edge of the
     node"): in the same statement, each other item edge of the node that holds an entry of a record the row writes
     (an entry starting with one of ``prefixes_expr``) loses it and recomputes its values from the entries left
-    (``_sourced_entry_fold``); one left with no entry and no fact is deleted. So a record whose feed changed (a
-    ``source:`` tag edit) leaves nothing on the old feed's edge. Report-node and curated claim edges hold no entries,
+    (``_sourced_entry_fold``), without the source's first and last times (``cypher_no_seen_dates``); one left with no entry
+    and no fact is deleted. So a record whose feed changed (a ``source:`` tag edit) leaves nothing on the old feed's edge. Report-node and curated claim edges hold no entries,
     so they are never touched. ``carry`` names further variables the statement keeps (``", item"``, ``", row"``)."""
     _validate_prop_name(node_var)
     _validate_prop_name(rel_var)
@@ -1221,6 +1221,7 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             SET {o}.record_tlps = [_rt IN [{kept}] | CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]
             SET {recomputed},
                 {o}.updated_at = datetime(),
+                {link_records.cypher_no_seen_dates(o)},
                 {_values_stale_item(node_var)}
             WITH {node_var}, {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
             DELETE {o}
@@ -1306,20 +1307,13 @@ def _strip_other_edges(
     )
 
 
-# 2026-12-24 (S4): the attribute and the event of an entry, read off its text. ``link_records.encode`` escapes every quote
-# inside a value, so ``"a":"`` and ``"e":"`` occur only as the entry's own keys.
-def _entry_text_value(entry: str, key: str) -> str:
-    """Cypher: the text value of the key *key* of the entry text *entry*; null when the text has no such key."""
-    return f"""split(split({entry}, '"{key}":"')[1], '"')[0]"""
-
-
 # Per managed ``SOURCED_FROM`` edge the attribute and event of its entries; ``$events`` null: of every event, else a map
 # whose keys are the events asked for. One pass over the edges: an edge's ``misp_event_ids`` is capped, so it picks none.
 _RECORD_ENTRY_OWNERS_QUERY = f"""
 MATCH ()-[r:SOURCED_FROM]->(:Source)
 WHERE r.edgeguard_managed = true AND (r.record_tlps IS NOT NULL OR r.link_facts IS NOT NULL)
 WITH r, [_x IN coalesce(r.record_tlps, []) + coalesce(r.link_facts, []) |
-    [{_entry_text_value("_x", "a")}, {_entry_text_value("_x", "e")}]] AS pairs
+    [{link_records.cypher_entry_text("_x", "a")}, {link_records.cypher_entry_text("_x", "e")}]] AS pairs
 WITH r, [_p IN pairs WHERE _p[0] IS NOT NULL AND _p[1] IS NOT NULL
     AND ($events IS NULL OR $events[_p[1]] IS NOT NULL)] AS pairs
 WHERE size(pairs) > 0
@@ -1340,7 +1334,8 @@ def _replace_record_entries_query() -> str:
     """The statement of ``Neo4jClient.replace_record_entries`` (2026-12-24, S4): per row, one ``SOURCED_FROM`` edge
     (``edge``, checked against its ``node`` and ``source``) loses the entries of the attributes ``prefixes`` name from
     both lists and gets the row's ``recs`` and ``facts`` (closed entries; ``[]`` for a removal). Its values follow the
-    entries left, as after a write (``_sourced_entry_fold``; ``_facts_level`` for a curated claim edge). An edge left
+    entries left, as after a write (``_sourced_entry_fold``; ``_facts_level`` for a curated claim edge), and its source's
+    first and last times go (``cypher_no_seen_dates``), until the settle writes the open records again. An edge left
     with neither list is deleted and its node stamped ``sourced_removed_at``, so the settle visits the node either
     way."""
     return f"""
@@ -1351,6 +1346,7 @@ WITH n, r, s, row, size(coalesce(r.record_tlps, [])) AS recs0, size(coalesce(r.l
 SET {_record_tlps_item("r", "row.recs", "row.prefixes")}
 SET {_link_facts_item("r", "row.facts", "row.prefixes")}
 SET r += CASE WHEN r.record_tlps IS NULL THEN {{}} ELSE {_sourced_entry_fold("r")} END,
+    {link_records.cypher_no_seen_dates("r")},
     r.updated_at = datetime()
 SET r.tlp = CASE WHEN r.record_tlps IS NULL AND r.link_facts IS NOT NULL AND s.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
     THEN {_facts_level("r")} ELSE r.tlp END
@@ -2913,8 +2909,9 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "confidence": confidence,
         "src_uuid": src_uuid,
         "trg_uuid": trg_uuid,
-        "source_reported_first_at": data.get("first_seen_at_source"),
-        "source_reported_last_at": data.get("last_seen_at_source"),
+        # 2026-12-26: a closed record's times never join those of the open ones the edge may hold.
+        "source_reported_first_at": data.get("first_seen_at_source") if values_open else None,
+        "source_reported_last_at": data.get("last_seen_at_source") if values_open else None,
         "misp_event_id": str(misp_event_id) if misp_event_id else None,
         "source_refs": [str(x) for x in (data.get("source_refs") or []) if x],
         "zones": _zone_param(zone),
@@ -5362,8 +5359,8 @@ class Neo4jClient:
                 source_id,
                 raw_data_json,
                 confidence,
-                source_reported_first_at=first_seen_at_source,
-                source_reported_last_at=last_seen_at_source,
+                source_reported_first_at=first_seen_at_source if values_open else None,
+                source_reported_last_at=last_seen_at_source if values_open else None,
                 misp_event_id=misp_event_id,
                 source_refs=data.get("source_refs"),
                 report=report_row(data) if is_indicator else None,
@@ -6936,8 +6933,11 @@ class Neo4jClient:
                         # allowlist. NULL when source is unreliable; the
                         # MERGE Cypher's MIN/MAX CASE clauses preserve any
                         # existing value rather than overwriting with NULL.
-                        "first_seen_at_source": item.get("first_seen_at_source"),
-                        "last_seen_at_source": item.get("last_seen_at_source"),
+                        # 2026-12-26: NULL for a closed record, whose times never join those of the open ones.
+                        "first_seen_at_source": item.get("first_seen_at_source")
+                        if node_view.values_open(item)
+                        else None,
+                        "last_seen_at_source": item.get("last_seen_at_source") if node_view.values_open(item) else None,
                         # 2026-10-16 (indicator aging): the report this item makes (recorded_at,
                         # reported_at, report_ref, reported_basis; all None without one).
                         "report": report_row(item),
