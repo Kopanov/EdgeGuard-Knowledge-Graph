@@ -333,6 +333,16 @@ class TestTheOtxTechniqueVerdicts:
             levels, {"ThreatActor": [], "Malware": [row(judged=False, tlp="amber")]}
         )
         assert ok is False and detail["tlp_without_cause"] == 1
+        # a green record that cites a white report raises the link: shown, left to 18e. Without a report it is a defect,
+        # and an amber level is none a record of an open ref gives
+        raised = [row(judged=False, source_refs=[w], tlp="green"),
+                  row(source_refs=[w], restricted_refs=["amber|coreideas:c"], claim_tlps=["amber|coreideas:c"], tlp="green")]  # fmt: skip
+        ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": raised, "Malware": raised[:1]})
+        assert (ok, detail["defects"], detail["raised_to_green"]) == (True, 0, 3)
+        for wrong in (row(judged=False, source_refs=["mitre_attck:S1"], tlp="green"),
+                      row(judged=False, source_refs=[w], tlp="amber")):  # fmt: skip
+            ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": [wrong], "Malware": []})
+            assert (ok, detail["tlp_without_cause"], detail["raised_to_green"]) == (False, 1, 0)
         # unjoined: a cited map ref and no stating report fails closed to the most restrictive cited level
         unjoined = row(source_refs=[g, w], joined=[], tlp="green")
         ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": [unjoined], "Malware": []})

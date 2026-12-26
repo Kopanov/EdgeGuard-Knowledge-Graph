@@ -3570,10 +3570,10 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
     claim of a ThreatActor without its ``EMPLOYS_TECHNIQUE`` or of a Malware or Tool without its
     ``IMPLEMENTS_TECHNIQUE``, ``match_type`` ``mitre_explicit``) fails every run. On an unlimited run
     (``collection_limit`` 0) the claims are judged too, as the acceptance verdicts judge them: techniques
-    with phases reach their Tactic and some phase reaches one, MITRE nodes of a label carry
-    ``uses_techniques`` claims, and the graph holds a Technique when the MITRE collector delivered. A
-    collection limit cuts the ATT&CK actors and software and leaves claims without their nodes, so a
-    limited run is judged on the links alone. Since 2026-11-30 every technique pair an OTX report states through its
+    with phases reach their Tactic and some phase reaches one (``in_tactic_verdict``: a phase whose Tactic is
+    closed in MISP is no defect), the open MITRE nodes of a label carry ``uses_techniques`` claims, and the
+    graph holds a Technique when the MITRE collector delivered. A collection limit cuts the ATT&CK actors and
+    software and leaves claims without their nodes, so a limited run is judged on the links alone. Since 2026-11-30 every technique pair an OTX report states through its
     report links has its ``EMPLOYS_TECHNIQUE`` or ``IMPLEMENTS_TECHNIQUE`` link (check 19a's count of pairs without
     their link, ``_otx_technique_pair_rows``), on every run; not judged while the graph holds no OTX report node.
     """
@@ -3583,6 +3583,7 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
         EMPLOYS_TECHNIQUE_COMPLETE_QUERY,
         IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES,
         IN_TACTIC_COMPLETE_QUERY,
+        in_tactic_verdict,
         technique_params,
     )
 
@@ -3614,7 +3615,7 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
                 f"[INV-4] IN_TACTIC: {edge_missing:,} of the {with_target:,} kill-chain phases whose Tactic exists "
                 f"have no IN_TACTIC link (e.g. {_examples(tactics)}). {recovery_links}."
             )
-        if unlimited and (tactic_missing or not with_target):
+        if unlimited and in_tactic_verdict({**tactics, "edge_missing": 0}) is False:
             violations.append(
                 f"[INV-4] tactic claims: of {techniques:,} techniques {_num(tactics, 'with_phases'):,} carry "
                 f"tactic_phases, {with_target:,} phases reach a Tactic and {tactic_missing:,} techniques with "

@@ -791,6 +791,7 @@ _SOURCE_FACT_ROWS: Dict[str, Dict[str, Any]] = {
     },
     "AS kev_facts_without_kev": {
         "kev_cves": 1808,
+        "open_kev_cves": 1808,
         "other_cves": 153310,
         "kev_cves_without_facts": 0,
         "kev_facts_without_kev": 0,
@@ -1216,15 +1217,15 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [{"type": "ON", "c": 3}]
     if "coalesce(t.attack_domain, 'enterprise') <> coalesce(tc.attack_domain, 'enterprise')" in s:
         return [_sized(s, {"judged_edges": 1024, "c": 0})]
-    if "Technique {attack_domain: 'ics'}" in s:
-        return [{"c": 0}]
+    if "AS open_without_domain" in s:
+        return [{"c": 0, "closed": 0, "open_without_domain": 0}]
     if "source_id: 'cisa_ics'" in s:
         return [{"present": False, "edges": 0}]
     if "source_id: 'malwarebazaar'" in s:
         return [{"present": False, "indicators": 0, "sha256_indicators": 0}]
     if "db.relationshipTypes" in s:
         return [{"t": t} for t in ("SOURCED_FROM", "INDICATES", "INVOLVES", "ON")]
-    if "MATCH (a:ThreatActor) WHERE ('mitre_attck' IN" in s:
+    if "MATCH (a:ThreatActor) WHERE (('mitre_attck' IN" in s:
         return [{"c": 150}]
     if "(g:Sector {name: 'global'})" in s:
         return [{"c": 0}]
@@ -1585,7 +1586,7 @@ class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
 
     def test_informational_only_while_no_mitre_actor_exists(self, vfb, monkeypatch):
         def override(st, rows):
-            if "MATCH (a:ThreatActor) WHERE ('mitre_attck' IN" in st:
+            if "MATCH (a:ThreatActor) WHERE (('mitre_attck' IN" in st:
                 return [{"c": 0}]
             if "UNWIND a.uses_malware" in st or "UNWIND a.uses_tools" in st:
                 return [{"claims": 0, "target_missing": 0, "edge_missing": 0}]
@@ -5067,6 +5068,10 @@ class TestCveAttackSourceFacts:
         rep = _run(vfb, monkeypatch, override, require_cve_source_facts=True)
         assert [c["check"] for c in rep.failed] == ["cve_kev_source_facts"]
 
+    def test_17w4_is_informational_when_no_kev_record_is_open(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS kev_facts_without_kev", open_kev_cves=0), require_cve_source_facts=True)
+        assert _check(rep, "cve_kev_source_facts")["ok"] is None and rep.failed == []
+
     def test_17w4_a_kev_fact_without_kev_always_fails(self, vfb, monkeypatch):
         rep = _run(
             vfb,
@@ -5407,6 +5412,18 @@ class TestListSourceFacts:
         assert verdict is ok, detail
         assert detail["short"] == ([] if ok else ["urlhaus.url_status"])
         assert detail["by_source"]["urlhaus"]["always_given_shares"]["edge.url_status"] == round(with_fact / edges, 4)
+
+    @pytest.mark.parametrize(
+        "closed,with_sha1,ok",
+        [(1, 59, True), (1, 58, False), (0, 59, False), (60, 0, True)],
+    )
+    def test_a_closed_edge_gives_its_node_no_value(self, vfb, closed, with_sha1, ok):
+        """A node's fact is counted on the edges that are not closed; an edge's own fact on every edge."""
+        row = {"list_source_edges": 60, "closed_edges": closed, "with_values_as_of": 60, "with_file_sha1": with_sha1}
+        verdict, detail = vfb.list_source_edge_facts_verdict({"virustotal": row})
+        assert (verdict, detail["short"]) == (ok, [] if ok else ["virustotal.file_sha1"])
+        statement = vfb.list_source_facts_statement("virustotal")
+        assert "END) AS with_file_sha1" in statement and "count(r.values_as_of) AS with_values_as_of" in statement
 
     def test_a_missing_count_fails(self, vfb, monkeypatch):
         def missing(statement, rows):

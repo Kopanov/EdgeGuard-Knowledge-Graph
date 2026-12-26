@@ -162,6 +162,11 @@ class TestExpectedLevel:
         assert link_tlp.expected_level(row, self.LEVELS, joined=["alienvault_otx:a"]) == "amber"
         assert link_tlp.expected_level(row, self.LEVELS, joined=[]) == "amber", "unjoined: the most restrictive"
         assert link_tlp.expected_level(row, self.LEVELS, joined=["alienvault_otx:w", "alienvault_otx:a"]) is None
+        # A record stricter than the report it cites raises the ref: its entry's level counts, not the report's.
+        raised = {"restricted_refs": ["amber|alienvault_otx:w", "amber|alienvault_otx:g"]}
+        assert link_tlp.expected_level(raised, self.LEVELS, joined=["alienvault_otx:w", "alienvault_otx:g"]) == "amber"
+        # An entry more open than its report's level: the report's level counts.
+        assert link_tlp.expected_level(raised, {"alienvault_otx:w": "red"}, joined=["alienvault_otx:w"]) == "red"
         # No cited ref in the map: the join is not read.
         assert link_tlp.expected_level({"source_refs": ["alienvault_otx:w"]}, self.LEVELS, joined=[]) is None
 

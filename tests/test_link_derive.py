@@ -454,9 +454,10 @@ def test_expected_level_equals_the_derive_with_a_map_from_the_assertions():
 
 def test_the_derive_is_never_more_open_than_expected_level_with_a_lower_map():
     """0.4.4.4 (2): with any map at or below the R key levels the derive's ``tlp`` is never more open than
-    ``expected_level``'s (so 18c on a compiled kind flags only ``too_open``)."""
+    ``expected_level``'s, and it is stricter in one case only: a green record raised a white report, which the link's
+    lists do not say (18c counts it as ``raised_to_green`` and leaves it to 18e)."""
     rng = random.Random(SEED + 7)
-    more_open, closer = 0, 0
+    more_open, stricter = 0, set()
     for kind, assertions, _r in random_sets():
         out = link_tlp.derive(assertions, kind)
         kl = key_levels(assertions)
@@ -469,9 +470,10 @@ def test_the_derive_is_never_more_open_than_expected_level_with_a_lower_map():
         expected = link_tlp.expected_level(out, lower, joined)
         if _open_rank(out["tlp"]) < _open_rank(expected):
             more_open += 1
-        closer += int(_open_rank(out["tlp"]) > _open_rank(expected))
+        if _open_rank(out["tlp"]) > _open_rank(expected):
+            stricter.add((out["tlp"], expected))
     assert more_open == 0
-    assert closer > 0, "the lower maps never made expected_level more open: the test judged nothing"
+    assert stricter == {("green", None)}
 
 
 def test_the_join_condition_is_the_derives():

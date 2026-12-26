@@ -61,6 +61,8 @@ __all__ = [
     "fact_identity",
     "fact_inputs",
     "fact_prefix",
+    "cypher_closed_from",
+    "cypher_edge_closed",
     "cypher_edge_open",
     "cypher_entries_of_form",
     "cypher_entry_closed",
@@ -343,6 +345,26 @@ def cypher_fed_by(node: str, feed: str) -> str:
     return (
         f"({feed} IN coalesce([] + {node}.source, []) OR EXISTS {{ MATCH ({node})-[_fe:SOURCED_FROM]->(_fs:Source) "
         f"WHERE _fs.source_id = {feed} AND _fe.record_tlps IS NOT NULL }})"
+    )
+
+
+def cypher_edge_closed(rel: str) -> str:
+    """Cypher boolean (2026-12-26): whether the item edge *rel* has record entries and none is open at its own level, so
+    the node takes no value of them (``node_view``, class G). Read from the text of the entries (``encode``). Not the
+    opposite of ``cypher_edge_open``, which asks for every record; false without entries."""
+    named = " OR ".join(f'_cf_t CONTAINS \'"l":"{level}"\'' for level in sorted(PUBLIC_TLP))
+    entries = f"coalesce({rel}.{RECORD_TLPS}, [])"
+    return f"(size({entries}) > 0 AND none(_cf_t IN {entries} WHERE {named}))"
+
+
+def cypher_closed_from(node: str, feed: str) -> str:
+    """Cypher boolean (2026-12-26): whether the feed *feed* (a Cypher expression) has records of the node *node* and none
+    of them is open (``cypher_edge_closed``). The node then holds none of the values the feed gave it, so a check that
+    expects them leaves the node out. Never read from the node's own ``source``: a node that only lost that list is not
+    closed."""
+    return (
+        f"EXISTS {{ MATCH ({node})-[_cf_e:SOURCED_FROM]->(_cf_s:Source) WHERE _cf_s.source_id = {feed} "
+        f"AND {cypher_edge_closed('_cf_e')} }}"
     )
 
 
