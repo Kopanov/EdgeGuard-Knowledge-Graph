@@ -1289,13 +1289,14 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         _write(
             sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted), change.events
         )
-        pre, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
+        pre = hist.own_links(raw_driver, kinds)
         visit = _visit(sync, client, raw_driver, kinds)
         written = hist.written_starts(raw_driver, sync._run_start, kinds)
         fault = _fault(rng, hist.FAULTS, _one_of(rng, drawn), target)
         ok, results = _settle(sync, client, monkeypatch, fault, settle_kinds)
         _count(name, fault, results, ok, n)
-        post = hist.own_links(raw_driver, kinds)
+        # 2026-12-26: read after the settle, which first gives each open node the values of its open records only.
+        post, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
         # A finding's change waits for the build: until then the link by its old CVE id may stay.
         held = {
             k: pairs | {pair for pair in post[k] if renamed & set(pair)}
@@ -1378,8 +1379,10 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             MIXED_LINKED.setdefault(n, set()).update(k for k, kind in hist.NAMES.items() if post[kind])
     for what in gap13:
         GAP13.setdefault(name, {}).setdefault(what, set()).add(n)
-    # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0.
+    # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0. It starts with
+    # a sync that finds nothing new, as the run after a failed one does (2026-12-26).
     hist.clean_settings(monkeypatch)
+    assert _settle(_misp(inputs).attach(_sync(client)), client, monkeypatch, None, settle_kinds)[0], "the clean settle"
     assert all(r.ok for r in hist.build(client, kinds)), "the clean build"
     incremental = hist.own_links(raw_driver, kinds)
     assert hist.differing(incremental, hist.fresh_links(client, kinds)) == {}, "incremental equals the fresh value"
@@ -1396,12 +1399,14 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         # differs by design; 18e = 0 above is the class's assertion.
         return
     nodes = _nodes(raw_driver)
-    # Incremental equals fresh: the final inputs written once (attributes in a shuffled order), the kinds built once
-    # in a shuffled order.
+    # Incremental equals fresh: the final inputs written once (attributes in a shuffled order) and settled, the kinds
+    # built once in a shuffled order.
     _reset(raw_driver)
     attrs = sorted(inputs.attrs)
     rng.shuffle(attrs)
-    _write(_sync(client), raw_driver, inputs, attrs, sorted(inputs.pulses), [])
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, attrs, sorted(inputs.pulses), [])
+    assert _settle(sync, client, monkeypatch, None, settle_kinds)[0], "the fresh graph's settle"
     for pair in inputs.partners:
         _write_partner(raw_driver, pair)
     order = list(kinds)

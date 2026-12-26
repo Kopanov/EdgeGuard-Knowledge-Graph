@@ -675,8 +675,8 @@ def test_links_to_a_source_that_no_sync_wrote_ask_misp_once(sync, raw_driver, mi
                 s=source,
                 tlp=tlp,
             ).consume()
-    sync()
-    assert _node(raw_driver)[link_records.VALUES_LEFT_OUT] == [""]
+    sync(OTHER)
+    assert _node(raw_driver)[link_records.VALUES_LEFT_OUT] == [""] and misp.asked
     misp.asked.clear()
     sync()
     node = _node(raw_driver)
@@ -744,7 +744,7 @@ def test_the_aging_job_leaves_a_retired_indicator_without_values_retired(
         misp.down = True
     else:
         misp.put([(_event(81), [])])
-    sync(reports=[AMBER], ok=fault != "down")
+    sync(reports=[AMBER], ok=fault != "down", lost=int(fault == "deleted"))
     enrichment_jobs.decay_ioc_confidence(client)
     node = _node(raw_driver)
     assert "last_reported_at" not in node and (node["active"], node["retired_by"]) == (False, "decay")
