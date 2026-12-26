@@ -29,7 +29,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -5988,6 +5988,9 @@ class MISPToNeo4jSync:
         second failure is raised (``RunStartUnreadable``, the error type only): ``run`` then ends the run before it
         fetches any event, so no record is written that no settle would carry to its links.
 
+        The settle starts from the first run since the last settle that succeeded, when that is earlier
+        (``link_compiler.open_settle``, 2026-12-26): what a run wrote that ended before its settle is visited too.
+
         A client that is no ``Neo4jClient`` (a test double) gives None when it has no strict reads or its read fails
         (WARNING): the settle then compiles nothing, or fails at its touched read (``[LINK-TLP-FAILED] stage=touched``)
         and closes nothing."""
@@ -6002,7 +6005,7 @@ class MISPToNeo4jSync:
                 return None
         for attempt in (1, 2):
             try:
-                return link_compiler.read_run_start(neo4j)
+                return link_compiler.open_settle(neo4j, link_compiler.read_run_start(neo4j))
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
                     raise RunStartUnreadable(type(exc).__name__) from None
@@ -6118,7 +6121,7 @@ class MISPToNeo4jSync:
         3. Compile the compiled kinds (``_settle_compiled_kinds``, ``link_compiler.settle_kinds``), each over its
            visit set, in build order; a kind that fails does not stop the next.
         4. Stamp the changed nodes and every node without a stamp (``stamp_link_tlp_settled``), only when every type
-           was settled and every compiled kind succeeded.
+           was settled and every compiled kind succeeded, and note that no settle is due (``close_settle``, 2026-12-26).
 
         A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
         again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. A failed read of
@@ -6217,6 +6220,8 @@ class MISPToNeo4jSync:
             return
         try:
             neo4j.stamp_link_tlp_settled(changed)
+            if isinstance(neo4j, neo4j_client_module.Neo4jClient):
+                link_compiler.close_settle(neo4j)
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("stamp", type(exc).__name__)
 
@@ -6237,7 +6242,9 @@ class MISPToNeo4jSync:
         changed refs could not be read, every report ref above white and the missing refs) and, as the report refs
         whose own links are visited, *changed* (the refs whose level changed, or what stands in for them), the missing
         refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); the refs of the reports whose
-        node the run created or deleted (``_report_nodes_changed``, 2026-12-23) join *refs*; input health from this run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
+        node the run created or deleted (``_report_nodes_changed``, 2026-12-23), and of those a run created that ended
+        before its settle (``link_tlp.UNSTAMPED_QUERY``, 2026-12-26), join *refs*; input health from this run's report
+        phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
         ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
         written, deleted or closed per kind (``link_tlp.kind_label``). A Neo4j client without strict reads (a test double) compiles
         nothing."""
@@ -6245,7 +6252,15 @@ class MISPToNeo4jSync:
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
             return {}
-        refs = sorted(set(refs) | set(self.__dict__.get("_report_nodes_changed") or ()))
+        made = set(self.__dict__.get("_report_nodes_changed") or ())
+        unstamped_ok = True
+        if isinstance(neo4j, neo4j_client_module.Neo4jClient):
+            try:
+                made |= {str(row["record_ref"]) for row in neo4j.run_strict(link_tlp.UNSTAMPED_QUERY, {})}
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                self._link_tlp_failed("levels", type(exc).__name__)
+                unstamped_ok = False
+        refs = sorted(set(refs) | made)
         # The missing refs (in *refs*) too: a report deleted outside this run's memory leaves own links that cite it.
         report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
         try:
@@ -6290,6 +6305,8 @@ class MISPToNeo4jSync:
             if not kind_result.ok:
                 self._compiled_settle_ok = False
                 self._link_tlp_failed("compile", "/".join(kind_result.failed) or "failed", kind_result.kind)
+        if not unstamped_ok:
+            self._compiled_settle_ok = False
         stats["link_compile_touched"] = result.touched
         stats["link_compile_visited"] = result.visited
         stats["link_compile_kinds"] = len(result.results)
@@ -6391,9 +6408,13 @@ class MISPToNeo4jSync:
                     continue
                 try:
                     read, lost, names = self._write_open_records(label, {node: by_id[node] for node in batch}, events)
-                    records, missing = records + read, missing + lost
+                    records, missing = records + read, missing + sum(map(len, lost.values()))
                     given = [
-                        {"id": node, "names": sorted(names.get(node, ())), "left": sorted(set(by_id[node]["left"]))}
+                        {
+                            "id": node,
+                            "names": sorted(names.get(node, ())),
+                            "left": sorted({*by_id[node]["left"], *lost.get(node, ())}),
+                        }
                         for node in batch
                     ]
                     neo4j.run_strict(node_view.rebuilt_statement(label), {"nv_rows": given})
@@ -6419,27 +6440,41 @@ class MISPToNeo4jSync:
 
     def _write_open_records(
         self, label: str, nodes: Mapping[str, Mapping[str, Any]], events: Dict[str, Dict[str, Any]]
-    ) -> Tuple[int, int, Dict[str, Set[str]]]:
+    ) -> Tuple[int, Dict[str, Set[str]], Dict[str, Set[str]]]:
         """Read the records of *nodes* (rows of ``node_view.mixed_statement`` by id) from MISP by their attribute uuids
         and write them on their nodes, event by event in the order of a full sync; first those of the names folded into an
         actor or malware, whose single values its own records then replace, as the merge keeps the canonical's. *events*
-        keeps the event metadata read. Returns the records read, those not found (MISP returned none, or one that is of
-        another object now: the next sync that reads its event moves it) and, per node, the folded names an open record
-        gives. The run's counts stay what they were: these attributes were counted when their events were synced."""
+        keeps the event metadata read. A record the search does not give is looked for in its event
+        (``_attributes_of_event``). Returns the records read and, per node, those not found (MISP returned none, or one
+        that is of another object or cites other reports now: the next sync that reads its event judges it) and the
+        folded names an open record gives. The run's counts stay what they were: these attributes were counted when their
+        events were synced."""
         wanted: Dict[str, str] = {}
-        missing = 0
+        cited: Dict[str, Set[str]] = {}
+        event_of: Dict[str, str] = {}
+        lost: Dict[str, Set[str]] = {}
         for node_id, row in nodes.items():
             for record in row["records"]:
-                if link_records.is_uuid_key(str(record.get("a") or "")):
-                    wanted[str(record["a"])] = node_id
-                else:
-                    missing += 1
+                key = str(record.get("a") or "")
+                if not link_records.is_uuid_key(key):
+                    lost.setdefault("", set()).add(key)  # MISP cannot be asked for it: counted, on no node's list
+                    continue
+                lost.setdefault(node_id, set()).add(key)
+                wanted[key] = node_id
+                cited[key] = {str(ref) for ref in record.get("r") or ()}
+                event_of[key] = str(record.get("e") or "")
         attributes: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for batch in _batches(sorted(wanted), OPEN_VALUES_MISP_BATCH):
             for attr in self._fetch_attributes_by_uuid(batch):
                 key = str(attr.get("uuid") or "").lower()
                 if key in wanted:
                     attributes.setdefault(str(attr.get("event_id") or ""), {})[key] = attr
+        unanswered: Dict[str, Set[str]] = {}
+        for key in wanted.keys() - {key for rows in attributes.values() for key in rows}:
+            unanswered.setdefault(event_of[key], set()).add(key)
+        for event_id in sorted(unanswered.keys() - {""}, key=_numeric_key):
+            for key, attr in self._attributes_of_event(event_id, unanswered[event_id], events).items():
+                attributes.setdefault(event_id, {})[key] = attr
         for event_id in attributes:
             event = events.get(event_id) or self._event_metadata(event_id)
             if event is None:
@@ -6459,7 +6494,10 @@ class MISPToNeo4jSync:
                     item = self.parse_attribute(attr, events[event_id])
                     if item is None or not self._is_of_node(label, item, nodes[wanted[key]]):
                         continue
+                    if {str(ref) for ref in item["records"][0].get("r") or ()} != cited[key]:
+                        continue
                     found += 1
+                    lost[wanted[key]].discard(key)
                     if node_view.values_open(item):
                         items.append(item)
                 of_names: List[Dict[str, Any]] = []
@@ -6486,7 +6524,7 @@ class MISPToNeo4jSync:
                 (self.__dict__.get("_otx_gate_notes") or {}).pop(event_id, None)
             self.stats.clear()
             self.stats.update(counts)
-        return found, missing + len(wanted) - found, names
+        return found, lost, names
 
     def _write_all(self, label: str, batches: Iterable[List[Dict[str, Any]]]) -> None:
         for items in batches:
@@ -6515,6 +6553,27 @@ class MISPToNeo4jSync:
             item["name"] = node["name"]
             item["aliases"] = [*(item.get("aliases") or []), own]
         return own
+
+    def _attributes_of_event(
+        self, event_id: str, uuids: Collection[str], events: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, Dict[str, Any]]:
+        """The attributes *uuids* of the event *event_id*, by uuid, as the sync reads a whole event, for those a search by
+        uuid did not give: MISP takes rows out of that answer (Allowedlist entries, the sync account's default search
+        filters) which the event itself lists. None of an event the sync reads by search too (above
+        ``EDGEGUARD_MISP_PAGED_FETCH_ABOVE`` attributes, or one MISP cannot give whole) or that is gone."""
+        event = events.get(event_id) or self._event_metadata(event_id)
+        if event is None:
+            return {}
+        events[event_id] = event
+        paged_above = _paged_fetch_above()
+        if paged_above > 0 and int(event.get("attribute_count") or 0) > paged_above:
+            return {}
+        try:
+            whole = self.fetch_event_details(event_id) or {}
+        except MispTransientServerError:
+            return {}
+        rows = {str(a.get("uuid") or "").lower(): a for a in coerce_misp_attribute_list(whole.get("Attribute"))}
+        return {uuid: rows[uuid] for uuid in uuids if uuid in rows and not rows[uuid].get("deleted")}
 
     def _fetch_attributes_by_uuid(self, uuids: List[str]) -> List[Dict[str, Any]]:
         """The live attributes *uuids* of MISP (``POST /attributes/restSearch``), with their tags and ``event_id``."""

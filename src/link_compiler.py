@@ -66,6 +66,9 @@ __all__ = [
     "STAT_KEYS",
     "CompileResult",
     "RUN_START_QUERY",
+    "SETTLE_DONE_QUERY",
+    "SETTLE_DUE_SINCE",
+    "SETTLE_OPEN_QUERY",
     "SettleResult",
     "Touched",
     "Generator",
@@ -87,6 +90,8 @@ __all__ = [
     "own_count_statement",
     "plan_statement",
     "read_run_start",
+    "open_settle",
+    "close_settle",
     "read_touched",
     "record_step_stats",
     "register",
@@ -1206,6 +1211,16 @@ def fail_kind(
 # The run start on Neo4j's clock (0.7.2, O-D30): the sync reads it when it starts, so it compares with the
 # ``updated_at`` and ``first_imported_at`` its writers set with ``datetime()``.
 RUN_START_QUERY = "RETURN datetime() AS now"
+# 2026-12-26: since when no settle has succeeded, on the ``Source`` node ``misp``: a run sets it to its start when it is not
+# set, a settle that succeeded takes it off. A run that was killed or failed before its settle wrote (a deleted record, a
+# rebuilt value) what only a settle carries on, and the next run may find no change of its own there: its settle therefore
+# starts from this time, not from its own start.
+SETTLE_DUE_SINCE = "settle_due_since"
+_SETTLE_NODE = 'MATCH (s:Source {source_id: "misp"}) '
+SETTLE_OPEN_QUERY = (
+    f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = coalesce(s.{SETTLE_DUE_SINCE}, $now) RETURN s.{SETTLE_DUE_SINCE} AS now"
+)
+SETTLE_DONE_QUERY = f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = null RETURN count(s) AS nodes"
 # Element ids per statement of the visit-set reads.
 VISIT_BATCH_SIZE = 5000
 
@@ -1219,10 +1234,26 @@ def read_run_start(client: Any) -> Any:
     rows = _run(client, RUN_START_QUERY, {})
     if not rows or rows[0].get("now") is None:
         raise RuntimeError("no row")
-    now = rows[0]["now"]
+    return _fixed_offset(rows[0]["now"])
+
+
+def _fixed_offset(now: Any) -> Any:
     if getattr(now, "tzinfo", None) is not None and callable(getattr(now, "astimezone", None)):
         now = now.astimezone(_dt.timezone.utc)
     return now
+
+
+def open_settle(client: Any, run_start: Any) -> Any:
+    """Note on the graph that a settle is due (``SETTLE_DUE_SINCE``) and return the time it starts from: *run_start*, or
+    the start of the first run since the last settle that succeeded. Raises when it cannot be written. A graph without
+    the ``Source`` node holds no record yet: *run_start*."""
+    rows = _run(client, SETTLE_OPEN_QUERY, {"now": run_start})
+    return _fixed_offset(rows[0]["now"]) if rows else run_start
+
+
+def close_settle(client: Any) -> None:
+    """The settle of this run succeeded: none is due."""
+    _run(client, SETTLE_DONE_QUERY, {})
 
 
 @dataclass(frozen=True)

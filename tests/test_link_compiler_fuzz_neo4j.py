@@ -128,6 +128,7 @@ for _p in (ROOT / "src", TESTS):
         sys.path.insert(0, str(_p))
 
 import link_compiler_history as hist  # noqa: E402
+from fake_misp import FakeMisp  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import link_compiler as lc  # noqa: E402
@@ -911,12 +912,22 @@ def client(raw_driver, monkeypatch):
 
 
 def _sync(client) -> rm.MISPToNeo4jSync:
-    """A sync of one run: its run start read first, as ``run()`` reads it."""
-    sync = rm.MISPToNeo4jSync(neo4j_client=client)
+    """A sync of one run: its run start read first, as ``run()`` reads it. Its MISP is empty until ``_write`` or the test
+    gives it one (``_misp``)."""
+    sync = FakeMisp().attach(rm.MISPToNeo4jSync(neo4j_client=client))
     sync.neo4j = client
     sync.stats.update(rm._report_phase_stats())
     sync._run_start = sync._read_run_start()
     return sync
+
+
+def _misp(inputs: Inputs) -> FakeMisp:
+    """The MISP that holds *inputs* (2026-12-26): the settle reads the open records of a node again when another closed."""
+    events: Dict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
+    for uuid in sorted(inputs.attrs):
+        attr = inputs.attrs[uuid]
+        events.setdefault(attr.event, (_event(attr), []))[1].append(attr.misp())
+    return FakeMisp(*events.values())
 
 
 REPORT_EVENT = "290"  # the MISP event of every fuzz report
@@ -929,7 +940,7 @@ def _write(
     phase's link pass over them (``_run_report_link_pass``) and its reconcile (``_reconcile_reports``: the event lists
     every pulse but the deleted ones), then the retraction (``_retract_records``) over the events of *attrs* and
     *events*. The phase notes the refs it relinked or deleted itself."""
-    client = sync.neo4j
+    client = _misp(inputs).attach(sync).neo4j
     sync._record_writes = client.note_record_writes()
     _write_findings(driver, inputs)
     _write_advisories(driver, inputs)
@@ -2969,7 +2980,7 @@ def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monk
     bad = "{not json" if how == "{not json" else _not_of_the_form(entry, how)
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [bad])
     attrs = [_add(inputs, "otx_ind", d, "white", {"pulse_id": p2}) for d in DOMAINS[:3]]
-    sync = _sync(client)
+    sync = _misp(inputs).attach(_sync(client))
     items = [sync.parse_attribute(a.misp(), _event(a)) for a in attrs]
     with caplog.at_level(logging.ERROR):
         sync.sync_to_neo4j(rm._dedupe_parsed_items(items))

@@ -74,6 +74,7 @@ def sync(client, raw_driver, run, misp):  # noqa: F811
         reports: Sequence[Tuple[str, str, str]] = (),
         no_report: Sequence[str] = (),
         ok: bool = True,
+        lost: int = 0,
         **kw: Any,
     ) -> Dict[str, Any]:
         misp.put(events)
@@ -94,18 +95,20 @@ def sync(client, raw_driver, run, misp):  # noqa: F811
         assert (int(s.stats.get("link_tlp_errors", 0) or 0) == 0) is ok
         _label_all(raw_driver)
         if ok:
-            _holds(client)
+            _holds(client, lost)
         return s.stats
 
     return go
 
 
-def _holds(client) -> None:  # noqa: F811
-    """Acceptance check 18g on every label, and a second node compile that finds nothing to write."""
+def _holds(client, lost: int = 0) -> None:  # noqa: F811
+    """Acceptance check 18g on every label, and a second node compile that finds nothing to write. *lost*: the indicators
+    with an open record that MISP did not give, which the check names until it does."""
     levels = client.read_link_levels()
     for label in node_view.NODE_LABELS:
         (row,) = client.run_strict(node_view.check_statement(label), node_view.view_params(label, levels))
-        assert (row["defects"], row["restricted_open"], row["fields"]) == (0, 0, {}), (label, row)
+        fields = {link_records.VALUES_LEFT_OUT: lost} if lost and label == "Indicator" else {}
+        assert (row["defects"], row["restricted_open"], row["fields"]) == (len(fields), 0, fields), (label, row)
     assert node_view.compile_nodes(client, levels).total("written") == 0
 
 
@@ -296,7 +299,7 @@ def test_a_record_that_misp_gives_another_value_meanwhile_is_left_to_the_next_sy
     sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
     misp.put([(_event(81), [dict(FOX_ROW, value="moved.it.example")])])
     with caplog.at_level(logging.WARNING):
-        sync(reports=[AMBER])
+        sync(reports=[AMBER], lost=1)
     assert "1 more not found there" in caplog.text
     assert [n["value"] for n in _nodes(raw_driver).values() if "value" in n] == [V]
     sync((_event(81), [dict(FOX_ROW, value="moved.it.example")]))
@@ -452,7 +455,7 @@ def test_a_record_deleted_while_the_run_goes_on_ends_without_values_and_without_
     sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
     misp.put([(_event(81), [])])
     with caplog.at_level(logging.WARNING):
-        stats = sync(reports=[AMBER])
+        stats = sync(reports=[AMBER], lost=1)
     assert stats["open_values_nodes"] == 1 and "values from 0 open record(s) of MISP; 1 more" in caplog.text
     node = _node(raw_driver)
     assert link_records.VALUES_STALE not in node and "malware_family" not in node and "targeted_countries" not in node
@@ -511,7 +514,7 @@ def test_a_record_left_out_that_cites_another_report_gives_its_values_again(sync
     assert _differences(updated, _nodes(raw_driver)) == {}
 
 
-def _killed(sync, monkeypatch, **kw: Any) -> None:
+def _killed(sync, monkeypatch, events: Sequence[Any] = (), **kw: Any) -> None:
     """A run that ends after its report phase, before the settle rebuilds a value."""
     with monkeypatch.context() as m:
 
@@ -519,7 +522,7 @@ def _killed(sync, monkeypatch, **kw: Any) -> None:
             raise ConnectionError("gone")
 
         m.setattr(rm.link_compiler, "read_touched", gone)
-        sync(ok=False, **kw)
+        sync(*events, ok=False, **kw)
 
 
 def test_a_report_that_came_in_a_run_that_failed_brings_the_values_back_in_the_next(
@@ -548,6 +551,152 @@ def test_a_report_that_went_in_a_run_that_failed_takes_the_values_with_it_in_the
     sync()
     node = _node(raw_driver)
     assert "targeted_countries" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(3)]
+
+
+def test_a_run_killed_after_the_rebuild_leaves_no_node_open_that_only_a_closed_record_gives(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """The run took the deleted record off and gave the node its values again; it ends before the compile. The next run
+    reads nothing new of the node: it visits what was written since the last settle that succeeded."""
+    due = "MATCH (s:Source {source_id: 'misp'}) RETURN s.settle_due_since AS due"
+    sync(OTHER, (_event(83), [_pulse(tag="amber")]), reports=[WHITE])
+    with raw_driver.session() as session:
+        assert session.run(due).single()["due"] is None, "the settle succeeded"
+    with monkeypatch.context() as m:
+
+        def gone(*a: Any, **k: Any) -> Any:
+            raise KeyboardInterrupt
+
+        m.setattr(rm.link_compiler, "_compile_nodes", gone)
+        with pytest.raises(KeyboardInterrupt):
+            sync((_event(81), []))
+    node = _node(raw_driver)
+    assert node["tlp"] == "white" and link_records.VALUES_STALE not in node, "as the killed run left it"
+    with raw_driver.session() as session:
+        assert session.run(due).single()["due"] is not None
+    sync()
+    node = _node(raw_driver)
+    assert (node["tlp"], node["source"]) == ("amber", []) and "malware_family" not in node
+    with raw_driver.session() as session:
+        assert session.run(due).single()["due"] is None
+
+
+def test_a_build_after_a_killed_run_opens_a_node_without_the_values_of_its_closed_record(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """No record kept the node open: it holds what its record gives until the report opens. An open record comes in a run
+    that ends before its settle, and a build by hand opens the node."""
+    sync((_event(83), [_pulse()]), reports=[AMBER])
+    assert _node(raw_driver)["targeted_countries"] == ["Atlantis"] and _node(raw_driver)["tlp"] == "amber"
+    _killed(sync, monkeypatch, events=[OTHER])
+    levels = client.read_link_levels()
+    assert node_view.compile_nodes(client, levels).ok
+    node = _node(raw_driver)
+    assert node["tlp"] == "white" and "targeted_countries" not in node and node[link_records.VALUES_STALE] is True
+    assert node_view.compile_nodes(client, levels).total("written") == 0
+    sync()
+    node = _node(raw_driver)
+    assert (node["malware_family"], node["source"]) == ("foxfam", [FOX]) and "targeted_countries" not in node
+    assert node[link_records.VALUES_LEFT_OUT] == [_uuid(3)] and link_records.VALUES_STALE not in node
+
+
+def test_a_report_made_in_a_run_that_failed_opens_the_nodes_that_cite_it_in_the_next(
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+):
+    """Two pulses: one amber, one without a report node yet. No record is open, so the node has no list."""
+    second = dict(
+        _pulse(n=4), comment=_pulse(n=4)["comment"].replace(OPEN_PULSE, SECOND_PULSE).replace("Atlantis", "Oz")
+    )
+    sync((_event(83), [_pulse()]), (_event(84), [second]), reports=[AMBER])
+    assert _node(raw_driver)["tlp"] == "amber"
+    _killed(sync, monkeypatch, reports=[(SECOND_PULSE, "white", "T1566")])
+    sync()
+    node = _node(raw_driver)
+    assert (node["tlp"], node["targeted_countries"]) == ("white", ["Oz"])
+
+
+def test_an_open_record_misp_did_not_give_is_asked_for_again(sync, raw_driver, misp, monkeypatch):  # noqa: F811
+    sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
+    misp.filtered = {_uuid(1)}
+    with monkeypatch.context() as m:
+        m.setattr(misp, "view", lambda event_id: None)
+        sync(reports=[AMBER], lost=1)
+    node = _node(raw_driver)
+    assert "malware_family" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(1), _uuid(3)]
+    sync()
+    node = _node(raw_driver)
+    assert node["malware_family"] == "foxfam" and node[link_records.VALUES_LEFT_OUT] == [_uuid(3)]
+
+
+def test_a_record_misp_leaves_out_of_every_search_is_read_from_its_event(sync, raw_driver, misp):  # noqa: F811
+    """An Allowedlist entry of MISP, or a search filter of the sync account: the event lists the attribute, a search does not."""
+    sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
+    misp.filtered = {_uuid(1)}
+    sync(reports=[AMBER])
+    node = _node(raw_driver)
+    assert node["malware_family"] == "foxfam" and node[link_records.VALUES_LEFT_OUT] == [_uuid(3)]
+    assert misp.viewed == ["81"]
+    sync()
+    assert misp.viewed == ["81"], "a node whose list is right is not read again"
+
+
+def test_a_record_that_cites_another_report_meanwhile_gives_nothing_before_its_event_is_read(sync, raw_driver, misp):  # noqa: F811
+    """Edited in MISP after the run read its event: the levels the run judged it by are not those of what it cites now."""
+    second = (SECOND_PULSE, "white", "T1566")
+    also_open = dict(_pulse(n=4), comment=_pulse(n=4)["comment"].replace(OPEN_PULSE, SECOND_PULSE))
+    sync(OTHER, (_event(83), [_pulse()]), (_event(84), [also_open]), reports=[WHITE, second])
+    edited = dict(_pulse(n=4), comment=_pulse(n=4)["comment"].replace("Atlantis", "Lemuria"))
+    misp.put([(_event(84), [edited])])
+    sync(reports=[AMBER], lost=1)
+    node = _node(raw_driver)
+    assert node["tlp"] == "white" and "targeted_countries" not in node and node["malware_family"] == "foxfam"
+    sync((_event(84), [edited]))
+    node = _node(raw_driver)
+    assert "targeted_countries" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(3), _uuid(4)]
+
+
+def test_links_to_a_source_that_no_sync_wrote_ask_misp_once(sync, raw_driver, misp):  # noqa: F811
+    """A partner's own ``SOURCED_FROM`` links stand beside EdgeGuard's, without record entries. The amber one is a closed
+    record without an attribute: the node gets its values from the open record once, and the list names it as empty."""
+    sync(OTHER)
+    with raw_driver.session() as session:
+        for source, tlp in (("partner_a", "white"), ("partner_b", "amber")):
+            session.run(
+                f"MATCH (n:Indicator {{value: $v}}) MERGE (s:Source:{LABEL} {{source_id: $s}}) "
+                "CREATE (n)-[:SOURCED_FROM {tlp: $tlp}]->(s)",
+                v=V,
+                s=source,
+                tlp=tlp,
+            ).consume()
+    sync()
+    assert _node(raw_driver)[link_records.VALUES_LEFT_OUT] == [""]
+    misp.asked.clear()
+    sync()
+    node = _node(raw_driver)
+    assert misp.asked == [] and node["malware_family"] == "foxfam" and node[link_records.VALUES_LEFT_OUT] == [""]
+
+
+def test_an_entry_no_read_understands_is_a_closed_record(sync, raw_driver):  # noqa: F811
+    """What the record of a damaged entry gave cannot be told from it: the node keeps the values of the readable ones."""
+    sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])
+    assert _node(raw_driver)["targeted_countries"] == ["Atlantis"]
+    with raw_driver.session() as session:
+        session.run(
+            "MATCH (:Indicator {value: $v})-[r:SOURCED_FROM]->(:Source {source_id: $s}) SET r.record_tlps = ['{not json']",
+            v=V,
+            s=OTX,
+        ).consume()
+    sync(OTHER)
+    node = _node(raw_driver)
+    assert (node["tlp"], node["malware_family"]) == ("white", "foxfam") and "targeted_countries" not in node
+    assert node[link_records.VALUES_LEFT_OUT] == [""]
 
 
 def test_a_sync_without_a_change_writes_no_node_whose_report_is_missing(sync, raw_driver, misp):  # noqa: F811

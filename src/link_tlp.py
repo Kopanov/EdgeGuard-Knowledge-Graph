@@ -865,6 +865,15 @@ CHANGED_QUERY = "\nUNION ALL\n".join(
 )
 
 
+# 2026-12-26: the EdgeGuard report nodes without a stamp, made since the last settle that succeeded: this run's, and those of
+# a run that ended before its settle. The nodes whose records cite one are visited (its ref read a missing report's level).
+UNSTAMPED_QUERY = "\nUNION ALL\n".join(
+    f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND n.edgeguard_managed = true AND n.link_tlp_settled IS NULL "
+    "RETURN n.record_ref AS record_ref"
+    for label in sorted(set(REPORT_LABELS.values()))
+)
+
+
 def feed_refs_exist_query(feed: str) -> str:
     """Whether *feed* has a ref on a ``SOURCED_FROM`` edge of the graph's items (report nodes left out): a report
     feed without report nodes is reported (``[LINK-TLP-NO-REPORT-NODES]``) only when it has refs whose links keep

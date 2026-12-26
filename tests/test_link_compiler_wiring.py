@@ -807,7 +807,8 @@ class TestTheRunStartIsAnOffsetValue:
 class TestTheRunStartIsReadBeforeAnyEvent:
     """``run`` reads the run start on Neo4j's clock before it fetches an event; a failed read is read once more, and
     when that fails too the run ends there (ERROR ``[LINK-TLP-FAILED] stage=run_start <type>``, the run fails), so no
-    record is written that no settle would carry to its links. A test double that is no ``Neo4jClient`` keeps None."""
+    record is written that no settle would carry to its links. The settle starts from the first run since the last settle
+    that succeeded (``link_compiler.open_settle``, 2026-12-26). A test double that is no ``Neo4jClient`` keeps None."""
 
     @staticmethod
     def _sync(monkeypatch, client):
@@ -845,6 +846,9 @@ class TestTheRunStartIsReadBeforeAnyEvent:
             if query in left_out:
                 assert reads["n"] > fails, "read after the run start"
                 return []
+            if query == lc.SETTLE_OPEN_QUERY:
+                assert params == {"now": dt.datetime(2026, 12, 19, tzinfo=dt.timezone.utc)}
+                return [{"now": dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)}]
             assert query == lc.RUN_START_QUERY
             reads["n"] += 1
             if reads["n"] <= fails:
@@ -871,7 +875,8 @@ class TestTheRunStartIsReadBeforeAnyEvent:
         sync, fetched = self._sync(monkeypatch, client)
         sync.run(incremental=False)
         assert reads["n"] == 2 and fetched == [None], "the events are fetched"
-        assert sync._run_start is not None and "stage=run_start" not in caplog.text
+        assert sync._run_start.day == 18, "an earlier run ended before its settle"
+        assert "stage=run_start" not in caplog.text
 
     def test_a_test_double_keeps_none(self, monkeypatch, caplog):
         from unittest.mock import MagicMock
