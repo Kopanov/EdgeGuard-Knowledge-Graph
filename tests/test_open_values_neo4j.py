@@ -819,9 +819,9 @@ def test_a_record_that_cites_another_report_meanwhile_gives_nothing_before_its_e
     assert "targeted_countries" not in node and node[link_records.VALUES_LEFT_OUT] == [_uuid(3), _uuid(4)]
 
 
-def test_links_to_a_source_that_no_sync_wrote_ask_misp_once(sync, raw_driver, misp):  # noqa: F811
-    """A partner's own ``SOURCED_FROM`` links stand beside EdgeGuard's, without record entries. The amber one is a closed
-    record without an attribute: the node gets its values from the open record once, and the list names it as empty."""
+def test_links_to_a_source_that_no_sync_wrote_ask_misp_for_nothing(sync, raw_driver, misp):  # noqa: F811
+    """A partner's own ``SOURCED_FROM`` links stand beside EdgeGuard's, without record entries: no records of EdgeGuard's,
+    so nothing of the node is rebuilt, whatever their level."""
     sync(OTHER)
     with raw_driver.session() as session:
         for source, tlp in (("partner_a", "white"), ("partner_b", "amber")):
@@ -832,12 +832,11 @@ def test_links_to_a_source_that_no_sync_wrote_ask_misp_once(sync, raw_driver, mi
                 s=source,
                 tlp=tlp,
             ).consume()
-    sync(OTHER)
-    assert _node(raw_driver)[link_records.VALUES_LEFT_OUT] == [""] and misp.asked
     misp.asked.clear()
-    sync()
-    node = _node(raw_driver)
-    assert misp.asked == [] and node["malware_family"] == "foxfam" and node[link_records.VALUES_LEFT_OUT] == [""]
+    for events in ((OTHER,), ()):
+        assert sync(*events)["open_values_nodes"] == 0 and misp.asked == []
+        node = _node(raw_driver)
+        assert node["malware_family"] == "foxfam" and link_records.VALUES_LEFT_OUT not in node
 
 
 def test_an_entry_no_read_understands_is_a_closed_record(sync, raw_driver):  # noqa: F811
