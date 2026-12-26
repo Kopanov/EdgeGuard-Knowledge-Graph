@@ -179,7 +179,8 @@ def test_a_record_that_closes_beside_an_open_one_takes_its_values_with_it(sync, 
     after = _node(raw_driver)
     assert after["source"] == [FOX] and after["tlp"] == "white"
     assert after["malware_family"] == "foxfam", "what the open record says stays"
-    stated = json.dumps({k: v for k, v in after.items() if not hasattr(v, "iso_format")}, default=str)
+    public = {k: v for k, v in after.items() if k not in node_view.INTERNAL_PROPERTIES}
+    stated = json.dumps({k: v for k, v in public.items() if not hasattr(v, "iso_format")}, default=str)
     assert not [w for w in ("Atlantis", _uuid(3), OTX, OPEN_PULSE, "pulsefam") if w in stated]
     assert after["last_reported_ref"] == _uuid(1) and after["last_reported_source"] == FOX
     assert link_records.VALUES_STALE not in after
@@ -497,11 +498,11 @@ def test_a_record_left_out_that_cites_another_report_gives_its_values_again(sync
     sync(OTHER, (_event(83), [_pulse()]), reports=[AMBER, second])
     assert "targeted_countries" not in _node(raw_driver)
     row = _pulse()
-    meta = dict(json.loads(row["comment"][len("OTX_META:") :]), pulse_id=CITED[cited])
-    if CITED[cited] is None:
-        meta = {"targeted_countries": meta["targeted_countries"]}
-    else:
-        meta.update(sap=[SECOND_PULSE], pa=[])
+    meta = json.loads(row["comment"][len("OTX_META:") :])
+    for key in ("pulse_id", "sap", "pa"):
+        del meta[key]
+    if CITED[cited] is not None:
+        meta.update(pulse_id=CITED[cited], sap=[SECOND_PULSE], pa=[])
     sync((_event(83), [dict(row, comment="OTX_META:" + json.dumps(meta))]))
     updated = _nodes(raw_driver)
     assert _node(raw_driver)["targeted_countries"] == ["Atlantis"]

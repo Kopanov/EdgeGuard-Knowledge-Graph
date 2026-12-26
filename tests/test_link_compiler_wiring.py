@@ -839,7 +839,12 @@ class TestTheRunStartIsReadBeforeAnyEvent:
         client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
         reads = {"n": 0}
 
+        left_out = {node_view.left_out_statement(label) for label in node_view.NODE_LABELS}
+
         def run_strict(query, params=None, **kw):
+            if query in left_out:
+                assert reads["n"] > fails, "read after the run start"
+                return []
             assert query == lc.RUN_START_QUERY
             reads["n"] += 1
             if reads["n"] <= fails:

@@ -90,9 +90,9 @@ SOURCED_REMOVED_AT = "sourced_removed_at"
 # On a node that lost a record entry, or whose values are being rebuilt (2026-12-26): its values may be those of a record that
 # no longer states them. The sync rebuilds them from the open records and removes the mark (``node_view.mixed_statement``).
 VALUES_STALE = "values_stale"
-# On a node EdgeGuard created, the attributes of the records that are open at their own level and whose values are not on
-# it, since a report closed them when its values were last rebuilt or merged (2026-12-26). A record joins or leaves the
-# node's values when its level and this list disagree (``node_view.mixed_statement``).
+# On an open node EdgeGuard created, the attributes of its records that are not open, so whose values are not on it
+# (2026-12-26): set when its values are rebuilt or merged. When a record's level and this list disagree, the sync rebuilds
+# the values (``node_view.mixed_statement``).
 VALUES_LEFT_OUT = "values_left_out"
 # 2026-12-24 (S5): the same for an ``Indicator`` one of whose ``REPORTS_INDICATOR`` links was deleted (its report no longer
 # lists it, or is gone): the node compile then derives its ``attack_ids`` again.

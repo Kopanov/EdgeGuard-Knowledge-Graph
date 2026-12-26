@@ -257,7 +257,9 @@ class TestOneDefinitionWithoutOwnership:
         # 2026-12-24 (S5): a node no surface serves is not aged, unless it holds aging values still.
         select = (
             "MATCH (n:Indicator) WHERE coalesce(n.last_reported_at, n.first_imported_at) IS NOT NULL "
-            f"AND ({link_tlp.node_open('n')} OR n.aging_evaluated_at IS NOT NULL) {changed}"
+            f"AND ({link_tlp.node_open('n')} OR n.aging_evaluated_at IS NOT NULL) "
+            # 2026-12-26: nor one retired by its age whose values are off: it has no report time to age from.
+            f"AND NOT coalesce(n.retired_by = 'decay' AND n.aging_evaluated_at IS NULL, false) {changed}"
         )
         assert outer == f"{select} RETURN n"
         assert count == f"{select} RETURN count(n) AS changed"

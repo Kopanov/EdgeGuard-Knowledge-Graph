@@ -6296,8 +6296,8 @@ class MISPToNeo4jSync:
         return out
 
     def _read_held_values(self) -> None:
-        """Before the events are read (2026-12-26): the records whose values their node leaves out, since a report closes
-        them while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), with the uuid of that node.
+        """Before the events are read (2026-12-26): the records whose values their node leaves out, since they are not open
+        while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), with the uuid of that node.
         ``parse_attribute``'s items of them are marked ``VALUES_HELD``. Read twice at most, then ``RunStartUnreadable``:
         a run that does not know them would put their values on a node readers serve."""
         self._held_values: Dict[str, Set[str]] = {}
@@ -6341,10 +6341,10 @@ class MISPToNeo4jSync:
         that record is made stricter, closed by its report or deleted in MISP while another keeps the node open, the
         value would stay and be served. So the values of the nodes ``node_view.mixed_statement`` finds among *touched*
         and those of ``node_view.stale_statement`` are taken off, and their open records are read from MISP again and
-        written as a sync writes them: the node is then what a fresh build gives. The records a report closes are listed on
-        the node (``VALUES_LEFT_OUT``), so the settle that finds one open again, in this run or a later one, gives its
-        values back, and a node whose list is right is not written. Only nodes and their ``SOURCED_FROM`` edges are
-        written, no link.
+        written as a sync writes them: the node is then what a fresh build gives. The records that are not open are
+        listed on the node (``VALUES_LEFT_OUT``), so the settle that finds one open again, in this run or a later one,
+        gives its values back, and a node whose list is right is not written. Only nodes and their ``SOURCED_FROM`` edges
+        are written, no link.
 
         Returns the nodes rebuilt and those closed instead, element ids per label. A failure counts as one of the settle
         (``stage=values``): the run fails, keeps ``last_sync`` and stamps no report, so the next run rebuilds what this

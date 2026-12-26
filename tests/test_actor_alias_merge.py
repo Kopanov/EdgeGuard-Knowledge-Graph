@@ -45,7 +45,7 @@ import enrichment_jobs  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 import node_view  # noqa: E402
-from link_records import cypher_fed_by  # noqa: E402
+from link_records import VALUES_LEFT_OUT, cypher_fed_by  # noqa: E402
 
 FLAG = enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG
 
@@ -671,7 +671,8 @@ class TestPropertyStrategy:
         assert "SET e.cited_names = cite.names" in cite
         assert statements.report_link_type == rel_type
         read = statements.report_citations
-        groups = query[: query.index("FOREACH (_c IN CASE")]
+        groups = query[: query.index(f"SET c.{VALUES_LEFT_OUT} = ")]
+        assert query.index(groups) < query.index("FOREACH (_c IN CASE"), "the list is made of the values both nodes had"
         assert read.startswith(groups) and groups.rstrip().endswith("WHERE size(dups) > 0"), "the merge's own groups"
         assert f"MATCH (rep:ThreatReport)-[x:{rel_type}]->(dup)\nWHERE x.edgeguard_managed = true" in read
         assert "WITH DISTINCT c, dups, rep\n" in read

@@ -359,14 +359,11 @@ def _with_partner_own(label: str) -> str:
 
 
 def _left_out_wrong(node: str, records: str) -> str:
-    """Cypher boolean (2026-12-26): the class G values of *node* are not those of its open records. They are the values of
-    each of *records* that is open at its own level, except those ``VALUES_LEFT_OUT`` lists; so one is wrong that is open and
-    listed, or closed by a report and not listed."""
+    """Cypher boolean (2026-12-26): the class G values of the open *node* are not those of its open records.
+    ``VALUES_LEFT_OUT`` names each of *records* that is not open, and only those; so one is wrong that is open and listed
+    (its values are not there), or closed and not listed (they may be there from when it was open)."""
     listed = f"coalesce({node}.{VALUES_LEFT_OUT}, [])"
-    return (
-        f"any(_nv_x IN {records} WHERE _nv_x.w <= {_OPEN} "
-        f'AND (_nv_x.o <= {_OPEN}) = (coalesce(_nv_x.a, "") IN {listed}))'
-    )
+    return f'any(_nv_x IN {records} WHERE (_nv_x.o <= {_OPEN}) = (coalesce(_nv_x.a, "") IN {listed}))'
 
 
 def _view(label: str, node: str = "n", check: bool = False) -> str:
@@ -576,15 +573,15 @@ def mixed_statement(label: str) -> str:
     open node could show what a closed record beside the open one says, or one MISP no longer holds. Rebuilt is a node
     EdgeGuard created
 
-    * that is open and whose values are not those of its open records (``_left_out_wrong``: a report closed one of them, or
-      opened one again);
+    * that is open and whose values are not those of its open records (``_left_out_wrong``: one of them closed, by its own
+      level or its report, or one is open again);
     * that lost a record entry (``VALUES_STALE``).
 
     ``records``: the ``{a, e}`` of its open records; of a node without one (``open`` false), of those open at their own
-    level, whose values stay until the report opens. ``left``: the attributes ``VALUES_LEFT_OUT`` lists afterwards, the
-    records a report closes; of a closed actor or malware with folded names every record, so that the name an open record
-    gives is found when one opens. ``uuid``, and of an actor or malware ``name`` and ``merged`` (the names folded into
-    it)."""
+    level, whose values stay until the report opens. ``left``: the attributes ``VALUES_LEFT_OUT`` lists afterwards, those
+    of the records that are not open; of a closed actor or malware with folded names every record, so that the name an
+    open record gives is found when one opens. ``uuid``, and of an actor or malware ``name`` and ``merged`` (the names
+    folded into it)."""
     named = label in _FOLDED_LABELS
     merged = cypher_folded_names("n") if named else "[]"
     return (
@@ -594,9 +591,10 @@ def mixed_statement(label: str) -> str:
         f"{_judged_records('n', 'n')}"
         f"WITH n, _nv_r, any(_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}) AS _nv_s "
         f"WHERE n.{VALUES_STALE} = true OR (_nv_s AND {_left_out_wrong('n', '_nv_r')}) "
-        f"WITH n, _nv_s, {merged} AS _nv_m, [_nv_x IN _nv_r WHERE _nv_x.w <= {_OPEN}] AS _nv_r "
+        f"WITH n, _nv_s, {merged} AS _nv_m, _nv_r "
         f"RETURN elementId(n) AS id, n.uuid AS uuid, _nv_s AS open, {'n.name' if named else 'null'} AS name, "
-        f"_nv_m AS merged, [_nv_x IN _nv_r WHERE NOT _nv_s OR _nv_x.o <= {_OPEN} | {{a: _nv_x.a, e: _nv_x.e}}] AS records, "
+        f"_nv_m AS merged, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN} OR (NOT _nv_s AND _nv_x.w <= {_OPEN}) "
+        "| {a: _nv_x.a, e: _nv_x.e}] AS records, "
         f"[_nv_x IN _nv_r WHERE CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
         '| coalesce(_nv_x.a, "")] AS left'
     )
