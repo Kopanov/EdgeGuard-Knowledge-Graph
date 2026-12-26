@@ -182,9 +182,9 @@ def _write_records(client) -> None:
     for item in _attack_items():
         assert getattr(client, merges[item["type"]])(item, source_id=item["tag"]), item.get("name")
     # an OTX record of a MITRE malware leaves its ATT&CK facts; the revoked ids of the real map on MITRE's nodes
-    assert client.merge_malware(
-        {"name": "Industroyer2", "tag": "alienvault_otx", "source": ["alienvault_otx"]}, source_id="alienvault_otx"
-    )
+    record = {"a": str(uuid.uuid5(uuid.NAMESPACE_URL, "otx:Industroyer2")), "e": "136", "l": "white", "r": []}
+    otx = {"name": "Industroyer2", "tag": "alienvault_otx", "source": ["alienvault_otx"], "records": [record]}
+    assert client.merge_malware(otx, source_id="alienvault_otx")
     assert br._revoked_ids_step(client) == "ok"
 
 
@@ -295,6 +295,30 @@ def test_each_constructed_defect_fails_its_check(graph, monkeypatch, defect, che
     checks = _judge(driver, monkeypatch, require=True)
     failed = {name for name, c in checks.items() if c["ok"] is False and c["mandatory"]}
     assert failed == {check}, {n: checks[n]["detail"] for n in failed}
+
+
+@pytest.mark.parametrize(
+    "node, check",
+    [
+        ("(n:Tool {mitre_id: 'S0039'})", "attack_url_on_mitre_nodes"),
+        ("(n:CVE {cve_id: 'CVE-2026-20127'})", "cve_kev_source_facts"),
+    ],
+)
+def test_a_node_whose_records_are_closed_lacks_no_fact(graph, monkeypatch, node, check):
+    """2026-12-26: the compile takes the values of a node off when its records are closed, on purpose; these checks
+    judge the nodes that hold them."""
+    client, driver = graph
+    with driver.session() as session:
+        closed = session.run(
+            f"MATCH {node}-[r:SOURCED_FROM]->() SET r.tlp = 'amber', "
+            """r.record_tlps = [e IN r.record_tlps | replace(e, '"l":"white"', '"l":"amber"')] RETURN count(r) AS c"""
+        ).single()["c"]
+    assert closed
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    (row,) = _rows(driver, f"MATCH {node} RETURN n.tlp AS tlp, n.attack_url AS url, n.cisa_vendor_project AS vendor")
+    assert row == {"tlp": "amber", "url": None, "vendor": None}
+    checks = _judge(driver, monkeypatch, require=True)
+    assert checks[check]["ok"] is True, checks[check]["detail"]
 
 
 def test_the_tool_aliases_bound_judges_tools_only(graph, monkeypatch):

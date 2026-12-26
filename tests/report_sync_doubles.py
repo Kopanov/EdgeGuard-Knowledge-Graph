@@ -180,6 +180,14 @@ class ReportMisp:
                 return Response(200, {"response": []})
             meta = {k: v for k, v in self.events[event_id].items() if k not in ("Attribute", "EventReport", "Object")}
             return Response(200, {"response": [{"Event": meta}]})
+        if path == "/attributes/restSearch" and "uuid" in body:  # the settle reads the open records of a node again
+            rows = [
+                {**copy.deepcopy(a), "event_id": eid, "Event": {"id": eid}}
+                for eid, event in self.events.items()
+                for a in event.get("Attribute") or []
+                if a.get("uuid") in body["uuid"]
+            ]
+            return Response(200, {"response": {"Attribute": rows} if rows else []})
         if path == "/attributes/restSearch":
             rows = copy.deepcopy(self.events[event_id].get("Attribute") or []) if body.get("page") == 1 else []
             return Response(200, {"response": {"Attribute": rows}})
