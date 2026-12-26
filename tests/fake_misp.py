@@ -34,7 +34,7 @@ class FakeMisp:
         if self.down:
             raise ConnectionError("MISP is down")
         rows = [
-            dict(attribute, event_id=event_id, timestamp="1700000000", Event={"id": event_id})
+            {"timestamp": "1700000000", **attribute, "event_id": event_id, "Event": {"id": event_id}}
             for event_id, (_event, attributes) in self.events.items()
             for attribute in attributes
             if attribute["uuid"] in body["uuid"]

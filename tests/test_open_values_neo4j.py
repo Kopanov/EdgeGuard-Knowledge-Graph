@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Sequence, Tuple
 
@@ -389,6 +390,9 @@ def test_a_text_a_partner_wrote_is_no_defect(client, sync, raw_driver):  # noqa:
     assert client.merge_resilmesh_cve({"cve_id": cve, "description": "A partner's text."})
     ((node),) = _nodes(raw_driver).values()
     assert node["description_source"] == "resilmesh"
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok  # takes the call's own tag off
+    ((node),) = _nodes(raw_driver).values()
+    assert node["description"] == "A partner's text."
     _holds(client)
 
 
@@ -403,7 +407,9 @@ def test_a_failed_rebuild_keeps_the_values_off_and_the_next_run_makes_it(
     fault,
 ):
     """An indicator retired by its age counts as retired until its open records are written again and decide it."""
-    assert sync(OTHER, (_event(83), [_pulse()]), reports=[WHITE])["open_values_nodes"] == 0  # its report is new
+    recent = (_event(81), [dict(FOX_ROW, timestamp=str(int(time.time())))])
+    assert sync(recent, (_event(83), [_pulse()]), reports=[WHITE])["open_values_nodes"] == 0  # its report is new
+    assert _node(raw_driver)["active"] is True
     with raw_driver.session() as session:
         session.run(
             "MATCH (n:Indicator {value: $v}) SET n.active = false, n.retired_at = datetime(), n.retired_by = 'decay'",
