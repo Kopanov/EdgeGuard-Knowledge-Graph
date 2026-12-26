@@ -712,12 +712,13 @@ def test_a_node_of_another_system_that_lost_its_last_record_loses_its_link_in_th
     )
     malware = next(n for n, r in RECORDS.items() if r.label == "Malware")
     sync(OTHER, (_event(82), [rich_attribute(malware, "white")]))
-    assert _query(raw_driver, q, v=V) == [{"tlp": "white"}]
+    assert _query(raw_driver, q, v=V) == [{"tlp": None}], "an open link"
     _killed_before_the_links(sync, monkeypatch, (_event(81), []))
     assert _query(raw_driver, q, v=V) and _query(raw_driver, stamp, v=V) == [{"free": False}]
     sync()
     assert _query(raw_driver, q, v=V) == [] and _query(raw_driver, stamp, v=V) == [{"free": True}]
-    assert "edgeguard_enriched" not in _node(raw_driver) and "tlp" not in _node(raw_driver)
+    node = _node(raw_driver)
+    assert not {"edgeguard_enriched", node_view.PARTNER_VALUES} & node.keys() and node["source"] == []
 
 
 def test_a_report_made_in_a_run_that_failed_opens_the_nodes_that_cite_it_in_the_next(
