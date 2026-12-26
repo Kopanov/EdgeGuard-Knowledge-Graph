@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fake_misp import FakeMisp  # noqa: E402
 from restricted_records import RECORDS, plain_attribute, rich_attribute  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402
 from test_link_records_writers_neo4j import (  # noqa: E402, F401
@@ -80,8 +81,8 @@ def _reports(driver, *rows: Tuple[str, str, str]) -> None:  # noqa: F811
             ).consume()
 
 
-def _settle(client, driver, start: Any) -> None:  # noqa: F811
-    sync = rm.MISPToNeo4jSync(neo4j_client=client)
+def _settle(client, driver, start: Any, misp: FakeMisp) -> None:  # noqa: F811
+    sync = misp.attach(rm.MISPToNeo4jSync(neo4j_client=client))
     sync.stats = dict(rm._report_phase_stats())
     sync._run_start = start
     sync._report_phase_failed = {feed: False for feed in link_tlp.REPORT_FEEDS}
@@ -97,13 +98,16 @@ def _settle(client, driver, start: Any) -> None:  # noqa: F811
 
 @pytest.fixture
 def sync(client, raw_driver, run):  # noqa: F811
-    """One sync over *events*, the *reports* of the run, the settle: the indicator's properties and labels."""
+    """One sync over *events*, the *reports* of the run, the settle: the indicator's properties and labels. MISP holds the
+    events of every sync so far, each as it was given last."""
+    misp = FakeMisp()
 
     def go(*events: Any, reports: Sequence[Tuple[str, str, str]] = (), **kw: Any) -> Tuple[Dict[str, Any], List[str]]:
+        misp.put(events)
         start = rm.MISPToNeo4jSync(neo4j_client=client)._read_run_start()
         run(*events, **kw)
         _reports(raw_driver, *reports)
-        _settle(client, raw_driver, start)
+        _settle(client, raw_driver, start, misp)
         return _node(raw_driver)
 
     return go

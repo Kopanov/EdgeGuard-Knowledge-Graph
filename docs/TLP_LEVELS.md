@@ -163,7 +163,6 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 - **While a sync runs, a value can be ahead of its report.** The sync writes what a record says by the record's own level, and applies the level of the report it cites at the end of the same run. When a new record is open, its report is restricted and another record keeps the node open, the values of the new record can be read until then. Later runs know the report's level and hold the values back.
 - **On a node another system created, a value can outlive its record.** EdgeGuard adds its values beside the creator's and cannot tell the two apart later. A description or score that a record gave stays on such a node after the record is made stricter or deleted, while another open record keeps the node served, until a source writes that value again. The sources, sectors, ids and links follow at once.
 - **A node outlives its last record.** When the last record of a value is deleted in MISP, its node stays in the database, closed: at least amber, without the values its records gave, and no API or export serves it. A graph built from scratch does not have it.
-- **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
 - **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
 - **The date a value came in is EdgeGuard's own.** `first_imported_at` says when EdgeGuard first had the value, from any record. When that record was restricted and an open one came later, the date stays, and the `first_seen` of an open campaign with that indicator can be as early as it. No answer says which record it was.
 - **A campaign keeps the dates of an indicator that has expired since it was built.** A graph built from scratch reads the active indicators only, so its `first_seen` and `last_seen` can be narrower.
@@ -190,6 +189,6 @@ _Last updated: 2026-12-26_
 
 ## History
 
-- 2026-12-26 — When a record beside an open one is made stricter or deleted, its values leave the node at the same sync; the limit "A value can outlive its record" is gone.
+- 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.
 - 2026-12-25 — Limits: a node outlives its last record.
 - 2026-12-24 — First version.

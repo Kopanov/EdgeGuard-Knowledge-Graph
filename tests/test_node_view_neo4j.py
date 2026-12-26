@@ -516,8 +516,8 @@ def test_a_merge_gives_the_node_the_open_view_of_both(client, raw_driver, monkey
     """S5-T9: the alias merge folds ``snake`` into ``turla``; only a restricted record gives *held*: it is amber *by*
     its own level or the level of the report it cites. The merged node is open, its fields hold the open record alone,
     and a name only a restricted record gives is on no list a surface shows: neither the folded node's own nor one it
-    holds, nor its description. The canonical name itself is the public reference's, and what its own record states
-    stays by the rule of every node (class G: the record's own level)."""
+    holds, nor its description. The canonical name itself is the public reference's; what a record of it that is not
+    open stated (its values, the names folded into it before) goes, whatever closes it: the merge opens the node."""
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
     world = World()
     world.report(f"{OTX}:held", "amber")
@@ -526,20 +526,23 @@ def test_a_merge_gives_the_node_the_open_view_of_both(client, raw_driver, monkey
         if name == held:
             level, event, refs = ("amber", "31", []) if by == "its own level" else ("white", "31", [f"{OTX}:held"])
         props = {"edgeguard_managed": True, "tlp": "red", "source": [OTX], "misp_event_ids": [event]}
+        aliases = [f"{name} team"]
         if name == "snake":
             props.update(description="what snake is", description_source=OTX, confidence_score=0.5)
+        else:
+            props.update(merged_from=["krypton"])
+            aliases.append("krypton")
         edges = [Edge(OTX, records=[record(event, level, refs)])]
-        world.add("ThreatActor", name, name, props=props, aliases=[f"{name} team"], edges=edges)
+        world.add("ThreatActor", name, name, props=props, aliases=aliases, edges=edges)
     build(raw_driver, world)
     assert _compile(client).ok
     assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
     (node,) = [r["p"] for r in _run(raw_driver, "MATCH (a:ThreatActor) RETURN properties(a) AS p")]
     assert (node["name"], node["tlp"], node["source"], node["misp_event_ids"]) == ("turla", "white", [OTX], ["21"])
     shown, internal = node.get("merged_from"), node.get("merged_from_restricted")
-    assert (shown, internal) == ((None, ["snake"]) if held == "snake" else (["snake"], None))
-    given = {"snake": {"snake", "snake team"}, "turla": {"turla team"}}
-    if held == "snake" or by == "its own level":
-        del given[held]
+    assert (shown, internal) == ((["krypton"], ["snake"]) if held == "snake" else (["snake"], ["krypton"]))
+    given = {"snake": {"snake", "snake team"}, "turla": {"krypton", "turla team"}}
+    del given[held]
     assert set(node.get("aliases") or []) == set().union(*given.values())
     described = (node.get("description"), node.get("description_source"), node.get("confidence_score"))
     assert described == ((None, None, None) if held == "snake" else ("what snake is", OTX, 0.5))

@@ -1508,7 +1508,6 @@ class SettleResult:
     touched_seconds: float = 0.0
     seconds: float = 0.0
     nodes: Any = None  # the node compile (``node_view.NodeViewResult``); None when no node was touched
-    touched_nodes: Mapping[str, frozenset] = field(default_factory=dict)  # their element ids per label
 
     @property
     def ok(self) -> bool:
@@ -1545,6 +1544,14 @@ def _settle_reads(
         return values, _visit_without_values(client, spec, touched, values), error or e
 
 
+# What ``settle_kinds`` runs, with the levels map, over the touched nodes (element ids per label) before their compile. It
+# returns the nodes it wrote, which are compiled too, and those it closed because it failed, which are not.
+ValuesRebuild = Callable[
+    [link_tlp.LinkLevels, Mapping[str, frozenset]],
+    Tuple[Mapping[str, Iterable[str]], Mapping[str, Iterable[str]]],
+]
+
+
 def settle_kinds(
     client: Any,
     levels: Optional[link_tlp.LinkLevels],
@@ -1554,11 +1561,14 @@ def settle_kinds(
     report_refs: Iterable[str] = (),
     report_phase_failed: Optional[Mapping[str, bool]] = None,
     kinds: Optional[Sequence[Union[link_tlp.Kind, LinkKind]]] = None,
+    rebuild_values: Optional[ValuesRebuild] = None,
 ) -> SettleResult:
     """The settle of the compiled kinds (0.7; 2026-12-19, S2c, build spec S2-8), run by the sync after its report
     phase. *levels*: the levels map read again after the report phase (None when it could not be read); *run_start*,
     *refs* and *report_refs*: see ``read_touched``; *report_phase_failed*: this run's report phase result per feed
-    (input health, 0.6.1). *kinds*: the registered kinds when None, in registration order.
+    (input health, 0.6.1). *kinds*: the registered kinds when None, in registration order. *rebuild_values*
+    (2026-12-26; not called without a levels map): run over the touched nodes before their compile, so that no node
+    opens with a value of a record that is not open and the kinds read the values the nodes keep.
 
     The touched read is retried once; when it fails again no visit set exists: nothing is compiled or closed, ERROR
     ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Without a run start (*run_start* None)
@@ -1605,6 +1615,13 @@ def settle_kinds(
                 type(e).__name__,
             )
     out.touched_seconds = time.monotonic() - t0
+    left_out: Mapping[str, Iterable[str]] = {}
+    if rebuild_values is not None and levels is not None:
+        rebuilt, left_out = rebuild_values(levels, touched.nodes)
+        both = {*touched.nodes, *rebuilt}
+        touched = replace(
+            touched, nodes={label: touched.of(label) | frozenset(rebuilt.get(label, ())) for label in both}
+        )
     out.touched = touched.size
     if not out.touched and not touched.reports and not touched.report_refs:
         # Nothing the reader declarations name changed: every visit set is empty, so no per-run value is read.
@@ -1612,8 +1629,8 @@ def settle_kinds(
             out.results.append(_finish(spec, CompileResult(kind=spec.label, pass_name="settle"), time.monotonic()))
         out.seconds = time.monotonic() - t0
         return out
-    out.nodes = _compile_nodes(client, levels, touched.nodes)
-    out.touched_nodes = touched.nodes
+    compiled = {label: ids - frozenset(left_out.get(label, ())) for label, ids in touched.nodes.items()}
+    out.nodes = _compile_nodes(client, levels, compiled)
     first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
         values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)

@@ -671,7 +671,7 @@ class TestPropertyStrategy:
         assert "SET e.cited_names = cite.names" in cite
         assert statements.report_link_type == rel_type
         read = statements.report_citations
-        groups = query[: query.index("SET c.aliases")]
+        groups = query[: query.index("FOREACH (_c IN CASE")]
         assert read.startswith(groups) and groups.rstrip().endswith("WHERE size(dups) > 0"), "the merge's own groups"
         assert f"MATCH (rep:ThreatReport)-[x:{rel_type}]->(dup)\nWHERE x.edgeguard_managed = true" in read
         assert "WITH DISTINCT c, dups, rep\n" in read

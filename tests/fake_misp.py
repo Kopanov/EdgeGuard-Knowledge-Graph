@@ -39,7 +39,10 @@ class FakeMisp:
             for attribute in attributes
             if attribute["uuid"] in body["uuid"]
         ]
-        return {"response": {"Attribute": rows}}
+        return {"response": {"Attribute": rows} if rows else []}
 
     def metadata(self, event_id: str) -> Optional[Dict[str, Any]]:
-        return dict(self.events[event_id][0]) if event_id in self.events else None
+        if event_id not in self.events:
+            return None
+        event, attributes = self.events[event_id]
+        return {"attribute_count": str(len(attributes)), **event}
