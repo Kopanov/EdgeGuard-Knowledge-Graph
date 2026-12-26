@@ -364,7 +364,7 @@ def test_a_partners_node_keeps_the_values_its_creator_gave_it(client, raw_driver
         t=own,
     )
     # Until the settle has compiled its links it is closed, and keeps the mark that leads the next settle to it.
-    for written in (int(own != "red"), 0):
+    for written in (1, 0):
         assert _compile(client).counts["CVE"]["written"] == written
         node = _node(raw_driver, "p1")
         assert node["tlp"] == ("red" if own == "red" else "amber") and node["edgeguard_enriched"] is True
