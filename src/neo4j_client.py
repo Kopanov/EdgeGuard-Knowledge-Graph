@@ -1191,6 +1191,14 @@ def _sourced_row_values(
     return {"e": event_expr, "r": refs_expr, "z": zones_expr, "sz": stated_expr, "sr": stated_refs_expr}
 
 
+def _values_stale_item(node_var: str) -> str:
+    """``SET`` item: mark a node EdgeGuard created that lost a record entry (``link_records.VALUES_STALE``)."""
+    return (
+        f"{node_var}.{link_records.VALUES_STALE} = "
+        f"CASE WHEN coalesce({node_var}.edgeguard_managed, false) = true THEN true END"
+    )
+
+
 def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:
     """The end of a ``SOURCED_FROM`` write (2026-12-19, S1b, build spec 0.2.2 "Strip from every item edge of the
     node"): in the same statement, each other item edge of the node that holds an entry of a record the row writes
@@ -1212,7 +1220,8 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             WHERE {o} <> {rel_var} AND {o}.record_tlps IS NOT NULL AND {has_prefix}
             SET {o}.record_tlps = [_rt IN [{kept}] | CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]
             SET {recomputed},
-                {o}.updated_at = datetime()
+                {o}.updated_at = datetime(),
+                {_values_stale_item(node_var)}
             WITH {node_var}, {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
             DELETE {o}
             SET {node_var}.{link_records.SOURCED_REMOVED_AT} = datetime()
@@ -1347,6 +1356,7 @@ SET r.tlp = CASE WHEN r.record_tlps IS NULL AND r.link_facts IS NOT NULL AND s.s
     THEN {_facts_level("r")} ELSE r.tlp END
 WITH n, r, recs0 - size(coalesce(r.record_tlps, [])) AS recs, facts0 - size(coalesce(r.link_facts, [])) AS facts,
     r.record_tlps IS NULL AND r.link_facts IS NULL AS emptied
+SET {_values_stale_item("n")}
 FOREACH (_e IN CASE WHEN emptied THEN [1] ELSE [] END |
     SET n.{link_records.SOURCED_REMOVED_AT} = datetime()
     DELETE r)

@@ -50,6 +50,7 @@ __all__ = [
     "RECORD_TLPS",
     "REPORT_LINK_REMOVED_AT",
     "SOURCED_REMOVED_AT",
+    "VALUES_STALE",
     "decode",
     "encode",
     "entry_defects",
@@ -85,6 +86,9 @@ LIST_NAMES: Tuple[str, ...] = (RECORD_TLPS, LINK_FACTS)
 # fact: a record moved to another feed, a curated claim withdrawn). A deleted edge leaves no ``updated_at`` to read, so
 # the settle's touched read (``link_compiler.read_touched``) reads this.
 SOURCED_REMOVED_AT = "sourced_removed_at"
+# On a node that lost a record entry, or whose values are being rebuilt (2026-12-26): its values may be those of a record that
+# no longer states them. The sync rebuilds them from the open records and removes the mark (``node_view.mixed_statement``).
+VALUES_STALE = "values_stale"
 # 2026-12-24 (S5): the same for an ``Indicator`` one of whose ``REPORTS_INDICATOR`` links was deleted (its report no longer
 # lists it, or is gone): the node compile then derives its ``attack_ids`` again.
 REPORT_LINK_REMOVED_AT = "report_link_removed_at"

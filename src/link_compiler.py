@@ -1508,6 +1508,7 @@ class SettleResult:
     touched_seconds: float = 0.0
     seconds: float = 0.0
     nodes: Any = None  # the node compile (``node_view.NodeViewResult``); None when no node was touched
+    touched_nodes: Mapping[str, frozenset] = field(default_factory=dict)  # their element ids per label
 
     @property
     def ok(self) -> bool:
@@ -1612,6 +1613,7 @@ def settle_kinds(
         out.seconds = time.monotonic() - t0
         return out
     out.nodes = _compile_nodes(client, levels, touched.nodes)
+    out.touched_nodes = touched.nodes
     first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
         values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)

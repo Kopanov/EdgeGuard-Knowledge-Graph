@@ -1,0 +1,45 @@
+"""MISP as the sync asks it for single attributes and event metadata, from events held in memory (2026-12-26). For the
+tests of the settle: it reads the open records of a node again when another record of the node is not open
+(``MISPToNeo4jSync._rebuild_open_values``)."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+EventRow = Tuple[Dict[str, Any], List[Dict[str, Any]]]
+
+
+class FakeMisp:
+    """``events``: event id -> (event, attributes), as MISP holds them. ``asked``: every attribute uuid read. ``down``:
+    each read raises."""
+
+    def __init__(self, *events: EventRow) -> None:
+        self.events: Dict[str, EventRow] = {}
+        self.asked: List[str] = []
+        self.down = False
+        self.put(events)
+
+    def put(self, events: Iterable[EventRow]) -> None:
+        for event, attributes in events:
+            self.events[str(event["id"])] = (event, list(attributes))
+
+    def attach(self, sync: Any) -> Any:
+        """*sync* reads from this MISP."""
+        sync._misp_post_json, sync._event_metadata = self.post, self.metadata
+        return sync
+
+    def post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        assert path == "/attributes/restSearch"
+        self.asked += body["uuid"]
+        if self.down:
+            raise ConnectionError("MISP is down")
+        rows = [
+            dict(attribute, event_id=event_id, timestamp="1700000000", Event={"id": event_id})
+            for event_id, (_event, attributes) in self.events.items()
+            for attribute in attributes
+            if attribute["uuid"] in body["uuid"]
+        ]
+        return {"response": {"Attribute": rows}}
+
+    def metadata(self, event_id: str) -> Optional[Dict[str, Any]]:
+        return dict(self.events[event_id][0]) if event_id in self.events else None
