@@ -374,12 +374,12 @@ LIMIT 50
 
 **A node you created.** When EdgeGuard has a record of it (`edgeguard_enriched`), its `source`, `tags`, `tag`, `zone` and
 `tlp` hold your values with EdgeGuard's open ones beside them, and the stricter of the two levels. Change them as you like:
-a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, your values stand alone
-again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
+a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, the node is at
+least amber until the sync has removed EdgeGuard's links; then your values stand alone again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
 never merges your node with another: when the graph holds a second name of the same actor or malware, both nodes stay.
 
 Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values`,
-`merged_from_restricted` or a campaign's `shared_malware`: they are EdgeGuard's own bookkeeping and can name what only
+`merged_from_restricted`, `values_stale`, `values_left_out`, a campaign's `shared_malware` or a `Source` node's `settle_due_since` and `settle_refs_due`: they are EdgeGuard's own bookkeeping and can name what only
 restricted records give.
 
 The `source` and `tag` properties provide finer-grained **intelligence-source-level** provenance (which external feed provided the data), while `edgeguard_managed` provides **system-level** ownership (EdgeGuard wrote this).
@@ -898,10 +898,11 @@ The same answer through the APIs: `GET /reports?deployment_zone=energy` and `GET
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — `values_stale`, `values_left_out` and the `Source` node's `settle_due_since` and `settle_refs_due` join the properties never to pass on.
 - 2026-12-24 — No generic `USES`: the link compiler writes the technique links; the sync's own writer is gone.
 - 2026-12-24 — `n.tlp` is the level of a node's open view, whose fields hold open records only; restricted-only nodes are served by no API or export. New: "Reading open data with Cypher" (§ 3.4), filters for nodes, links and `SOURCED_FROM` edges, and what EdgeGuard does with the values of a node a partner created.
 - 2026-12-24 — Merges of two names of one actor or malware: a partner's link moves to the kept node as written (it was joined with EdgeGuard's link of the pair), and a node another system created is neither merged into nor merged away. A partner's `SOURCED_FROM` stays beside EdgeGuard's (the sync took it over).

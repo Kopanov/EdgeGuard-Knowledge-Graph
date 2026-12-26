@@ -178,7 +178,8 @@ def edge_refs(e: Edge) -> List[str]:
 
 def write_world(driver, world: World, label: str) -> None:
     """Write *world* to the database, every node (``Source`` and ``ThreatReport`` too) with *label*. An edge with
-    record entries also gets the values the sync folds from them (``folded``), unless the fixture gives its own."""
+    record entries also gets the values the sync folds from them (``folded``), unless the fixture gives its own. An open
+    report has the settle's stamp: without one it counts as never settled, and every settle would visit what cites it."""
     feeds = sorted({e.feed for n in world.nodes.values() for e in n.edges})
     with driver.session() as session:
         session.run(f"UNWIND $f AS f CREATE (:Source:{label} {{source_id: f}})", f=feeds).consume()
@@ -214,10 +215,11 @@ def write_world(driver, world: World, label: str) -> None:
         for rp in world.reports.values():
             session.run(
                 f"CREATE (r:ThreatReport:{label}) SET r.record_ref = $ref, r.tlp = $tlp, r.misp_event_ids = $ev, "
-                "r.edgeguard_managed = true",
+                "r.edgeguard_managed = true, r.link_tlp_settled = $settled",
                 ref=rp.ref,
                 tlp=rp.tlp,
                 ev=rp.events,
+                settled=rp.tlp if rp.tlp in ("white", "clear") else None,
             ).consume()
             for uuid in rp.links:
                 node = world.nodes[uuid]

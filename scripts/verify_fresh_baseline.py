@@ -2712,7 +2712,9 @@ def node_view_verdict(
     failed.
 
     A defect: a node whose public fields (source, events, attribute uuids, zone, tags, TLP and an indicator's OTX
-    lists) are not those of its open records, and a restricted-only node whose stored TLP is open. A failed read or a
+    lists) are not those of its open records, one that names a feed or a record none of its open records is
+    (``last_reported_source`` and the like), one whose values the sync has still to rebuild (``values_stale``), and a
+    restricted-only node whose stored TLP is open. A failed read or a
     missing count fails (fail closed). A label without a node that has records is "not exercised". The open links that
     end in a restricted-only node are counted, not judged: every reader leaves them out. Counts, property names and
     uuids only, at most 5 per label."""

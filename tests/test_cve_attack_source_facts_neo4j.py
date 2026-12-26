@@ -182,9 +182,9 @@ def _write_records(client) -> None:
     for item in _attack_items():
         assert getattr(client, merges[item["type"]])(item, source_id=item["tag"]), item.get("name")
     # an OTX record of a MITRE malware leaves its ATT&CK facts; the revoked ids of the real map on MITRE's nodes
-    assert client.merge_malware(
-        {"name": "Industroyer2", "tag": "alienvault_otx", "source": ["alienvault_otx"]}, source_id="alienvault_otx"
-    )
+    record = {"a": str(uuid.uuid5(uuid.NAMESPACE_URL, "otx:Industroyer2")), "e": "136", "l": "white", "r": []}
+    otx = {"name": "Industroyer2", "tag": "alienvault_otx", "source": ["alienvault_otx"], "records": [record]}
+    assert client.merge_malware(otx, source_id="alienvault_otx")
     assert br._revoked_ids_step(client) == "ok"
 
 

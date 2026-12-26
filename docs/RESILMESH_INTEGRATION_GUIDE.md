@@ -126,7 +126,7 @@ client.merge_resilmesh_cve({
 })
 ```
 
-`published` and `last_modified` only fill a CVE node that has none: NVD's record, written by the MISP → Neo4j sync, sets them, and a call without them leaves the stored values in place. `description` follows the source ranking of the sync: the call writes it with `description_source` `"resilmesh"`, a source below every registered feed, so it fills a CVE without a description and never replaces a feed's text (NVD's, the KEV's, …). EdgeGuard has no writer of `Vulnerability`: the label is ResilMesh's finding, and ResilMesh sets its key. `cpe_type`, `result_impacts`, `ref_tags` and `cwe` are set when the call carries them and kept when it does not.
+`published` and `last_modified` only fill a CVE node that has none: NVD's record, written by the MISP → Neo4j sync, sets them, and a call without them leaves the stored values in place. `description` follows the source ranking of the sync: the call writes it with `description_source` `"resilmesh"`, a source below every registered feed, so it fills a CVE without a description and never replaces a feed's text (NVD's, the KEV's, …). EdgeGuard has no writer of `Vulnerability`: the label is ResilMesh's finding, and ResilMesh sets its key. `cpe_type`, `result_impacts`, `ref_tags` and `cwe` are set when the call carries them and kept when it does not. On a CVE node EdgeGuard created, what the call wrote goes when the sync rebuilds the node from its open records, because one of them was made stricter or deleted ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The open view of a node"); call again after that.
 
 ---
 
@@ -718,10 +718,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — CVE node: what a partner's call wrote goes when the sync rebuilds the node from its open records.
 - 2026-12-25 — An alert whose enrichment query failed is answered and stored as `enriched: false`, with the reason.
 - 2026-12-24 — An alert's answer holds open nodes only (it judged the links alone), and an alert adds its zones only to an indicator no source record names.
 - 2026-12-23 — `REFERS_TO`: written by the link compiler; a link the scanner wrote stays as it is.

@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from neo4j.time import Date, DateTime, Duration, Time  # noqa: E402
 
 import graphql_api  # noqa: E402
+import node_view  # noqa: E402
 import query_api  # noqa: E402
 
 
@@ -52,6 +53,12 @@ class TestNodePropsSerialisation:
         assert props["history"] == ["2026-10-11T08:30:15.500000000", "x", 3]
         assert props["value"] == "1.2.3.4" and props["confidence_score"] == 0.6 and props["active"] is True
         assert props["zone"] == ["energy"]
+
+    def test_the_sync_s_own_notes_are_left_out(self):
+        """2026-12-26: what a sync keeps on a node or a ``Source`` for its next run is no fact of the threat."""
+        notes = {name: "x" for name in node_view.INTERNAL_PROPERTIES}
+        assert {"settle_due_since", "settle_refs_due", "report_phase_failed_at", "values_left_out"} <= set(notes)
+        assert query_api._node_props({"source_id": "misp", **notes}) == {"source_id": "misp"}
 
     def test_none_and_timezone_aware(self):
         assert query_api._node_props(None) == {}

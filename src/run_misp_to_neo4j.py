@@ -29,7 +29,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -93,7 +93,7 @@ from neo4j_client import (
     normalize_cve_id_for_graph,
     resolve_vulnerability_cve_id,
 )
-from node_identity import canonicalize_merge_key, is_placeholder_name
+from node_identity import canonicalize_merge_key, compute_node_uuid, is_placeholder_name
 from query_pause import query_pause
 from record_retraction import EventRead
 from relationship_provenance import CURATED_CLAIM_CONFIDENCE, CURATED_CLAIMS_PREFIX, CURATED_PREDICATES
@@ -2254,6 +2254,42 @@ def _numeric_key(value: str) -> Tuple[int, str]:
     return (int(text), "") if link_tlp._is_digits(text) else (1 << 62, text)
 
 
+# The rebuild of open values (``_rebuild_open_values``, 2026-12-26): the nodes of one read and of one write, and the
+# attributes of one MISP request.
+OPEN_VALUES_READ_BATCH = 5000
+OPEN_VALUES_WRITE_BATCH = 500
+OPEN_VALUES_MISP_BATCH = 200
+
+
+_ITEM_LABELS = {
+    "actor": "ThreatActor",
+    "malware": "Malware",
+    "technique": "Technique",
+    "tactic": "Tactic",
+    "tool": "Tool",
+}
+
+
+def _item_node_uuid(item: Mapping[str, Any]) -> Optional[str]:
+    """The uuid of the node a parsed item is written on, None for an item without a key."""
+    if _item_is_vulnerability_sync_bucket(dict(item)):
+        cve_id = resolve_vulnerability_cve_id(dict(item))
+        return compute_node_uuid("CVE", {"cve_id": cve_id}) if cve_id else None
+    if item.get("value"):
+        key = {"indicator_type": item.get("indicator_type"), "value": item["value"]}
+        return compute_node_uuid("Indicator", canonicalize_merge_key("Indicator", key))
+    label = _ITEM_LABELS.get(str(item.get("type")))
+    prop = "name" if label in ("ThreatActor", "Malware") else "mitre_id"
+    if label is None or not item.get(prop):
+        return None
+    return compute_node_uuid(label, canonicalize_merge_key(label, {prop: item[prop]}))
+
+
+def _batches(values: List[str], size: int) -> Iterator[List[str]]:
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
 def _no_links_settled() -> Dict[str, int]:
     """``link_tlp_links_settled`` before a settle: 0 for every feed and campaign link type (the links the settler visits)
     and for every kind the link compiler writes, under its ``link_tlp.kind_label`` (2026-12-21)."""
@@ -3891,8 +3927,8 @@ class MISPToNeo4jSync:
         ``otx_pulse_tlp_unknown``. One WARNING per event (``_flush_otx_gate_notes``). ``attack_ids``,
         ``otx_industries`` and ``report_stated_zones`` stay: they drive links. Known residuals: a white pulse later
         revised to amber keeps its white-era copies in MISP's ``OTX_META`` and in an indicator's
-        ``SOURCED_FROM.raw_data`` (set when the edge is created); an event ``tlp:`` tag added after the indicators were
-        synced does not remove the copies already on their nodes (the pop never writes an empty value)."""
+        ``SOURCED_FROM.raw_data`` (set when the edge is created). The copies already on a node go at the settle, which
+        rebuilds the values of a node that has a record that is not open (``_rebuild_open_values``)."""
         pulse_level = report_records.tlp_level(otx_meta.get("pulse_tlp"))
         attribute_tags = [t.get("name") for t in tags if isinstance(t, dict)]
         event_tags: List[Any] = []
@@ -5952,6 +5988,10 @@ class MISPToNeo4jSync:
         second failure is raised (``RunStartUnreadable``, the error type only): ``run`` then ends the run before it
         fetches any event, so no record is written that no settle would carry to its links.
 
+        The settle starts from the first run since the last settle that succeeded, when that is earlier
+        (``link_compiler.open_settle``, 2026-12-26): what a run wrote that ended before its settle is visited too
+        (``_settle_was_due``).
+
         A client that is no ``Neo4jClient`` (a test double) gives None when it has no strict reads or its read fails
         (WARNING): the settle then compiles nothing, or fails at its touched read (``[LINK-TLP-FAILED] stage=touched``)
         and closes nothing."""
@@ -5966,7 +6006,10 @@ class MISPToNeo4jSync:
                 return None
         for attempt in (1, 2):
             try:
-                return link_compiler.read_run_start(neo4j)
+                now = link_compiler.read_run_start(neo4j)
+                start = link_compiler.open_settle(neo4j, now)
+                self._settle_was_due = start != now
+                return start
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
                     raise RunStartUnreadable(type(exc).__name__) from None
@@ -5993,7 +6036,7 @@ class MISPToNeo4jSync:
 
     def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
         """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
-        ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp|node_view|compile> <error type>`` (and the link type of
+        ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp|node_view|values|compile> <error type>`` (and the link type of
         a visit), never a message."""
         stats = self.__dict__.setdefault("stats", {})
         stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
@@ -6030,7 +6073,8 @@ class MISPToNeo4jSync:
         *changed* None when the changed refs could not be read twice, *reads_ok* False when any read failed (each failed
         read counted once, ``stage=levels``). None for a client that answers no levels map, or a map but no list of
         changed refs, None included (a test double; the real client answers a list or raises): the settle then does
-        nothing."""
+        nothing. The reports a former run wrote that ended before its settle join those this run keeps in its memory
+        (``link_tlp.REPORTS_DUE_QUERY``, 2026-12-26)."""
         reads_ok = True
         levels: Optional[link_tlp.LinkLevels] = None
         try:
@@ -6052,6 +6096,15 @@ class MISPToNeo4jSync:
             return None
         else:
             changed = []
+        if isinstance(neo4j, neo4j_client_module.Neo4jClient):
+            try:
+                since = self._run_start if self.__dict__.get("_settle_was_due") else None
+                due = neo4j.run_strict(link_tlp.REPORTS_DUE_QUERY, {"since": since})
+                self._note_report_nodes_changed(str(row["record_ref"]) for row in due if row["node"])
+                self._note_report_refs_relinked(str(row["record_ref"]) for row in due if not row["node"])
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                self._link_tlp_failed("levels", type(exc).__name__)
+                reads_ok = False
         without_nodes: List[str] = []
         if levels is not None:
             try:
@@ -6082,7 +6135,7 @@ class MISPToNeo4jSync:
         3. Compile the compiled kinds (``_settle_compiled_kinds``, ``link_compiler.settle_kinds``), each over its
            visit set, in build order; a kind that fails does not stop the next.
         4. Stamp the changed nodes and every node without a stamp (``stamp_link_tlp_settled``), only when every type
-           was settled and every compiled kind succeeded.
+           was settled and every compiled kind succeeded, and note that no settle is due (``close_settle``, 2026-12-26).
 
         A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
         again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. A failed read of
@@ -6140,7 +6193,10 @@ class MISPToNeo4jSync:
             return
         missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
         stats["link_tlp_missing_refs"] = missing
-        visit = sorted(set(changed) | missing_refs)
+        # 2026-12-26: after a run that ended before its settle also the reports it wrote: such a run may have carried a
+        # level to the links that was set back since.
+        written = self.__dict__.get("_report_nodes_changed") or () if self.__dict__.get("_settle_was_due") else ()
+        visit = sorted(set(changed) | missing_refs | set(written))
         l1_ok = True
         try:
             result = settle(levels, visit)
@@ -6181,6 +6237,8 @@ class MISPToNeo4jSync:
             return
         try:
             neo4j.stamp_link_tlp_settled(changed)
+            if isinstance(neo4j, neo4j_client_module.Neo4jClient):
+                link_compiler.close_settle(neo4j)
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("stamp", type(exc).__name__)
 
@@ -6201,7 +6259,9 @@ class MISPToNeo4jSync:
         changed refs could not be read, every report ref above white and the missing refs) and, as the report refs
         whose own links are visited, *changed* (the refs whose level changed, or what stands in for them), the missing
         refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); the refs of the reports whose
-        node the run created or deleted (``_report_nodes_changed``, 2026-12-23) join *refs*; input health from this run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
+        node the run created or deleted (``_report_nodes_changed``, 2026-12-23), those of a former run that ended before
+        its settle included (2026-12-26), join *refs*; input health from this run's report
+        phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
         ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
         written, deleted or closed per kind (``link_tlp.kind_label``). A Neo4j client without strict reads (a test double) compiles
         nothing."""
@@ -6229,6 +6289,7 @@ class MISPToNeo4jSync:
             refs=refs,
             report_refs=report_refs,
             report_phase_failed=phase_failed,
+            rebuild_values=self._rebuild_open_values,
         )
         stats = self.__dict__.setdefault("stats", {})
         stats["link_compile_touched_seconds"] = round(result.touched_seconds, 3)
@@ -6257,6 +6318,306 @@ class MISPToNeo4jSync:
         stats["link_compile_visited"] = result.visited
         stats["link_compile_kinds"] = len(result.results)
         return out
+
+    def _read_held_values(self) -> None:
+        """Before the events are read (2026-12-26): the records whose values their node leaves out, since they are not open
+        while another record keeps the node open (``link_records.VALUES_LEFT_OUT``), and the records of a node the settle
+        rebuilds anyway (``VALUES_STALE``), with the uuid of that node.
+        ``parse_attribute``'s items of them are marked ``VALUES_HELD``. Read twice at most, then ``RunStartUnreadable``:
+        a run that does not know them would put their values on a node readers serve."""
+        self._held_values: Dict[str, Set[str]] = {}
+        neo4j = getattr(self, "neo4j", None)
+        if not isinstance(neo4j, neo4j_client_module.Neo4jClient):
+            return
+        for attempt in (1, 2):
+            try:
+                held: Dict[str, Set[str]] = {}
+                for label in node_view.NODE_LABELS:
+                    for row in neo4j.run_strict(node_view.left_out_statement(label), dict(link_records.ENTRY_PARAMS)):
+                        held.setdefault(str(row["a"]), set()).add(str(row["uuid"]))
+                self._held_values = held
+                return
+            except Exception as exc:  # noqa: BLE001 - named by its type only
+                if attempt == 2:
+                    raise RunStartUnreadable(type(exc).__name__) from None
+                logger.warning(
+                    "[OPEN-VALUES] the records a node leaves out could not be read: %s; reading them once more",
+                    type(exc).__name__,
+                )
+
+    def _hold_values(self, item: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """*item*, its record marked ``VALUES_HELD`` when ``_read_held_values`` names it on the node the item is of. On
+        another node (its value was edited in MISP) it is the only record, and its values wait there unserved."""
+        held = self.__dict__.get("_held_values")
+        if held and item:
+            for record in item.get("records") or ():
+                nodes = held.get(record.get("a"))
+                if nodes and _item_node_uuid(item) in nodes:
+                    record[node_view.VALUES_HELD] = True
+        return item
+
+    def _rebuild_open_values(
+        self, levels: "link_tlp.LinkLevels", touched: Mapping[str, Iterable[str]]
+    ) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
+        """Give an open node the values of its open records only (2026-12-26), before the settle's node compile
+        (``link_compiler.settle_kinds``), which opens it.
+
+        A value a record gives (``node_view.GATED_PROPERTIES``) is written when the record is open at its own level. When
+        that record is made stricter, closed by its report or deleted in MISP while another keeps the node open, the
+        value would stay and be served. So the values of the nodes ``node_view.mixed_statement`` finds among *touched*
+        and those of ``node_view.stale_statement`` are taken off, and their open records are read from MISP again and
+        written as a sync writes them: the node is then what a fresh build gives. The records that are not open are
+        listed on the node (``VALUES_LEFT_OUT``), so the settle that finds one open again, in this run or a later one,
+        gives its values back, and a node whose list is right is not written. Only nodes and their ``SOURCED_FROM`` edges
+        are written, no link.
+
+        Returns the nodes rebuilt and those closed instead, element ids per label. A failure counts as one of the settle
+        (``stage=values``): the run fails, keeps ``last_sync`` and stamps no report, so the next run rebuilds what this
+        one could not. When a node's records could not be judged or its values not taken off, it is closed and marked
+        ``VALUES_STALE``; when they could not be written again (MISP is down), it stays without them, marked."""
+        neo4j = self.neo4j
+        t0 = time.monotonic()
+        nodes: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        closed: Dict[str, Set[str]] = {}
+        ok = True
+
+        def strict(label: str, statement: str, params: Dict[str, Any], close: Iterable[str] = ()) -> Any:
+            """The rows of *statement*, tried twice; None when it failed: the nodes *close* are then closed."""
+            for attempt in (1, 2):
+                try:
+                    return list(neo4j.run_strict(statement, params))
+                except Exception as exc:  # noqa: BLE001 - named by its type only
+                    if attempt == 1:
+                        logger.warning("[OPEN-VALUES] %s: %s; trying once more", label, type(exc).__name__)
+                        continue
+                    self._link_tlp_failed("values", type(exc).__name__, label)
+            if close:
+                closed.setdefault(label, set()).update(close)
+                strict(label, node_view.close_statement(label, stale=True), {"nv_ids": list(close)})
+            return None
+
+        for label in node_view.NODE_LABELS:
+            params = node_view.view_params(label, levels)
+            marked = strict(label, node_view.stale_statement(label), {})
+            ok &= marked is not None
+            ids = {str(x) for x in touched.get(label, ()) if x} | {str(row["id"]) for row in marked or ()}
+            for batch in _batches(sorted(ids), OPEN_VALUES_READ_BATCH):
+                rows = strict(label, node_view.mixed_statement(label), {**params, "nv_ids": batch}, batch)
+                ok &= rows is not None
+                nodes.setdefault(label, {}).update({str(row["id"]): row for row in rows or ()})
+        stats = self.stats
+        stats["open_values_nodes"] = sum(len(rows) for rows in nodes.values())
+        records = missing = 0
+        events: Dict[str, Dict[str, Any]] = {}
+        self._events_not_given: Set[str] = set()
+        for label, by_id in nodes.items():
+            for batch in _batches(sorted(by_id), OPEN_VALUES_WRITE_BATCH):
+                if strict(label, node_view.reset_values_statement(label), {"nv_ids": batch}, batch) is None:
+                    ok = False
+                    continue
+                try:
+                    read, lost, names = self._write_open_records(label, {node: by_id[node] for node in batch}, events)
+                    records, missing = records + read, missing + sum(map(len, lost.values()))
+                    given = [
+                        {
+                            "id": node,
+                            "names": sorted(names.get(node, ())),
+                            "left": sorted({*by_id[node]["left"], *lost.get(node, ())}),
+                        }
+                        for node in batch
+                    ]
+                    neo4j.run_strict(node_view.rebuilt_statement(label), {"nv_rows": given})
+                except Exception as exc:  # noqa: BLE001 - named by its type only; the values stay off
+                    self._link_tlp_failed("values", type(exc).__name__, label)
+                    ok = False
+        stats["open_values_seconds"] = round(time.monotonic() - t0, 3)
+        if stats["open_values_nodes"] or not ok:
+            logger.log(
+                logging.WARNING if missing or not ok else logging.INFO,
+                "[OPEN-VALUES] %d node(s) with a record that closed, opened again or is gone (%s): values from %d open "
+                "record(s) of MISP; %d more not found there; %d node(s) closed; %.2f s",
+                stats["open_values_nodes"],
+                ", ".join(f"{label} {len(rows)}" for label, rows in nodes.items() if rows),
+                records,
+                missing,
+                sum(len(ids) for ids in closed.values()),
+                stats["open_values_seconds"],
+            )
+        if not ok:
+            self._compiled_settle_ok = False
+        return {label: set(rows) - closed.get(label, set()) for label, rows in nodes.items()}, closed
+
+    def _write_open_records(
+        self, label: str, nodes: Mapping[str, Mapping[str, Any]], events: Dict[str, Dict[str, Any]]
+    ) -> Tuple[int, Dict[str, Set[str]], Dict[str, Set[str]]]:
+        """Read the records of *nodes* (rows of ``node_view.mixed_statement`` by id) from MISP by their attribute uuids
+        and write them on their nodes, event by event in the order of a full sync; first those of the names folded into an
+        actor or malware, whose single values its own records then replace, as the merge keeps the canonical's. *events*
+        keeps the event metadata read. A record the search does not give is looked for in its event
+        (``_attributes_of_event``). Returns the records read and, per node, those not found (MISP returned none, or one
+        that is of another object or cites other reports now: the next sync that reads its event judges it) and the
+        folded names an open record gives. The run's counts stay what they were: these attributes were counted when their
+        events were synced."""
+        wanted: Dict[str, str] = {}
+        cited: Dict[str, Set[str]] = {}
+        event_of: Dict[str, str] = {}
+        lost: Dict[str, Set[str]] = {}
+        for node_id, row in nodes.items():
+            for record in row["records"]:
+                key = str(record.get("a") or "")
+                if not link_records.is_uuid_key(key):
+                    lost.setdefault("", set()).add(key)  # MISP cannot be asked for it: counted, on no node's list
+                    continue
+                lost.setdefault(node_id, set()).add(key)
+                wanted[key] = node_id
+                cited[key] = {str(ref) for ref in record.get("r") or ()}
+                event_of[key] = str(record.get("e") or "")
+        attributes: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for batch in _batches(sorted(wanted), OPEN_VALUES_MISP_BATCH):
+            for attr in self._fetch_attributes_by_uuid(batch):
+                key = str(attr.get("uuid") or "").lower()
+                if key in wanted:
+                    attributes.setdefault(str(attr.get("event_id") or ""), {})[key] = attr
+        unanswered: Dict[str, Set[str]] = {}
+        for key in wanted.keys() - {key for rows in attributes.values() for key in rows}:
+            unanswered.setdefault(event_of[key], set()).add(key)
+        for event_id in sorted(unanswered.keys() - {""}, key=_numeric_key):
+            for key, attr in self._attributes_of_event(event_id, unanswered[event_id], events).items():
+                attributes.setdefault(event_id, {})[key] = attr
+        for event_id in attributes:
+            event = events.get(event_id) or self._event_metadata(event_id)
+            if event is None:
+                raise RuntimeError("an event MISP no longer lists")
+            events[event_id] = event
+        found = 0
+        names: Dict[str, Set[str]] = {}
+        folded: List[List[Dict[str, Any]]] = []
+        own: List[List[Dict[str, Any]]] = []
+        counts = copy.deepcopy(self.stats)
+        try:
+            for event_id in sorted(attributes, key=lambda e: (_event_sort_key(events[e]), _numeric_key(e))):
+                items: List[Dict[str, Any]] = []
+                for key, attr in sorted(
+                    attributes[event_id].items(), key=lambda pair: _numeric_key(str(pair[1].get("id") or ""))
+                ):
+                    item = self.parse_attribute(attr, events[event_id])
+                    if item is None or not self._is_of_node(label, item, nodes[wanted[key]]):
+                        continue
+                    if {str(ref) for ref in item["records"][0].get("r") or ()} != cited[key]:
+                        continue
+                    found += 1
+                    lost[wanted[key]].discard(key)
+                    if node_view.values_open(item):
+                        items.append(item)
+                of_names: List[Dict[str, Any]] = []
+                of_nodes: List[Dict[str, Any]] = []
+                for item in _dedupe_parsed_items(items):
+                    node_id = wanted[str(item["records"][0]["a"])]
+                    name = self._under_node_name(label, item, nodes[node_id])
+                    (of_names if name else of_nodes).append(item)
+                    if name and nodes[node_id].get("open"):
+                        names.setdefault(node_id, set()).add(name)
+                folded.append(of_names)
+                own.append(of_nodes)
+            self._write_all(label, folded)
+            named = {item["name"] for items in folded for item in items}
+            if named:
+                named &= {
+                    canonicalize_merge_key(label, {"name": x.get("name")})["name"] for items in own for x in items
+                }
+                self.neo4j.run_strict(node_view.own_confidence_statement(label), {"nv_names": sorted(named)})
+            self._write_all(label, own)
+        finally:
+            self._take_feed_fact_drops()
+            for event_id in attributes:
+                (self.__dict__.get("_otx_gate_notes") or {}).pop(event_id, None)
+            self.stats.clear()
+            self.stats.update(counts)
+        return found, lost, names
+
+    def _write_all(self, label: str, batches: Iterable[List[Dict[str, Any]]]) -> None:
+        for items in batches:
+            failed = self._write_node_items(label, items)
+            if failed:
+                raise RuntimeError(f"{failed} write(s) failed")
+
+    @staticmethod
+    def _folded_name(label: str, item: Mapping[str, Any], node: Mapping[str, Any]) -> Optional[str]:
+        """The name of *item* in the graph's form when the enrichment folded it into its *node*, an actor or malware."""
+        if not node.get("name"):
+            return None
+        own = canonicalize_merge_key(label, {"name": item.get("name")})["name"]
+        return own if own != node["name"] and own in (node.get("merged") or ()) else None
+
+    @classmethod
+    def _is_of_node(cls, label: str, item: Mapping[str, Any], node: Mapping[str, Any]) -> bool:
+        return _item_node_uuid(item) == node.get("uuid") or cls._folded_name(label, item, node) is not None
+
+    @classmethod
+    def _under_node_name(cls, label: str, item: Dict[str, Any], node: Mapping[str, Any]) -> Optional[str]:
+        """Give *item* the name of its *node*: the record of a name the enrichment folded into an actor or malware is
+        written on the node that holds it, its own name as an alias, as the merge left it. Returns that name."""
+        own = cls._folded_name(label, item, node)
+        if own:
+            item["name"] = node["name"]
+            item["aliases"] = [*(item.get("aliases") or []), own]
+        return own
+
+    def _attributes_of_event(
+        self, event_id: str, uuids: Collection[str], events: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, Dict[str, Any]]:
+        """The attributes *uuids* of the event *event_id*, by uuid, as the sync reads a whole event, for those a search by
+        uuid did not give: MISP takes rows out of that answer (Allowedlist entries, the sync account's default search
+        filters) which the event itself lists. None of an event the sync reads by search too (above
+        ``EDGEGUARD_MISP_PAGED_FETCH_ABOVE`` attributes), that MISP cannot give whole, in time (asked once per settle: each
+        call tries for minutes), or that is gone."""
+        event = events.get(event_id) or self._event_metadata(event_id)
+        if event is None:
+            return {}
+        events[event_id] = event
+        paged_above = _paged_fetch_above()
+        if event_id in self._events_not_given or 0 < paged_above < int(event.get("attribute_count") or 0):
+            return {}
+        try:
+            whole = self.fetch_event_details(event_id) or {}
+        except (MispTransientServerError, requests.exceptions.RequestException):
+            self._events_not_given.add(event_id)
+            return {}
+        rows = {str(a.get("uuid") or "").lower(): a for a in coerce_misp_attribute_list(whole.get("Attribute"))}
+        return {uuid: rows[uuid] for uuid in uuids if uuid in rows and not rows[uuid].get("deleted")}
+
+    def _fetch_attributes_by_uuid(self, uuids: List[str]) -> List[Dict[str, Any]]:
+        """The live attributes *uuids* of MISP (``POST /attributes/restSearch``), with their tags and ``event_id``."""
+        body = self._misp_post_json(
+            "/attributes/restSearch", {"uuid": list(uuids), "limit": len(uuids), "page": 1, "returnFormat": "json"}
+        )
+        response = body.get("response") if isinstance(body, dict) else None
+        if response == []:  # MISP's other form of "none of them"
+            return []
+        if not isinstance(response, dict):
+            raise ValueError("an answer without a response")
+        rows = coerce_misp_attribute_list(response.get("Attribute"))
+        for attr in rows:
+            attr.pop("Event", None)  # restSearch adds the parent event; ``parse_attribute`` gets it apart
+        return rows
+
+    def _write_node_items(self, label: str, items: List[Dict[str, Any]]) -> int:
+        """Write parsed *items* of one *label* on their nodes, no link. Returns how many failed."""
+        if label == "CVE":
+            return sum(1 for outcome in self._merge_cves(items) if outcome is not True) if items else 0
+        if label == "Indicator":
+            by_source: Dict[str, List[Dict[str, Any]]] = {}
+            for item in items:
+                by_source.setdefault(item.get("tag", "misp"), []).append(item)
+            return sum(self.neo4j.merge_indicators_batch(rows, source_id=src)[1] for src, rows in by_source.items())
+        write = {
+            "Malware": self.neo4j.merge_malware,
+            "ThreatActor": self.neo4j.merge_actor,
+            "Technique": self.neo4j.merge_technique,
+            "Tactic": self.neo4j.merge_tactic,
+            "Tool": self.neo4j.merge_tool,
+        }[label]
+        return sum(1 for item in items if not write(item, source_id=item.get("tag", "misp")))
 
     @staticmethod
     def _event_orgc(index_row: Dict[str, Any], event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -6658,7 +7019,7 @@ class MISPToNeo4jSync:
         self._flush_feed_fact_drops(event_id, count=False)
 
         for attr in attributes:
-            item = self.parse_attribute(attr, full_event)
+            item = self._hold_values(self.parse_attribute(attr, full_event))
             self._note_parsed_attribute(event_id, attr, item)
             if item:
                 event_items.append(item)
@@ -6732,7 +7093,7 @@ class MISPToNeo4jSync:
             page_items: List[Dict] = []
 
             for attr in page_attrs:
-                item = self.parse_attribute(attr, full_event)
+                item = self._hold_values(self.parse_attribute(attr, full_event))
                 self._note_parsed_attribute(event_id, attr, item)
                 if item:
                     page_items.append(item)
@@ -8749,7 +9110,9 @@ class MISPToNeo4jSync:
             return False
 
         self._run_start = None
+        self._settle_was_due = False
         self._report_refs_relinked = set()
+        self._report_nodes_changed = set()
 
         # Initialized up-front so the accounting gauges always have a value
         # to read in the finally block — even on early-return or crash
@@ -8763,6 +9126,7 @@ class MISPToNeo4jSync:
             # ERROR ``[LINK-TLP-FAILED] stage=run_start <type>`` (``link_tlp_errors``), the run fails.
             try:
                 self._run_start = self._read_run_start()
+                self._read_held_values()
             except RunStartUnreadable as exc:
                 self._link_tlp_failed("run_start", exc.error_type)
                 msg = (
@@ -8841,7 +9205,16 @@ class MISPToNeo4jSync:
                     sector or "all",
                 )
                 self.stats["zero_events"] = True
+                if self._settle_was_due:
+                    # 2026-12-26: a run that ended before its settle left links and values this one has to carry on.
+                    self._settle_link_tlp()
                 self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
+                if int(self.stats.get("link_tlp_errors", 0) or 0):
+                    msg = "no event to sync, and the settle a former run left due failed (grep -F [LINK-TLP-FAILED])"
+                    logger.error(msg)
+                    self._last_sync_failure_reason = msg
+                    record_collection_failure("misp_to_neo4j", msg)
+                    return False
                 record_collection_success("misp_to_neo4j")
                 return True
 

@@ -51,11 +51,23 @@ EDGE_VALUES = (
 @pytest.fixture
 def run(client, raw_driver, monkeypatch):  # noqa: F811
     """One sync over *events* (``(event, attributes)``): the writes, then the retraction. *changed* false: an incremental
-    run in which no attribute changed. *listed*: the index's attribute counts, where they differ from what is read."""
+    run in which no attribute changed. *listed*: the index's attribute counts, where they differ from what is read.
+    *held*: the records whose values stay off their node (``_read_held_values``)."""
     monkeypatch.setenv("EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC", "0")
 
-    def go(*events, mode="incremental", changed=True, listed=None, gone=(), untrusted=(), tags=None, state_file=None):
+    def go(
+        *events,
+        mode="incremental",
+        changed=True,
+        listed=None,
+        gone=(),
+        untrusted=(),
+        tags=None,
+        state_file=None,
+        held=None,
+    ):
         s = rm.MISPToNeo4jSync(neo4j_client=client)
+        s._held_values = held
         s.sync_state_file = state_file
         s.known_event_tags = tags
         s._attr_since = None if changed else LATER
@@ -66,7 +78,7 @@ def run(client, raw_driver, monkeypatch):  # noqa: F811
         }
         s.fetch_event_meta = lambda event_id, relink=False: {} if event_id in gone else {"id": event_id}
         for e, attrs in events:
-            event = dict(e, Attribute=[dict(a, timestamp="1700000000") for a in attrs])
+            event = dict(e, Attribute=[{"timestamp": "1700000000", **a} for a in attrs])
             _written, errors = s._process_fetched_event(e["id"], event)
             assert errors == 0
         s._retract_records(mode)

@@ -53,7 +53,14 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 import link_tlp
 from graph_shape_checks import SECTOR_ZONES
-from link_records import ENTRY_PARAMS, REPORT_LINK_REMOVED_AT, SOURCED_REMOVED_AT, cypher_skipped_entries
+from link_records import (
+    ENTRY_PARAMS,
+    REPORT_LINK_REMOVED_AT,
+    SETTLE_DUE_SINCE,
+    SETTLE_REFS_DUE,
+    SOURCED_REMOVED_AT,
+    cypher_skipped_entries,
+)
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -66,6 +73,8 @@ __all__ = [
     "STAT_KEYS",
     "CompileResult",
     "RUN_START_QUERY",
+    "SETTLE_DONE_QUERY",
+    "SETTLE_OPEN_QUERY",
     "SettleResult",
     "Touched",
     "Generator",
@@ -87,6 +96,8 @@ __all__ = [
     "own_count_statement",
     "plan_statement",
     "read_run_start",
+    "open_settle",
+    "close_settle",
     "read_touched",
     "record_step_stats",
     "register",
@@ -1206,6 +1217,17 @@ def fail_kind(
 # The run start on Neo4j's clock (0.7.2, O-D30): the sync reads it when it starts, so it compares with the
 # ``updated_at`` and ``first_imported_at`` its writers set with ``datetime()``.
 RUN_START_QUERY = "RETURN datetime() AS now"
+# 2026-12-26: since when no settle has succeeded (``link_records.SETTLE_DUE_SINCE``): a run sets it to its start when it is
+# not set, a settle that succeeded takes it off. A run that was killed or failed before its settle wrote (a deleted record,
+# a rebuilt value) what only a settle carries on, and the next run may find no change of its own there: its settle
+# therefore starts from this time, not from its own start.
+_SETTLE_NODE = 'MATCH (s:Source {source_id: "misp"}) '
+SETTLE_OPEN_QUERY = (
+    f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = coalesce(s.{SETTLE_DUE_SINCE}, $now) RETURN s.{SETTLE_DUE_SINCE} AS now"
+)
+SETTLE_DONE_QUERY = (
+    f"{_SETTLE_NODE}SET s.{SETTLE_DUE_SINCE} = null, s.{SETTLE_REFS_DUE} = null RETURN count(s) AS nodes"
+)
 # Element ids per statement of the visit-set reads.
 VISIT_BATCH_SIZE = 5000
 
@@ -1219,10 +1241,26 @@ def read_run_start(client: Any) -> Any:
     rows = _run(client, RUN_START_QUERY, {})
     if not rows or rows[0].get("now") is None:
         raise RuntimeError("no row")
-    now = rows[0]["now"]
+    return _fixed_offset(rows[0]["now"])
+
+
+def _fixed_offset(now: Any) -> Any:
     if getattr(now, "tzinfo", None) is not None and callable(getattr(now, "astimezone", None)):
         now = now.astimezone(_dt.timezone.utc)
     return now
+
+
+def open_settle(client: Any, run_start: Any) -> Any:
+    """Note on the graph that a settle is due (``SETTLE_DUE_SINCE``) and return the time it starts from: *run_start*, or
+    the start of the first run since the last settle that succeeded. Raises when it cannot be written. A graph without
+    the ``Source`` node holds no record yet: *run_start*."""
+    rows = _run(client, SETTLE_OPEN_QUERY, {"now": run_start})
+    return _fixed_offset(rows[0]["now"]) if rows else run_start
+
+
+def close_settle(client: Any) -> None:
+    """The settle of this run succeeded: none is due."""
+    _run(client, SETTLE_DONE_QUERY, {})
 
 
 @dataclass(frozen=True)
@@ -1520,11 +1558,13 @@ class SettleResult:
         return sum(r.stats["written"] + r.stats["deleted"] + r.stats["closed"] for r in self.results)
 
 
-def _compile_nodes(client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]]) -> Any:
+def _compile_nodes(
+    client: Any, levels: Optional[link_tlp.LinkLevels], ids: Mapping[str, Iterable[str]], release: bool = False
+) -> Any:
     """The node compile (``node_view.compile_nodes``) of the nodes *ids*, before the link kinds (build spec NV-3)."""
     import node_view  # local: node_view reads the records with ``link_kinds``, which imports this module
 
-    return node_view.compile_nodes(client, levels, ids)
+    return node_view.compile_nodes(client, levels, ids, release=release)
 
 
 def _settle_reads(
@@ -1544,6 +1584,14 @@ def _settle_reads(
         return values, _visit_without_values(client, spec, touched, values), error or e
 
 
+# What ``settle_kinds`` runs, with the levels map, over the touched nodes (element ids per label) before their compile. It
+# returns the nodes it wrote, which are compiled too, and those it closed because it failed, which are not.
+ValuesRebuild = Callable[
+    [link_tlp.LinkLevels, Mapping[str, frozenset]],
+    Tuple[Mapping[str, Iterable[str]], Mapping[str, Iterable[str]]],
+]
+
+
 def settle_kinds(
     client: Any,
     levels: Optional[link_tlp.LinkLevels],
@@ -1553,11 +1601,14 @@ def settle_kinds(
     report_refs: Iterable[str] = (),
     report_phase_failed: Optional[Mapping[str, bool]] = None,
     kinds: Optional[Sequence[Union[link_tlp.Kind, LinkKind]]] = None,
+    rebuild_values: Optional[ValuesRebuild] = None,
 ) -> SettleResult:
     """The settle of the compiled kinds (0.7; 2026-12-19, S2c, build spec S2-8), run by the sync after its report
     phase. *levels*: the levels map read again after the report phase (None when it could not be read); *run_start*,
     *refs* and *report_refs*: see ``read_touched``; *report_phase_failed*: this run's report phase result per feed
-    (input health, 0.6.1). *kinds*: the registered kinds when None, in registration order.
+    (input health, 0.6.1). *kinds*: the registered kinds when None, in registration order. *rebuild_values*
+    (2026-12-26; not called without a levels map): run over the touched nodes before their compile, so that no node
+    opens with a value of a record that is not open and the kinds read the values the nodes keep.
 
     The touched read is retried once; when it fails again no visit set exists: nothing is compiled or closed, ERROR
     ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Without a run start (*run_start* None)
@@ -1604,6 +1655,13 @@ def settle_kinds(
                 type(e).__name__,
             )
     out.touched_seconds = time.monotonic() - t0
+    left_out: Mapping[str, Iterable[str]] = {}
+    if rebuild_values is not None and levels is not None:
+        rebuilt, left_out = rebuild_values(levels, touched.nodes)
+        both = {*touched.nodes, *rebuilt}
+        touched = replace(
+            touched, nodes={label: touched.of(label) | frozenset(rebuilt.get(label, ())) for label in both}
+        )
     out.touched = touched.size
     if not out.touched and not touched.reports and not touched.report_refs:
         # Nothing the reader declarations name changed: every visit set is empty, so no per-run value is read.
@@ -1611,7 +1669,8 @@ def settle_kinds(
             out.results.append(_finish(spec, CompileResult(kind=spec.label, pass_name="settle"), time.monotonic()))
         out.seconds = time.monotonic() - t0
         return out
-    out.nodes = _compile_nodes(client, levels, touched.nodes)
+    compiled = {label: ids - frozenset(left_out.get(label, ())) for label, ids in touched.nodes.items()}
+    out.nodes = _compile_nodes(client, levels, compiled)
     first = {spec.kind: _settle_reads(client, spec, touched) for spec in specs if spec.visit_first}
     for spec in specs:
         values, visit, failure = first.get(spec.kind) or _settle_reads(client, spec, touched)
@@ -1630,6 +1689,11 @@ def settle_kinds(
                 pass_name="settle",
             )
         )
+    gone = {label: compiled.get(label, frozenset()) & ids for label, ids in touched.removed.items()}
+    if out.ok and any(gone.values()):
+        # 2026-12-26: only now, with its links settled, a node another system created that lost its last record is its
+        # creator's again: until then ``SOURCED_REMOVED_AT`` leads the next settle to it.
+        out.nodes.ok &= _compile_nodes(client, levels, gone, release=True).ok
     out.seconds = time.monotonic() - t0
     return out
 

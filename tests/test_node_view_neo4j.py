@@ -59,12 +59,32 @@ def _derived(driver, uuid: str) -> Dict[str, Any]:
     return {key: node[key] for key in keys if key in node}
 
 
-def _compile(client) -> node_view.NodeViewResult:
-    return node_view.compile_nodes(client, client.read_link_levels())
+def _compile(client, **kw) -> node_view.NodeViewResult:
+    """The compile of every node, after what the settle does before it (``_list_left_out``)."""
+    _list_left_out(client)
+    return node_view.compile_nodes(client, client.read_link_levels(), **kw)
 
 
-def _checked(client) -> Dict[str, Dict[str, Any]]:
-    """Check 18g's row per label; every one without a defect."""
+def _list_left_out(client) -> None:
+    """What the settle of the sync writes on an open node with a record that is not (``VALUES_LEFT_OUT``); the worlds here
+    are built without one."""
+    levels = client.read_link_levels()
+    for label in node_view.NODE_LABELS:
+        ids = [r["id"] for r in client.run_strict(f"MATCH (n:{label}) RETURN elementId(n) AS id", {})]
+        rows = client.run_strict(
+            node_view.mixed_statement(label), {**node_view.view_params(label, levels), "nv_ids": ids}
+        )
+        client.run_strict(
+            f"UNWIND $rows AS row MATCH (n:{label}) WHERE elementId(n) = row.id "
+            f"SET n.{link_records.VALUES_LEFT_OUT} = row.left",
+            {"rows": [{"id": r["id"], "left": r["left"]} for r in rows if r["open"] and r["left"]]},
+        )
+
+
+def _checked(client, listed: bool = False) -> Dict[str, Dict[str, Any]]:
+    """Check 18g's row per label; every one without a defect. *listed*: the graph has its lists of records left out."""
+    if not listed:
+        _list_left_out(client)
     levels = client.read_link_levels()
     out = {}
     for label in node_view.NODE_LABELS:
@@ -247,7 +267,7 @@ def test_a_node_that_lost_its_last_record_is_closed_and_a_node_without_records_i
     world.add("ThreatActor", "a2", "claimed", props={"source": ["pkg"]}, edges=[Edge("pkg", facts=[claim])])
     build(raw_driver, world)
     untouched = {u: _node(raw_driver, u) for u in ("a1", "a2", "c3", "i1")}
-    assert _compile(client).ok
+    assert _compile(client, release=True).ok
     assert {u: _node(raw_driver, u) for u in untouched} == untouched
     first, second = _node(raw_driver, "c1"), _node(raw_driver, "c2")
     assert (first["tlp"], first["source"], first.get("tag"), first.get("cwe")) == ("amber", [], None, None)
@@ -343,7 +363,14 @@ def test_a_partners_node_keeps_the_values_its_creator_gave_it(client, raw_driver
         f"n.{link_records.SOURCED_REMOVED_AT} = datetime()",
         t=own,
     )
-    assert _compile(client).ok
+    # Until the settle has compiled its links it is closed, and keeps the mark that leads the next settle to it.
+    for written in (1, 0):
+        assert _compile(client).counts["CVE"]["written"] == written
+        node = _node(raw_driver, "p1")
+        assert node["tlp"] == ("red" if own == "red" else "amber") and node["edgeguard_enriched"] is True
+        assert (node["source"], node["tags"]) == (before["source"], before["tags"])
+        assert link_records.SOURCED_REMOVED_AT in node
+    assert _compile(client, release=True).ok
     node = _node(raw_driver, "p1")
     assert {key: node.get(key) for key in before} == before and node.get("tlp") == own
     assert not {"edgeguard_enriched", node_view.PARTNER_VALUES, link_records.SOURCED_REMOVED_AT} & set(node)
@@ -498,7 +525,9 @@ def test_the_acceptance_check_finds_a_field_that_is_not_the_open_records(client,
     assert (labels["Indicator"]["judged_nodes"], labels["Malware"]["restricted_only"]) == (1, 1)
     assert labels["Malware"]["open_links_to_restricted_nodes"] == 1
     assert labels["CVE"]["note"] == "not exercised: no node has a record"
+    no_list = f"MATCH (n {{uuid: 'i1'}}) SET n.{link_records.VALUES_LEFT_OUT} = null"
     for change, label, fields in (
+        (no_list, "Indicator", {link_records.VALUES_LEFT_OUT: 1}),  # no settle judged its values
         ("MATCH (n {uuid: 'i1'}) SET n.misp_event_ids = n.misp_event_ids + '2'", "Indicator", {"misp_event_ids": 1}),
         ("MATCH (n {uuid: 'i1'}) SET n.pulse_malware_families = ['fam']", "Indicator", {"pulse_malware_families": 1}),
         ("MATCH (n {uuid: 'm1'}) SET n.tlp = 'white'", "Malware", {"tlp": 1}),
@@ -516,8 +545,8 @@ def test_a_merge_gives_the_node_the_open_view_of_both(client, raw_driver, monkey
     """S5-T9: the alias merge folds ``snake`` into ``turla``; only a restricted record gives *held*: it is amber *by*
     its own level or the level of the report it cites. The merged node is open, its fields hold the open record alone,
     and a name only a restricted record gives is on no list a surface shows: neither the folded node's own nor one it
-    holds, nor its description. The canonical name itself is the public reference's, and what its own record states
-    stays by the rule of every node (class G: the record's own level)."""
+    holds, nor its description. The canonical name itself is the public reference's; what a record of it that is not
+    open stated (its values, the names folded into it before) goes, whatever closes it: the merge opens the node."""
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
     world = World()
     world.report(f"{OTX}:held", "amber")
@@ -526,24 +555,27 @@ def test_a_merge_gives_the_node_the_open_view_of_both(client, raw_driver, monkey
         if name == held:
             level, event, refs = ("amber", "31", []) if by == "its own level" else ("white", "31", [f"{OTX}:held"])
         props = {"edgeguard_managed": True, "tlp": "red", "source": [OTX], "misp_event_ids": [event]}
+        aliases = [f"{name} team"]
         if name == "snake":
             props.update(description="what snake is", description_source=OTX, confidence_score=0.5)
+        else:
+            props.update(merged_from=["krypton"])
+            aliases.append("krypton")
         edges = [Edge(OTX, records=[record(event, level, refs)])]
-        world.add("ThreatActor", name, name, props=props, aliases=[f"{name} team"], edges=edges)
+        world.add("ThreatActor", name, name, props=props, aliases=aliases, edges=edges)
     build(raw_driver, world)
     assert _compile(client).ok
     assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
     (node,) = [r["p"] for r in _run(raw_driver, "MATCH (a:ThreatActor) RETURN properties(a) AS p")]
     assert (node["name"], node["tlp"], node["source"], node["misp_event_ids"]) == ("turla", "white", [OTX], ["21"])
     shown, internal = node.get("merged_from"), node.get("merged_from_restricted")
-    assert (shown, internal) == ((None, ["snake"]) if held == "snake" else (["snake"], None))
-    given = {"snake": {"snake", "snake team"}, "turla": {"turla team"}}
-    if held == "snake" or by == "its own level":
-        del given[held]
+    assert (shown, internal) == ((["krypton"], ["snake"]) if held == "snake" else (["snake"], ["krypton"]))
+    given = {"snake": {"snake", "snake team"}, "turla": {"krypton", "turla team"}}
+    del given[held]
     assert set(node.get("aliases") or []) == set().union(*given.values())
     described = (node.get("description"), node.get("description_source"), node.get("confidence_score"))
     assert described == ((None, None, None) if held == "snake" else ("what snake is", OTX, 0.5))
-    assert _checked(client)["ThreatActor"]["nodes"] == 1
+    assert _checked(client, listed=True)["ThreatActor"]["nodes"] == 1
 
 
 def _sectors(world: World) -> None:

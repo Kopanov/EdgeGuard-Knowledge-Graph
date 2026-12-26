@@ -103,7 +103,7 @@ An indicator, and its link to the malware family that all the records name. A te
 | A report record (Event Report) is deleted in MISP | Every record that cites it closes, because the report is missing | The next sync that reads the event |
 | `EDGEGUARD_DEFAULT_TLP` is changed | New records without a stated level get the new default. Records already tagged in MISP keep their tag | The next collection |
 
-All of this happens in the same step of the sync: it reads the current levels, recomputes the nodes it touched, then their links. The enrichment that follows rebuilds the campaigns. No manual repair is needed, and a graph updated over time ends up like one built from scratch, apart from the [limits](#limits) below.
+All of this happens in the same step of the sync: it reads the current levels, recomputes the nodes it touched, then their links. When a node stays open by another record, the values of the record that closed or was deleted (a description, a score, the last report) go too: the sync takes the node's values off and writes those of its open records again, read from MISP. The enrichment that follows rebuilds the campaigns. No manual repair is needed, and a graph updated over time ends up like one built from scratch, apart from the [limits](#limits) below.
 
 ## What the level affects
 
@@ -160,9 +160,11 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 
 ## Limits
 
-- **A value can outlive its record.** When a record is made stricter or deleted while its node keeps another open record, the sources, sectors, ids and links follow at once. A single value it gave (a description, a score) stays until a source writes that value again. ATT&CK's technique and software lists are the exception: they go at once.
+- **While a sync runs, a value can be ahead of its report.** The sync writes what a record says by the record's own level, and applies the level of the report it cites at the end of the same run. When a new record is open, its report is restricted and another record keeps the node open, the values of the new record can be read until then. Later runs know the report's level and hold the values back. After a run that ended early, this holds from the end of the next run that succeeds.
+- **On a node another system created, a value can outlive its record.** EdgeGuard adds its values beside the creator's and cannot tell the two apart later. A description or score that a record gave stays on such a node after the record is made stricter or deleted, while another open record keeps the node served, until a source writes that value again. So does one from a record that is open while the report it cites is restricted. The sources, sectors, ids and links follow at once.
+- **On such a node, a source's link can lose its dates.** When one of a source's records of the node is deleted, the first and last date on the link to that source go. They come back when a sync writes the source's other record again (a full sync, or a change of that record).
+- **Public ATT&CK names and ids stay.** An actor or malware keeps its ATT&CK id and the canonical name of the public reference, also when only a restricted record led to them. They say nothing about the record.
 - **A node outlives its last record.** When the last record of a value is deleted in MISP, its node stays in the database, closed: at least amber, without the values its records gave, and no API or export serves it. A graph built from scratch does not have it.
-- **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
 - **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
 - **The date a value came in is EdgeGuard's own.** `first_imported_at` says when EdgeGuard first had the value, from any record. When that record was restricted and an open one came later, the date stays, and the `first_seen` of an open campaign with that indicator can be as early as it. No answer says which record it was.
 - **A campaign keeps the dates of an indicator that has expired since it was built.** A graph built from scratch reads the active indicators only, so its `first_seen` and `last_seen` can be narrower.
@@ -185,9 +187,10 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.
 - 2026-12-25 — Limits: a node outlives its last record.
 - 2026-12-24 — First version.

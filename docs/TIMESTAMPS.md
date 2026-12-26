@@ -311,7 +311,7 @@ Each MISP attribute behind an item edge has its own entry in `r.record_tlps` ([K
 
 The composed value is stored, not its parts, as text `YYYY-MM-DDTHH:MM:SSZ`: the instant in UTC to the second, fractions cut (a value without a zone is read as UTC, a date as its midnight in UTC), so string order is time order in Python and in Cypher. A key with no date is absent (Invariant 1). A date that does not parse is left out of the entry and counted (`record_dates_unparsed`, logged on the run's `[LINK-INPUTS]` line); the entry keeps its other values. Example: an item with first seen `2025-06-01T10:00:00.123+02:00`, report `2025-07-01T00:00:00Z` and record time `2025-07-02T00:00:00Z` gives `fs` `2025-06-01T08:00:00Z` and `ls` `2025-07-01T00:00:00Z`; an item whose report equals its record time and that has no claim gives both equal to the report.
 
-The edge's own date fields stay as written above (`source_reported_first_at`, `source_reported_last_at`, `last_reported_at`, `last_recorded_at`): the aging, the seen dates of the campaigns and the alert enrichment, and the STIX export read them, and no reader takes `fs` or `ls` yet.
+The seen dates of the campaigns and the alert enrichment are the `fs` and `ls` of the records within the TLP level; only an edge without entries gives them by its own fields, as in the table above. The STIX export reads the two claims of the edges whose records are all open. So only an open record writes `source_reported_first_at` and `source_reported_last_at`, and both are taken off when an edge loses a record: they are the earliest and the latest of all its records, and could be the lost one's. The sync sets them again from the node's open records.
 
 #### Report nodes (`ThreatReport`, `VulnerabilityAdvisory`)
 
@@ -536,10 +536,11 @@ its first import, and a campaign whose last seen is no feed's record time.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — A source's first and last claims on an edge come from open records only, and go with a record the edge loses; the readers of `fs` and `ls` are named (the text said none did).
 - 2026-12-24 — Campaign dates come from records within the campaign's TLP level, and a date no indicator of the campaign gives any more goes (they only widened); one that expired before the campaign was built, or was never active, gives none.
 - 2026-12-24 — An indicator that only its restricted report keeps from view goes on aging (its aging stopped, so it never expired).
 - 2026-12-19 — Layer 3: each record entry of an item edge (`record_tlps`) carries its record's first and last seen dates (`fs`, `ls`), composed by the per-edge rules, in UTC to the second (`YYYY-MM-DDTHH:MM:SSZ`); a date that does not parse is left out and counted (`record_dates_unparsed`); the edge's own date fields are unchanged.

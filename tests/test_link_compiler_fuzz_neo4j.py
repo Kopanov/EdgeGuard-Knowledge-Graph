@@ -128,6 +128,7 @@ for _p in (ROOT / "src", TESTS):
         sys.path.insert(0, str(_p))
 
 import link_compiler_history as hist  # noqa: E402
+from fake_misp import FakeMisp  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import link_compiler as lc  # noqa: E402
@@ -767,10 +768,13 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         # GAP-13: the event's tlp tag edited by hand (the attribute's own tag dropped half the time); the sync reads
         # the event again.
         attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
-        attr.event_tags = [f"tlp:{rng.choice(LEVELS)}"]
+        edited = [f"tlp:{rng.choice(LEVELS)}"]
+        for other in inputs.attrs.values():
+            if other.event == attr.event:  # 2026-12-26: the tags of an event are those of all its attributes
+                other.event_tags = edited
+                change.attrs.add(other.uuid)
         if rng.random() < 0.5:
             attr.level = None
-        change.attrs.add(attr.uuid)
         change.gap13.add("event tag edited")
         return
     if set(kinds) & set(ATTACK_KINDS) and rng.random() < 0.08:
@@ -911,12 +915,24 @@ def client(raw_driver, monkeypatch):
 
 
 def _sync(client) -> rm.MISPToNeo4jSync:
-    """A sync of one run: its run start read first, as ``run()`` reads it."""
-    sync = rm.MISPToNeo4jSync(neo4j_client=client)
+    """A sync of one run: its run start read first, as ``run()`` reads it. Its MISP is empty until ``_write`` or the test
+    gives it one (``_misp``)."""
+    sync = FakeMisp().attach(rm.MISPToNeo4jSync(neo4j_client=client))
     sync.neo4j = client
     sync.stats.update(rm._report_phase_stats())
     sync._run_start = sync._read_run_start()
     return sync
+
+
+def _misp(inputs: Inputs) -> FakeMisp:
+    """The MISP that holds *inputs* (2026-12-26): the settle reads the open records of a node again when another closed."""
+    events: Dict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
+    for uuid in sorted(inputs.attrs):
+        attr = inputs.attrs[uuid]
+        event, attributes = events.setdefault(attr.event, (_event(attr), []))
+        assert event == _event(attr), "an event has one set of tags"
+        attributes.append(attr.misp())
+    return FakeMisp(*events.values())
 
 
 REPORT_EVENT = "290"  # the MISP event of every fuzz report
@@ -929,7 +945,7 @@ def _write(
     phase's link pass over them (``_run_report_link_pass``) and its reconcile (``_reconcile_reports``: the event lists
     every pulse but the deleted ones), then the retraction (``_retract_records``) over the events of *attrs* and
     *events*. The phase notes the refs it relinked or deleted itself."""
-    client = sync.neo4j
+    client = _misp(inputs).attach(sync).neo4j
     sync._record_writes = client.note_record_writes()
     _write_findings(driver, inputs)
     _write_advisories(driver, inputs)
@@ -1278,13 +1294,14 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         _write(
             sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted), change.events
         )
-        pre, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
+        pre = hist.own_links(raw_driver, kinds)
         visit = _visit(sync, client, raw_driver, kinds)
         written = hist.written_starts(raw_driver, sync._run_start, kinds)
         fault = _fault(rng, hist.FAULTS, _one_of(rng, drawn), target)
         ok, results = _settle(sync, client, monkeypatch, fault, settle_kinds)
         _count(name, fault, results, ok, n)
-        post = hist.own_links(raw_driver, kinds)
+        # 2026-12-26: read after the settle, which first gives each open node the values of its open records only.
+        post, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
         # A finding's change waits for the build: until then the link by its old CVE id may stay.
         held = {
             k: pairs | {pair for pair in post[k] if renamed & set(pair)}
@@ -1367,8 +1384,10 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             MIXED_LINKED.setdefault(n, set()).update(k for k, kind in hist.NAMES.items() if post[kind])
     for what in gap13:
         GAP13.setdefault(name, {}).setdefault(what, set()).add(n)
-    # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0.
+    # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0. It starts with
+    # a sync that finds nothing new, as the run after a failed one does (2026-12-26).
     hist.clean_settings(monkeypatch)
+    assert _settle(_misp(inputs).attach(_sync(client)), client, monkeypatch, None, settle_kinds)[0], "the clean settle"
     assert all(r.ok for r in hist.build(client, kinds)), "the clean build"
     incremental = hist.own_links(raw_driver, kinds)
     assert hist.differing(incremental, hist.fresh_links(client, kinds)) == {}, "incremental equals the fresh value"
@@ -1385,12 +1404,14 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         # differs by design; 18e = 0 above is the class's assertion.
         return
     nodes = _nodes(raw_driver)
-    # Incremental equals fresh: the final inputs written once (attributes in a shuffled order), the kinds built once
-    # in a shuffled order.
+    # Incremental equals fresh: the final inputs written once (attributes in a shuffled order) and settled, the kinds
+    # built once in a shuffled order.
     _reset(raw_driver)
     attrs = sorted(inputs.attrs)
     rng.shuffle(attrs)
-    _write(_sync(client), raw_driver, inputs, attrs, sorted(inputs.pulses), [])
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, attrs, sorted(inputs.pulses), [])
+    assert _settle(sync, client, monkeypatch, None, settle_kinds)[0], "the fresh graph's settle"
     for pair in inputs.partners:
         _write_partner(raw_driver, pair)
     order = list(kinds)
@@ -2909,7 +2930,9 @@ def test_an_entry_a_read_cannot_use_is_skipped_by_every_read(client, raw_driver,
     refs read red), K5's and K6's per-pass reads, the build, the settle of a later run and the acceptance checks all
     complete, stored equals fresh, and check 18f names the entry as ``not_entry_form``. Before, the entry was of the
     form, so APOC's parse of it failed every read that met it. 2026-12-21 (owner decision): so with an entry that
-    parses and holds a value of another type than the writers give its key."""
+    parses and holds a value of another type than the writers give its key. 2026-12-26: it reads as restricted, so the
+    settle gives d1 the values of its open records from MISP; writing d1's record again replaces such an entry, which
+    starts as the record's own does, and leaves the one that starts with the emoji."""
     import link_kinds
 
     p = PIDS[0]
@@ -2933,18 +2956,27 @@ def test_an_entry_a_read_cannot_use_is_skipped_by_every_read(client, raw_driver,
     assert link_kinds.read_k5_params(client)["k5_pairs"] is not None
     assert link_kinds.read_k6_params(client)["family_targets"]
     assert all(r.ok for r in hist.build(client, KINDS))
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+
+    def check_the_graph(malformed: int) -> None:
+        checks = {c["check"]: c for c in vfb.run_checks(False, False).checks}
+        inputs_check = checks["link_inputs_well_formed"]
+        assert inputs_check["detail"]["not_entry_form"] == malformed, copy.deepcopy(inputs_check)
+        links = checks["links_match_their_records"]
+        assert links["ok"] is not False and not links["detail"].get("read_errors"), copy.deepcopy(links)
+
+    check_the_graph(malformed=1)
     touch = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
     assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0], "the settle"
     assert hist.differing(hist.own_links(raw_driver, KINDS), hist.fresh_links(client, KINDS)) == {}
     assert hist.written(hist.build(client, KINDS)) == 0
-    vfb = _vfb()
-    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
-    rep = vfb.run_checks(False, False)
-    checks = {c["check"]: c for c in rep.checks}
-    inputs_check = checks["link_inputs_well_formed"]
-    assert inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
-    links_check = checks["links_match_their_records"]
-    assert links_check["ok"] is not False and not links_check["detail"].get("read_errors"), copy.deepcopy(links_check)
+    left = _entries(raw_driver, "Indicator", "value", DOMAINS[1], feed)
+    (own,) = [json.loads(x) for x in left if x != bad]
+    dates = {"fs", "ls"}  # of the time MISP gives with the answer, which the first write did not have
+    assert {k: v for k, v in own.items() if k not in dates} == json.loads(entry), "the record as MISP holds it"
+    assert (bad in left) is (how not in TYPED)
+    check_the_graph(malformed=len(left) - 1)
 
 
 @pytest.mark.parametrize("how", ["{not json", "repeated level", "nested object", "25,001-emoji key", *TYPED])
@@ -2969,7 +3001,7 @@ def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monk
     bad = "{not json" if how == "{not json" else _not_of_the_form(entry, how)
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [bad])
     attrs = [_add(inputs, "otx_ind", d, "white", {"pulse_id": p2}) for d in DOMAINS[:3]]
-    sync = _sync(client)
+    sync = _misp(inputs).attach(_sync(client))
     items = [sync.parse_attribute(a.misp(), _event(a)) for a in attrs]
     with caplog.at_level(logging.ERROR):
         sync.sync_to_neo4j(rm._dedupe_parsed_items(items))

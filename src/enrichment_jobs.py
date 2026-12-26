@@ -35,6 +35,7 @@ import indicator_seen_dates  # noqa: E402
 import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
 import link_records  # noqa: E402  — 2026-12-20 (S2c follow-up): the entry form the merged edges fold from
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
+import node_view  # noqa: E402
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
@@ -123,6 +124,9 @@ def _aging_job_statements(policy: AgingPolicy) -> Tuple[str, str, str]:
     # One that only its report keeps from view has them still (``node_view``, class G): a restricted campaign counts it by
     # ``active``, and it opens with them when the report does.
     aged_node = f"({link_tlp.node_open('n')} OR n.{EVALUATED_AT} IS NOT NULL)"
+    # 2026-12-26: one retired by its age whose values are off (``node_view.reset_values_statement``) has no report time to
+    # age from: it stays retired until its open records are written again.
+    aged_node += f" AND NOT coalesce(n.retired_by = 'decay' AND n.{EVALUATED_AT} IS NULL, false)"
     select = f"MATCH (n:Indicator) WHERE {basis_expr('n')} IS NOT NULL AND {aged_node} {changed}"
     outer = f"{select} RETURN n"
     inner = f"CALL apoc.lock.nodes([n]) {changed} SET n += aged"
@@ -1762,6 +1766,7 @@ _KEPT_OF_A_RESTRICTED_DUPLICATE = (
     "active",
     "first_imported_at",
     link_records.MERGED_FROM_RESTRICTED,
+    link_records.VALUES_STALE,
     "pulse_ids",
     "reported_techniques",
 )
@@ -1774,6 +1779,38 @@ def _duplicates_give_only() -> str:
     record cites is restricted."""
     kept = ", ".join(f".{prop}" for prop in _KEPT_OF_A_RESTRICTED_DUPLICATE)
     return f"FOREACH (_d IN [d IN dups WHERE NOT {link_tlp.node_open('d')}] | SET _d = _d {{{kept}}})\n"
+
+
+def _closed_canonical_gives_nothing(label: str) -> str:
+    """Cypher clause on ``c`` and ``dups`` before the merge (2026-12-26): a canonical EdgeGuard does not serve gives up the
+    values its records state, and the names folded into it, when a duplicate it serves joins it, since the merged node is
+    open. They come back with those records (``MISPToNeo4jSync._rebuild_open_values``)."""
+    held = f"_c.{link_records.MERGED_FROM_RESTRICTED}"
+    names = f"[_l IN [apoc.coll.toSet({link_records.cypher_folded_names('_c')})] WHERE size(_l) > 0][0]"
+    gone = f"{held} = {names}, _c.merged_from = null, "
+    gone += ", ".join(f"_c.{prop} = null" for prop in node_view.GATED_PROPERTIES[label])
+    joined = f"NOT {link_tlp.node_open('c')} AND any(d IN dups WHERE {link_tlp.node_open('d')})"
+    return f"FOREACH (_c IN CASE WHEN {joined} THEN [c] ELSE [] END | SET {gone})\n"
+
+
+def _values_left_out(label: str) -> str:
+    """Cypher clause on ``c`` and ``dups`` before the merge (2026-12-26): the kept node lists every record of the group whose
+    values it will not have (``link_records.VALUES_LEFT_OUT``): those each node left out, and all of a node that gives
+    none, a duplicate EdgeGuard does not serve or such a canonical (``_closed_canonical_gives_nothing``). A kept node
+    EdgeGuard did not create has no such list."""
+    listed = link_records.VALUES_LEFT_OUT
+
+    def of(node: str, gives_none: str) -> str:
+        entries = f"[({node})-[_se:SOURCED_FROM]->(:Source) | coalesce(_se.{link_records.RECORD_TLPS}, [])]"
+        keys = f"[_x IN apoc.coll.flatten({entries}) | coalesce({link_records.cypher_entry_text('_x', 'a')}, '')]"
+        return f"CASE WHEN {gives_none} THEN {keys} ELSE coalesce({node}.{listed}, []) END"
+
+    closed = f"NOT {link_tlp.node_open('c')} AND any(d IN dups WHERE {link_tlp.node_open('d')})"
+    of_dups = f"reduce(_l = [], d IN dups | _l + {of('d', 'NOT ' + link_tlp.node_open('d'))})"
+    return (
+        f"SET c.{listed} = [_l IN [apoc.coll.sort(apoc.coll.toSet({of('c', closed)} + {of_dups}))] "
+        "WHERE size(_l) > 0 AND c.edgeguard_managed = true][0]\n"
+    )
 
 
 def _alias_merge_apply_cypher(
@@ -1804,26 +1841,31 @@ def _alias_merge_apply_cypher(
         else ""
     )
 
-    def folded(prop: str, which: str, names: str = "d.name") -> str:
-        """The list *prop* of ``c`` with the *names* of the duplicates that meet *which*; null while it is empty."""
-        given = f"reduce(_fn = [], d IN [d IN dups WHERE {which}] | _fn + {names})"
-        return f"[_l IN [apoc.coll.toSet(coalesce([] + c.{prop}, []) + {given})] WHERE size(_l) > 0][0]"
+    hidden = link_records.MERGED_FROM_RESTRICTED
+    restricted = f"c.{hidden}"
 
+    def folded(prop: str, names: str) -> str:
+        """The list *prop* with *names* added; null while it is empty."""
+        return f"[_l IN [apoc.coll.toSet(coalesce([] + {prop}, []) + {names})] WHERE size(_l) > 0][0]"
+
+    def of_duplicates(which: str, names: str) -> str:
+        return f"reduce(_fn = [], d IN [d IN dups WHERE {which}] | _fn + {names})"
+
+    served = of_duplicates(link_tlp.node_open("d"), "d.name")
+    # with the names folded into it before, which no surface shows either
+    unserved = of_duplicates(f"NOT {link_tlp.node_open('d')}", "d.name + coalesce([] + d.merged_from, [])")
     return (
         _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
+        + _values_left_out(label)
+        + _closed_canonical_gives_nothing(label)
         + """SET c.aliases = apoc.coll.toSet(coalesce(c.aliases, []) + [d IN dups WHERE """
         + link_tlp.node_open("d")
         + """ | d.name]),
     c.merged_from = """
-        + folded("merged_from", link_tlp.node_open("d"))
+        + folded("c.merged_from", served)
         + f""",
-    c.{link_records.MERGED_FROM_RESTRICTED} = """
-        # with the names folded into it before, which no surface shows either
-        + folded(
-            link_records.MERGED_FROM_RESTRICTED,
-            f"NOT {link_tlp.node_open('d')}",
-            "d.name + coalesce([] + d.merged_from, [])",
-        )
+    {restricted} = """
+        + folded(restricted, unserved)
         + """,
     c.tlp = reduce(_t = c.tlp, _d IN dups | """
         + _tlp_most_restrictive_clause("_t", "_d.tlp")
@@ -1854,6 +1896,11 @@ YIELD node
         + ",\n    ".join(f"node.{p} = {_list_or_wrapped(f'node.{p}')}" for p in list_props)
         + """,
     node.last_updated = datetime()
+"""
+        # A folded name an open record gives is on the public list alone.
+        + f"SET node.{hidden} = [_l IN [[_x IN node.{hidden} WHERE NOT _x IN coalesce(node.merged_from, [])]] "
+        "WHERE size(_l) > 0][0]"
+        + """
 RETURN sum(n_dups) AS merged, count(node) AS canonicals
 """
     )

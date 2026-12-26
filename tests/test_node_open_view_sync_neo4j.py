@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fake_misp import FakeMisp  # noqa: E402
 from restricted_records import RECORDS, plain_attribute, rich_attribute  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402
 from test_link_records_writers_neo4j import (  # noqa: E402, F401
@@ -80,8 +81,8 @@ def _reports(driver, *rows: Tuple[str, str, str]) -> None:  # noqa: F811
             ).consume()
 
 
-def _settle(client, driver, start: Any) -> None:  # noqa: F811
-    sync = rm.MISPToNeo4jSync(neo4j_client=client)
+def _settle(client, driver, start: Any, misp: FakeMisp) -> None:  # noqa: F811
+    sync = misp.attach(rm.MISPToNeo4jSync(neo4j_client=client))
     sync.stats = dict(rm._report_phase_stats())
     sync._run_start = start
     sync._report_phase_failed = {feed: False for feed in link_tlp.REPORT_FEEDS}
@@ -97,13 +98,16 @@ def _settle(client, driver, start: Any) -> None:  # noqa: F811
 
 @pytest.fixture
 def sync(client, raw_driver, run):  # noqa: F811
-    """One sync over *events*, the *reports* of the run, the settle: the indicator's properties and labels."""
+    """One sync over *events*, the *reports* of the run, the settle: the indicator's properties and labels. MISP holds the
+    events of every sync so far, each as it was given last."""
+    misp = FakeMisp()
 
     def go(*events: Any, reports: Sequence[Tuple[str, str, str]] = (), **kw: Any) -> Tuple[Dict[str, Any], List[str]]:
+        misp.put(events)
         start = rm.MISPToNeo4jSync(neo4j_client=client)._read_run_start()
         run(*events, **kw)
         _reports(raw_driver, *reports)
-        _settle(client, raw_driver, start)
+        _settle(client, raw_driver, start, misp)
         return _node(raw_driver)
 
     return go
@@ -130,8 +134,9 @@ def test_an_amber_pulse_leaves_no_trace_on_a_node_open_feeds_give(sync):
     assert node["zone"] == ["energy"] and labels == ["Energy"]
     assert node["attack_ids"] == ["T1566"]
     assert node["pulse_malware_families"] == ["openfam"] and node["several_actor_pulses"] == [OPEN_PULSE]
-    # Without the clock: a fraction of a second can hold the digits of the event's id.
-    stated = json.dumps({k: v for k, v in node.items() if not hasattr(v, "iso_format")}, default=str)
+    # Without the clock: a fraction of a second can hold the digits of the event's id. No surface shows the internal ones.
+    public = {k: v for k, v in node.items() if k not in node_view.INTERNAL_PROPERTIES}
+    stated = json.dumps({k: v for k, v in public.items() if not hasattr(v, "iso_format")}, default=str)
     assert "misp_event_ids" in stated and not [w for w in (*AMBER_WORDS, "84", _uuid(4)) if w in stated]
 
 
@@ -214,11 +219,13 @@ def test_a_node_an_alert_created_keeps_its_level_until_a_record_comes(client, sy
     assert (node["tlp"], node["source"], node["zone"]) == ("white", [FOX], ["energy"])
 
 
-def _shared_nodes(client, driver, run, *events: Any) -> Dict[str, Dict[str, Any]]:  # noqa: F811
-    """The node of every record of ``RECORDS`` after a sync over *events* and the node compile: its properties, with the
-    number of its CVSS nodes."""
+def _shared_nodes(client, driver, run, *events: Any, settle: bool = True) -> Dict[str, Dict[str, Any]]:  # noqa: F811
+    """The node of every record of ``RECORDS`` after a sync over *events*: its properties, with the number of its CVSS
+    nodes. Not *settle*: as the writes leave it."""
+    start = rm.MISPToNeo4jSync(neo4j_client=client)._read_run_start()
     run(*events)
-    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    if settle:
+        _settle(client, driver, start, FakeMisp(*events))
     out = {}
     with driver.session() as session:
         for name, record in RECORDS.items():
@@ -235,8 +242,8 @@ def _shared_nodes(client, driver, run, *events: Any) -> Dict[str, Dict[str, Any]
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["open first", "restricted first"])
 def test_a_restricted_record_gives_no_value_to_the_node_of_any_label(client, run, raw_driver, order):  # noqa: F811
     """An amber record beside an open one of the same CVE, malware, actor, technique, tactic or tool: the node is what
-    the open record alone gives. Its text and its lists would otherwise show on an open node on every surface, and the
-    node compile does not take them away while one record is open."""
+    the open record alone gives, and no write puts a value of the amber one on it. Its text and its lists would
+    otherwise show on an open node on every surface."""
     with raw_driver.session() as session:
         session.run(
             f"CREATE (:Source:{LABEL} {{source_id: 'cisa_kev', uuid: $uuid}})",
@@ -247,9 +254,15 @@ def test_a_restricted_record_gives_no_value_to_the_node_of_any_label(client, run
     alone = _shared_nodes(client, raw_driver, run, plain)
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) WHERE NOT n:Source DETACH DELETE n").consume()
-    both = _shared_nodes(client, raw_driver, run, *((plain, amber)[i] for i in order))
-    # The times of the write, and the ATT&CK id, which names the object and is no value of the record.
-    own = ("first_imported_at", "last_updated", "mitre_id")
+    events = [(plain, amber)[i] for i in order]
+    written = _shared_nodes(client, raw_driver, run, *events, settle=False)
+    for name, record in RECORDS.items():
+        given = (*record.gives, "cvss_nodes")
+        assert {p: written[name].get(p) for p in given} == {p: alone[name].get(p) for p in given}, (name, "the write")
+    both = _shared_nodes(client, raw_driver, run, *events)
+    # The times of the write, the ATT&CK id, which names the object and is no value of the record, and the sync's notes:
+    # the node names the amber record it leaves out.
+    own = {"first_imported_at", "last_updated", "mitre_id"} | node_view.INTERNAL_PROPERTIES
     for name in RECORDS:
         assert both[name]["tlp"] == "white", name
         assert {k: v for k, v in both[name].items() if k not in own} == {

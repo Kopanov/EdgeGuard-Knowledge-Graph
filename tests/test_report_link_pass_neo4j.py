@@ -39,6 +39,7 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
 from report_sync_doubles import MISP_URL, ReportMisp, index_row, rebuilt, record_row, view_event  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
+import link_compiler  # noqa: E402
 import neo4j_client  # noqa: E402
 import report_graph_checks as rgc  # noqa: E402
 import report_links as rl  # noqa: E402
@@ -233,6 +234,101 @@ def test_t5_18_an_unresolved_member_is_linked_once_its_target_exists_and_the_bac
     assert (node["unresolved_cves"], node["cves_linked"]) == (0, len(OTX[ZULT]["cve_ids"]))
     assert node["links_pending"] is False and sync.stats["report_errors"] == 0
     assert sync.stats["report_relink"]["read"] == 1
+
+
+# --------------------------------------------------------------------------- a run that ended before its settle
+
+SHARED_TECHNIQUE = "T1190"  # stated by both records of the next tests
+
+
+def _employs(raw) -> List[Dict[str, Any]]:
+    """The compiled links of the actor both records name to ``SHARED_TECHNIQUE``."""
+    query = "MATCH (:ThreatActor)-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: $technique}) RETURN properties(r) AS p"
+    kept = ("tlp", "sources", "source_refs", "restricted_refs")
+    return [{k: row["p"].get(k) for k in kept} for row in _cypher(raw, query, technique=SHARED_TECHNIQUE)]
+
+
+def _report_event(*records: Dict[str, Any], timestamp: int = 1795500000) -> Dict[str, Dict[str, Any]]:
+    event = view_event(302)
+    event["EventReport"] = [
+        record_row(record, "302", report_id=str(900 + n), timestamp=timestamp) for n, record in enumerate(records)
+    ]
+    return {"302": event}
+
+
+def _killed_before_its_settle(raw, events, monkeypatch, **run_args) -> None:
+    with monkeypatch.context() as m:
+
+        def gone(*a: Any, **k: Any) -> Any:
+            raise KeyboardInterrupt
+
+        m.setattr(link_compiler, "read_touched", gone)
+        with pytest.raises(KeyboardInterrupt):
+            _run(raw, events, m, **run_args)
+
+
+@pytest.fixture
+def misp_source(database):
+    uuid = compute_node_uuid("Source", {"source_id": "misp"})
+    _cypher(database, f"CREATE (:Source:{LABEL} {{source_id: 'misp', uuid: $uuid}})", uuid=uuid)
+    return database
+
+
+@pytest.mark.parametrize("change", ["edited", "deleted"])
+def test_a_report_a_killed_run_linked_again_or_deleted_is_carried_on_by_the_next(misp_source, monkeypatch, change):
+    """2026-12-26. Two records, one white and one amber, name an actor and a technique. The white one drops the technique,
+    or is deleted, in a run that ends before its settle: the next run finds nothing new, and the link must rest on the
+    amber record alone, as a build gives it."""
+    raw = misp_source
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "1000")
+    white = OTX[ZULT]
+    amber = rebuilt(OTX[BRAODO], tlp="amber", adversary=white["adversary"], attack_ids=[SHARED_TECHNIQUE, "T1018"])
+    less = rebuilt(white, attack_ids=[t for t in white["attack_ids"] if t != SHARED_TECHNIQUE], revision=3)
+    _create_targets(raw, white)
+    _create_targets(raw, amber)
+    rows = [index_row(302)]
+    _run(raw, _report_event(white, amber), monkeypatch, rows=rows, incremental=False)
+    (link,) = _employs(raw)
+    assert (link["tlp"], link["source_refs"]) == (None, [ZULT]), "an open link"
+    records = (less, amber) if change == "edited" else (amber,)
+    changed = _report_event(*records, timestamp=1795500100)
+    args = {"rows": rows, "incremental": True, "since": SINCE}
+    _killed_before_its_settle(raw, changed, monkeypatch, **args)
+    assert _employs(raw) == [link], "no settle ran"
+    _run(raw, changed, monkeypatch, **args)
+    (after,) = _employs(raw)
+    assert (after["tlp"], after["source_refs"]) == ("amber", [])
+    client = _client()
+    kind = ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique")
+    assert link_compiler.compile_kind(client, kind, {"link_levels": client.read_link_levels()}).ok
+    client.close()
+    assert _employs(raw) == [after], "what a build gives"
+    assert _cypher(
+        raw, "MATCH (s:Source {source_id: 'misp'}) RETURN s.settle_due_since AS due, s.settle_refs_due AS refs"
+    ) == [{"due": None, "refs": None}]
+
+
+@pytest.mark.parametrize("fault", [False, True], ids=["settles", "fails"])
+def test_a_run_without_an_event_makes_the_settle_a_killed_run_left_due(misp_source, monkeypatch, fault):
+    """2026-12-26: with ``EDGEGUARD_SYNC_MIN_EVENTS=0`` a run that finds no event succeeds, but not before a report made
+    amber by a run that ended early is amber on its links too."""
+    raw = misp_source
+    monkeypatch.setenv("EDGEGUARD_SYNC_MIN_EVENTS", "0")
+    _create_targets(raw, OTX[ZULT])
+    args = {"incremental": True, "since": SINCE}
+    _run(raw, _report_event(OTX[ZULT]), monkeypatch, rows=[index_row(302)], incremental=False)
+    quiet = _run(raw, {}, monkeypatch, rows=[], **args)
+    assert quiet.stats["zero_events"] is True and quiet._settle_was_due is False
+    closed = _report_event(rebuilt(OTX[ZULT], tlp="amber", revision=3), timestamp=1795500100)
+    _killed_before_its_settle(raw, closed, monkeypatch, rows=[index_row(302)], **args)
+    assert _employs(raw)[0]["tlp"] is None
+    if fault:
+        with monkeypatch.context() as m:
+            m.setattr(link_compiler, "read_touched", MagicMock(side_effect=RuntimeError("no read")))
+            failed = _run(raw, {}, m, rows=[], expect=False, **args)
+        assert "settle" in (failed._last_sync_failure_reason or "")
+    _run(raw, {}, monkeypatch, rows=[], **args)
+    assert _employs(raw)[0]["tlp"] == "amber"
 
 
 # --------------------------------------------------------------------------- T5-19 and the restrict path
