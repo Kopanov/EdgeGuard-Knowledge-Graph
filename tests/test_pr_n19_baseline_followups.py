@@ -198,7 +198,7 @@ class TestFix3PerEntityMergeFalseLogging:
         )
         # Confirm it checks the result of each CVE (the specific fix shape). 2026-11: the results come from
         # the batched write (``_merge_cves``), one per CVE, True / False or the exception merge_cve raised.
-        assert "for vuln, outcome in zip(rich_vulns, self._merge_cves(rich_vulns), strict=True):" in src
+        assert "zip(rich_vulns, self._merge_cves(rich_vulns), strict=True)" in src
         assert "if outcome:" in src
 
     def test_tactic_technique_tool_log_on_false(self):

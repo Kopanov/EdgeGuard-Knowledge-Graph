@@ -139,7 +139,9 @@ def test_open_circuit_breaker_is_a_skip_not_a_failed_task(feed) -> None:
     assert status["success"] is True and status.get("skipped") is True
     assert status["skip_reason_class"] == f"{name}_circuit_breaker_open"
     assert calls == [], "no request while the breaker is open"
-    assert collector.collect(push_to_misp=False) == []
+    with pytest.raises(requests.exceptions.ConnectionError, match="circuit breaker open"):
+        collector.collect(push_to_misp=False)
+    assert calls == []
 
 
 def test_a_code_defect_is_not_classified_as_transient(feed, monkeypatch) -> None:

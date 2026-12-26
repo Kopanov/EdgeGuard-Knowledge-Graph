@@ -297,7 +297,7 @@ class FeodoCollector:
                     skip_reason="Feodo circuit breaker open (repeated upstream failures)",
                     skip_reason_class="feodo_circuit_breaker_open",
                 )
-            return []
+            raise requests.exceptions.ConnectionError("Feodo Tracker: circuit breaker open, the source was not asked")
 
         # Rate limiting
         FEODO_RATE_LIMITER.wait_if_needed()
@@ -547,7 +547,7 @@ class SSLBlacklistCollector:
                     skip_reason="SSL Blacklist circuit breaker open (repeated upstream failures)",
                     skip_reason_class="sslbl_circuit_breaker_open",
                 )
-            return []
+            raise requests.exceptions.ConnectionError("SSL Blacklist: circuit breaker open, the source was not asked")
 
         # Rate limiting
         SSLBL_RATE_LIMITER.wait_if_needed()

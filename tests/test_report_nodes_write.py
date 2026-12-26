@@ -618,6 +618,7 @@ def test_a_lasting_lock_timeout_fails_its_row_alone(monkeypatch):
     "error, unreachable",
     [
         (nc.neo4j_exceptions.ServiceUnavailable("down"), True),
+        (nc.neo4j_exceptions.SessionExpired("lost"), True),
         (ConnectionResetError("reset"), True),
         (nc.neo4j_exceptions.TransientError("deadlock"), False),
         (nc.neo4j_exceptions.ClientError("bad"), False),

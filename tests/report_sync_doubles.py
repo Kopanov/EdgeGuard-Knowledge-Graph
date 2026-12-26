@@ -193,6 +193,7 @@ class ReportGraph:
     """The report methods of the Neo4j client over an in-memory store (``nodes``: record_ref -> properties)."""
 
     def __init__(self):
+        self.driver: Any = object()  # connected
         self.nodes: Dict[str, Dict[str, Any]] = {}
         self.writes: List[tuple] = []
         self.deletes: List[tuple] = []

@@ -349,6 +349,7 @@ def _execute_batch_with_retry(
     max_retries: int = 3,
     base_delay: float = 2.0,
     rows_out: Optional[List[Dict[str, Any]]] = None,
+    raise_unreachable: bool = False,
 ):
     """PR-N15 (2026-04-21 pre-baseline audit Fix #2 + #3): run a batch
     MERGE with retry-on-transient semantics, inspect result counters,
@@ -381,6 +382,10 @@ def _execute_batch_with_retry(
 
     ``rows_out`` (2026-12-19, S1b): a list that receives the rows the statement returns (as dicts) on the attempt
     that succeeded (``_link_input_sizes_return``).
+
+    ``raise_unreachable`` (2026-12-25): when Neo4j could not be reached at the last attempt, raise that error after
+    the failure is logged and counted, instead of returning it as a number: the caller could no longer tell it from
+    a refused batch once Neo4j answers again.
     """
     last_exc: Optional[BaseException] = None
     for attempt in range(max_retries + 1):
@@ -417,6 +422,8 @@ def _execute_batch_with_retry(
                     e,
                 )
                 _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
+                if raise_unreachable and _neo4j_unreachable(e):
+                    raise
                 return False, batch_len
             if attempt >= max_retries:
                 break
@@ -446,6 +453,8 @@ def _execute_batch_with_retry(
         last_exc,
     )
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
+    if raise_unreachable and last_exc is not None and _neo4j_unreachable(last_exc):
+        raise last_exc
     return False, batch_len
 
 
@@ -463,17 +472,41 @@ class BatchRowsOutcome(NamedTuple):
     unavailable: bool = False
 
 
+# The error classes that are always worth another attempt (2026-12-26: one list for the classifier
+# ``_is_retryable_neo4j_error`` and for every method that re-raises them to ``@retry_with_backoff`` and answers any other
+# error itself: the copies they had did not name ``SessionExpired``).
+_RETRIED_ERRORS: Tuple[type, ...] = (
+    neo4j_exceptions.ServiceUnavailable,
+    neo4j_exceptions.SessionExpired,
+    neo4j_exceptions.TransientError,
+    ConnectionError,
+    TimeoutError,
+)
+
+
 def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
     """Whether *exc* says the database cannot be reached at all (2026-11-28): the driver's ``ServiceUnavailable``
-    (``IncompleteCommit`` and the routing and write-service variants included), a connection or socket error, or a
-    Neo4j code naming an unavailable database or a member that is not the leader. A ``TransientError`` such as a lock
-    timeout or a deadlock is retryable but not this: it belongs to one statement and its rows."""
+    (``IncompleteCommit`` and the routing and write-service variants included), its ``SessionExpired`` (a lost
+    connection at a ``neo4j://`` address, and at ``bolt://`` while a new connection logs in; 2026-12-26), a
+    connection or socket error, or a Neo4j code naming an unavailable database or a member that is not the leader. A
+    ``TransientError`` such as a lock timeout or a deadlock is retryable but not this: it belongs to one statement and
+    its rows."""
     if exc is None:
         return False
-    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, ConnectionError, OSError)):
+    if isinstance(
+        exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.SessionExpired, ConnectionError, OSError)
+    ):
         return True
     code = getattr(exc, "code", None) or ""
     return isinstance(code, str) and ("General.DatabaseUnavailable" in code or "Cluster.NotALeader" in code)
+
+
+def _outage(failure: Union[bool, Exception]) -> Exception:
+    """The error of the records left out because Neo4j did not answer after *failure* (2026-12-25): *failure* itself
+    when it says so, else a new one."""
+    if isinstance(failure, Exception) and _neo4j_unreachable(failure):
+        return failure
+    return neo4j_exceptions.ServiceUnavailable("Neo4j did not answer after a failed write")
 
 
 def _execute_batch_with_retry_rows(
@@ -723,16 +756,6 @@ class _ClearProgress:
     def __init__(self) -> None:
         self.nodes = 0
         self.relationships = 0
-
-
-# The errors on which the two clears re-raise to ``@retry_with_backoff``; any other error makes them
-# return False.
-_CLEAR_RETRYABLE_ERRORS: Tuple[type, ...] = (
-    neo4j_exceptions.ServiceUnavailable,
-    neo4j_exceptions.TransientError,
-    ConnectionError,
-    TimeoutError,
-)
 
 
 # The threat-intelligence labels, counted by ``get_stats`` (one count each) and, with ``Source``, by
@@ -2155,10 +2178,7 @@ def _is_retryable_neo4j_error(exc: BaseException) -> bool:
     handlers — same classification both places so the retry decision
     is consistent across layers.
     """
-    # Transient classes are always retryable.
-    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, neo4j_exceptions.TransientError)):
-        return True
-    if isinstance(exc, (ConnectionError, TimeoutError)):
+    if isinstance(exc, _RETRIED_ERRORS):
         return True
     # DatabaseError / ClientError subclasses: inspect the .code attribute.
     code = getattr(exc, "code", None) or ""
@@ -3021,6 +3041,18 @@ class _TimeoutResult:
         return _call
 
 
+def _send(call: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """*call* of the driver, with the server's name that has no address raised as ``ServiceUnavailable``, as every other
+    way of not reaching the server (2026-12-25). The driver raises a plain ``ValueError`` for it, which no retry and no
+    outage answer knew; a container's name has no address while the container is stopped."""
+    try:
+        return call(*args, **kwargs)
+    except ValueError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise neo4j_exceptions.ServiceUnavailable(str(exc)) from exc
+        raise
+
+
 class _TimeoutSession:
     """Session proxy: a ``timeout=`` keyword on ``run()`` becomes a real transaction timeout.
 
@@ -3043,12 +3075,12 @@ class _TimeoutSession:
         if timeout is not None and isinstance(query, str):
             query = Query(query, timeout=float(timeout))
         if timeout is None:
-            return self._inner.run(query, parameters, **kwargs)
+            return _send(self._inner.run, query, parameters, **kwargs)
         statement = _statement_head(query)
         # Not a call site: the timeout now travels inside the Query object (see the module's
         # scan test, which requires ``timeout=`` on every real ``session.run`` caller).
         try:
-            result = self._inner.run(query, parameters, **kwargs)
+            result = _send(self._inner.run, query, parameters, **kwargs)
         except Exception as e:
             # The driver reads an unread earlier result before it runs the next statement, so a
             # timeout raised here belongs to the previous statement when there is one.
@@ -3056,6 +3088,9 @@ class _TimeoutSession:
             raise
         self._last = (float(timeout), statement)
         return _TimeoutResult(result, float(timeout), statement)
+
+    def begin_transaction(self, *args: Any, **kwargs: Any) -> Any:
+        return _send(self._inner.begin_transaction, *args, **kwargs)
 
     def __enter__(self) -> "_TimeoutSession":
         # Delegate to whatever the inner context manager yields (a real Session yields itself;
@@ -3659,7 +3694,9 @@ class Neo4jClient:
         Connect to Neo4j with retry logic.
 
         Returns:
-            True if connection successful, False otherwise
+            True if connection successful, False when the server refused it (a wrong password, a missing database)
+
+        Raises the last error when the server could not be reached at any attempt (``connected`` answers False then).
         """
         try:
             logger.info(f"Connecting to Neo4j at {self.uri}")
@@ -3702,12 +3739,7 @@ class Neo4jClient:
             # exhausting fds within the 5h baseline timeout.
             self._safe_close_driver()
             return False
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             self._connection_healthy = False
             # Same leak shape as AuthError above — even though the retry
             # decorator will re-call ``connect()`` and overwrite ``self.driver``,
@@ -3756,6 +3788,19 @@ class Neo4jClient:
         server. Use :meth:`health_check` for liveness + APOC validation.
         """
         return self.driver is not None
+
+    def is_reachable(self) -> bool:
+        """Whether the database answers at all: one short read, no retry. An error the server states (a missing plugin, a
+        refused statement) is an answer, unless it says that the database is not available (``_neo4j_unreachable``);
+        ``health_check`` asks for more."""
+        if not self.driver:
+            return False
+        try:
+            with self.driver.session() as session:
+                session.run("RETURN 1", timeout=10).consume()
+        except Exception as exc:
+            return isinstance(exc, neo4j_exceptions.Neo4jError) and not _neo4j_unreachable(exc)
+        return True
 
     def health_check(self) -> Dict[str, Any]:
         """
@@ -4011,12 +4056,7 @@ class Neo4jClient:
                 NEO4J_QUERIES.labels(query_type="cypher", status="error").inc()
             logger.error(f"Cypher syntax error: {e}")
             return []
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             if _METRICS_AVAILABLE:
                 NEO4J_QUERIES.labels(query_type="cypher", status="error").inc()
             raise  # let @retry_with_backoff handle transient errors
@@ -4158,7 +4198,7 @@ class Neo4jClient:
             # False return.
             self.clear_nodes_deleted += progress.nodes
             self._record_failed_clear("clear_all", "every node", progress, e)
-            if isinstance(e, _CLEAR_RETRYABLE_ERRORS):
+            if isinstance(e, _RETRIED_ERRORS):
                 raise  # let @retry_with_backoff handle transient errors
             logger.error(f"Error clearing Neo4j: {e}")
             return False
@@ -4272,7 +4312,7 @@ class Neo4jClient:
             # Recorded with what this attempt deleted, before a retry or the False return.
             self.clear_nodes_deleted += progress.nodes
             self._record_failed_clear("clear_edgeguard_managed", scope, progress, e, details)
-            if isinstance(e, _CLEAR_RETRYABLE_ERRORS):
+            if isinstance(e, _RETRIED_ERRORS):
                 raise  # let @retry_with_backoff handle transient errors
             logger.error(f"Error clearing EdgeGuard-managed data from Neo4j: {e}")
             return False
@@ -4421,6 +4461,8 @@ class Neo4jClient:
                     logger.warning("[SCHEMA] constraint not created: %s (%s: %s)", constraint[:90], type(e).__name__, e)
                     error_count += 1
                 except Exception as e:
+                    if _neo4j_unreachable(e):
+                        raise  # let @retry_with_backoff try again: every statement is IF NOT EXISTS
                     logger.warning(f"Constraint error: {e}")
                     error_count += 1
 
@@ -4618,12 +4660,7 @@ class Neo4jClient:
                 except neo4j_exceptions.DatabaseError as e:
                     logger.debug(f"Index (may exist): {e}")
                     success_count += 1
-                except (
-                    neo4j_exceptions.ServiceUnavailable,
-                    neo4j_exceptions.TransientError,
-                    ConnectionError,
-                    TimeoutError,
-                ):
+                except _RETRIED_ERRORS:
                     raise  # let @retry_with_backoff handle transient errors
                 except Exception as e:
                     logger.warning(f"Index error: {e}")
@@ -4707,12 +4744,7 @@ class Neo4jClient:
             logger.info(f"Ensured {len(SOURCES)} Source nodes exist")
             return True
 
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error ensuring sources: {e}")
@@ -4732,12 +4764,7 @@ class Neo4jClient:
             with self.driver.session() as session:
                 session.run(link_compiler.ENSURE_SECTORS, timeout=NEO4J_READ_TIMEOUT).consume()
             return True
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error ensuring sectors: {type(e).__name__}")
@@ -4789,12 +4816,7 @@ class Neo4jClient:
                 total_labeled,
             )
             return total_labeled
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
             logger.error(f"Error applying sector labels: {e}")
@@ -5344,12 +5366,7 @@ class Neo4jClient:
                 facts=data.get("facts"),
             )
 
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             # Let @retry_with_backoff at the calling layer handle these.
             raise
         except Exception as e:
@@ -5569,12 +5586,7 @@ class Neo4jClient:
             self._note_link_input_sizes(sizes)
             self._record_written(src_uuid, source_id, inputs["rec_prefixes"])
             return True
-        except (
-            neo4j_exceptions.ServiceUnavailable,
-            neo4j_exceptions.TransientError,
-            ConnectionError,
-            TimeoutError,
-        ):
+        except _RETRIED_ERRORS:
             raise  # let outer @retry_with_backoff (on merge_node_with_source) handle transient errors
         except Exception as e:
             # PR-N16 follow-up #3 (cursor-bugbot 2026-04-22):
@@ -5751,7 +5763,8 @@ class Neo4jClient:
         """For the subject names *values* that no node of *label* has: the node an enrichment merge folded the name into
         (``merged_from``; a name two nodes hold is left out), by the rules the report links and the family links read
         (``report_links.merged_actor_names``, ``folded_family_names``; 2026-12-24). None when a read failed for good
-        (logged by its type only). Only ``ThreatActor`` and ``Malware`` nodes are merged."""
+        (logged by its type only); an error that says Neo4j cannot be reached is raised. Only ``ThreatActor`` and
+        ``Malware`` nodes are merged."""
         reads = {
             "ThreatActor": (report_links.CYPHER_LINK_ACTORS_READ, {}),
             "Malware": (report_links.CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": report_links.MITRE_SOURCE}),
@@ -5765,6 +5778,8 @@ class Neo4jClient:
             folded = self.run_strict(*reads[label]) if missing else []
         except Exception as e:  # noqa: BLE001 — named by its type only
             logger.error("[CURATED-FACTS] the %s subjects could not be read: %s", label, type(e).__name__)
+            if _neo4j_unreachable(e):
+                raise
             return None
         if label == "Malware":
             into = report_links.folded_family_names(folded)
@@ -5792,7 +5807,7 @@ class Neo4jClient:
         after a merge. A row whose subject is not in the graph adds nothing (counted in ``attributes_subject_missing``
         and, by its facts, ``claims_subject_missing``). A list left above a bound of 0.2.4 is logged
         (``_note_link_input_sizes``). Returns the counts (and ``attributes_failed`` for the rows of a batch that
-        failed for good). Never logs a name, a fact or a claim."""
+        failed for good); raises when Neo4j could not be reached. Never logs a name, a fact or a claim."""
         out = {
             "attributes_written": 0,
             "attributes_subject_missing": 0,
@@ -5800,7 +5815,7 @@ class Neo4jClient:
             "attributes_failed": 0,
         }
         if not self.driver:
-            return out
+            return dict(out, attributes_failed=len(rows or ()))
         by_subject: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         for idx, row in enumerate(rows or ()):
             subject, a = row.get("subject"), row.get("a")
@@ -5843,6 +5858,7 @@ class Neo4jClient:
                 batch_len=len(batch),
                 query_kwargs={"rows": batch, **link_records.ENTRY_PARAMS},
                 rows_out=sizes,
+                raise_unreachable=True,
             )
             if not ok:
                 out["attributes_failed"] += len(batch)
@@ -6198,9 +6214,12 @@ class Neo4jClient:
 
         ``records`` are ``(data, source_id)`` pairs, written in their order. Returns, per record, what
         ``merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)`` returns (True or False)
-        or the exception it raises, so the caller keeps its accounting per CVE. ``on_fallback`` is called
-        with the number of CVEs of each batch whose transaction failed, before they are written one by one
-        (the sync's ``cve_batch_fallbacks`` statistics).
+        or the exception it raises, so the caller keeps its accounting per CVE. When Neo4j does not answer after a
+        failed write (``is_reachable``, 2026-12-25), the records after it are not tried, each would only use up its
+        retries: they get an error that says Neo4j cannot be reached (``_outage``), whatever the failed write
+        answered, so the caller takes them for lost, not for refused. ``on_fallback`` is called with the number of
+        CVEs of each batch whose transaction failed, before they are written one by one (the sync's
+        ``cve_batch_fallbacks`` statistics).
 
         Up to ``CVE_BATCH_SIZE`` records of different CVEs are written together (``_write_cve_batch``): one
         transaction of one UNWIND statement per write ``merge_cve`` makes, with the values ``merge_cve``
@@ -6219,20 +6238,28 @@ class Neo4jClient:
         reported: ``merge_cve`` refuses it and logs it as before.
         """
         results: List[Union[bool, Exception, None]] = [None] * len(records)
+        gone: List[Exception] = []  # set once Neo4j did not answer after a failed write
 
         def write_one(index: int) -> None:
+            if gone:
+                results[index] = gone[0]
+                return
             data, source_id = records[index]
+            result: Union[bool, Exception]
             try:
-                results[index] = self.merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)
+                result = self.merge_cve(data, source_id=source_id, refresh_raw_data=refresh_raw_data)
             except Exception as exc:  # noqa: BLE001 - returned to the caller, as merge_cve raised it
-                results[index] = exc
+                result = exc
+            results[index] = result
+            if result is not True and not self.is_reachable():
+                gone.append(_outage(result))
 
         batch: List[Tuple[int, Dict[str, Any]]] = []
         batch_ids: set = set()
 
         def flush() -> None:
             if batch:
-                self._merge_cve_batch(batch, results, write_one, refresh_raw_data, on_fallback)
+                self._merge_cve_batch(batch, results, write_one, gone, refresh_raw_data, on_fallback)
                 batch.clear()
                 batch_ids.clear()
 
@@ -6265,24 +6292,33 @@ class Neo4jClient:
         batch: List[Tuple[int, Dict[str, Any]]],
         results: List[Union[bool, Exception, None]],
         write_one: Callable[[int], None],
+        gone: List[Exception],
         refresh_raw_data: bool,
         on_fallback: Optional[Callable[[int], None]] = None,
     ) -> None:
         """Write one batch of ``merge_cves_batch`` and record each record's result; on a failed
-        transaction, count the fallback and write its records one by one."""
+        transaction, count the fallback and write its records one by one. Without a database (*gone*, noted here
+        when Neo4j does not answer after the failure) every record gets that error (``write_one``)."""
+        if gone:
+            for index, _ in batch:
+                write_one(index)
+            return
         try:
             existing, diverted = self._write_cve_batch([p for _, p in batch], refresh_raw_data)
         except Exception as exc:  # noqa: BLE001 - nothing of the batch was written; merge_cve writes each
-            logger.warning(
-                "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s: %s) — nothing of it was "
-                "written; writing them one at a time",
-                len(batch),
-                type(exc).__name__,
-                exc,
-            )
-            _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
-            if on_fallback is not None:
-                on_fallback(len(batch))
+            if self.is_reachable():
+                logger.warning(
+                    "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s: %s) — nothing of it was "
+                    "written; writing them one at a time",
+                    len(batch),
+                    type(exc).__name__,
+                    exc,
+                )
+                _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
+                if on_fallback is not None:
+                    on_fallback(len(batch))
+            else:
+                gone.append(_outage(exc))
             for index, _ in batch:
                 write_one(index)
             return
@@ -6734,6 +6770,9 @@ class Neo4jClient:
 
         Returns:
             Tuple of (success_count, error_count)
+
+        Raises the error of a batch that could not reach Neo4j after its retries, as the single writes do
+        (2026-12-25): counted as errors, it looked like a refused batch when Neo4j answered again a moment later.
         """
         if not self.driver or not items:
             return 0, len(items) if items else 0
@@ -7118,6 +7157,7 @@ class Neo4jClient:
                         **link_records.ENTRY_PARAMS,
                     },
                     rows_out=sizes,
+                    raise_unreachable=True,
                 )
                 if ok:
                     self._note_link_input_sizes(sizes)
@@ -7128,6 +7168,8 @@ class Neo4jClient:
                     error_count += rows_attempted
 
             except Exception as e:
+                if _neo4j_unreachable(e):
+                    raise  # logged and counted by the helper
                 # Per-batch unexpected (e.g. Cypher-string construction
                 # bug above the retry helper). Keep the wide catch to
                 # preserve the invariant that one bad batch doesn't
@@ -9594,11 +9636,21 @@ class Neo4jClient:
         return {"indicator": {"value": indicator_value}, "malware": [], "resolved_ips": [], "targeted_hosts": []}
 
 
+def connected(client: Any) -> bool:
+    """``client.connect()`` for a caller that only asks whether there is a connection (2026-12-26): False also when the
+    server cannot be reached, which ``connect`` raises after its retries."""
+    try:
+        return bool(client.connect())
+    except _RETRIED_ERRORS as exc:
+        logger.error("Neo4j connection failed after the retries: %s", type(exc).__name__)
+        return False
+
+
 def test_connection():
     """Test Neo4j connection with health check."""
     client = Neo4jClient()
 
-    if client.connect():
+    if connected(client):
         # Run health check
         health = client.health_check()
         print(f"\nHealth Check: {health}")
@@ -9751,7 +9803,7 @@ def _cli_bootstrap_sources() -> bool:
     Returns True on success so the process exits 0 for the operator.
     """
     client = Neo4jClient()
-    if not client.connect():
+    if not connected(client):
         logger.error("[BOOTSTRAP-SOURCES] failed: could not connect to Neo4j")
         return False
     try:

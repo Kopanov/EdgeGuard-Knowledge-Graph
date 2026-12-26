@@ -3121,6 +3121,7 @@ def cmd_fresh_baseline(args) -> int:
     else:
         warn("--skip-backup-check passed; bypassing the backup-timestamp gate.")
         warn("This is intended for dev/test only — production runs MUST take a backup first.")
+        logger.warning("Fresh baseline: the backup-timestamp gate was bypassed (--skip-backup-check)")
 
     # Show blast radius (always — operator wants the audit trail in stdout
     # whether they pass --force or not; the destructive counts go in the log).

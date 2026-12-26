@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import sys
 import threading
 import time
@@ -17,6 +18,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from neo4j import GraphDatabase
+from neo4j.exceptions import ServiceUnavailable
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
@@ -25,6 +28,7 @@ if str(_SRC) not in sys.path:
 import graphql_api  # noqa: E402
 import neo4j_connection  # noqa: E402
 import query_api  # noqa: E402
+from neo4j_client import Neo4jClient, _TimeoutDriver  # noqa: E402
 
 WAIT_SEC = 10
 
@@ -132,6 +136,55 @@ def test_a_graphql_query_without_neo4j_is_an_error_and_not_an_empty_answer(monke
     monkeypatch.setattr(graphql_api, "_neo4j", neo4j_connection.ApiNeo4jConnection(logging.getLogger("test")))
     result = graphql_api.schema.execute_sync('{ cve(cveId: "CVE-2021-44228") { cveId } }')
     assert result.errors and "Neo4j not connected" in str(result.errors[0])
+
+
+@pytest.mark.parametrize("field", ["cve", "indicators"])
+def test_the_text_of_a_database_error_stays_on_the_server(monkeypatch, caplog, field):
+    """The driver's text can hold the address or the statement: it goes to the log, the client gets a fixed text."""
+    asked = {"cve": '{ cve(cveId: "CVE-2021-44228") { cveId } }', "indicators": "{ indicators { value } }"}[field]
+    neo4j = Neo4j()
+    neo4j.driver = MagicMock()
+    text = "Couldn't connect to graph.example.com:7687 (statement MATCH (n:CVE))"
+    neo4j.driver.session.side_effect = ServiceUnavailable(text)
+    monkeypatch.setattr(graphql_api, "_client", neo4j)
+    monkeypatch.setattr(graphql_api, "_neo4j", neo4j_connection.ApiNeo4jConnection(logging.getLogger("test")))
+    with caplog.at_level(logging.ERROR):
+        result = graphql_api.schema.execute_sync(asked)
+    assert [error.message for error in result.errors] == [graphql_api.FIELD_FAILED]
+    assert result.errors[0].path == [field]
+    assert "graph.example.com" not in str(result.errors) and text in caplog.text
+
+
+def test_a_neo4j_whose_name_has_no_address_is_an_outage_to_the_clients(monkeypatch):
+    """A stopped container's name has none, and the driver raises a plain ``ValueError`` for it: REST answered 500."""
+
+    def no_address(*_args, **_kwargs):
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_address)
+    client = Neo4jClient(uri="bolt://graph.example.com:7687", user="neo4j", password="test")
+    driver = GraphDatabase.driver(client.uri, auth=(client.user, client.password))
+    client.driver = _TimeoutDriver(driver)
+    monkeypatch.setattr(query_api, "neo4j_client", client)
+    monkeypatch.setattr(query_api, "_API_KEY", None)
+    answer = TestClient(query_api.app, raise_server_exceptions=False).get("/vulnerabilities")
+    driver.close()
+    assert answer.status_code == 503 and "graph.example.com" not in answer.text
+
+
+@pytest.mark.parametrize(
+    "query, variables, said",
+    [
+        ("{ cve { cveId } }", None, "cveId"),
+        ("query($id: String!) { cve(cveId: $id) { cveId } }", {"id": 5}, "'$id'"),
+        ("query($id: String!) { cve(cveId: $id) { cveId } }", {"id": None}, "'$id'"),
+        ("query($id: String!) { cve(cveId: $id) { cveId } }", {}, "'$id'"),
+    ],
+    ids=["missing argument", "wrong type", "null", "missing variable"],
+)
+def test_an_error_of_the_request_keeps_its_text(query, variables, said):
+    result = graphql_api.schema.execute_sync(query, variable_values=variables)
+    assert result.errors and said in result.errors[0].message, result.errors
 
 
 class TestTheConnection:

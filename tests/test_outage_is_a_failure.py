@@ -191,9 +191,8 @@ def test_an_outage_is_never_a_run_that_found_nothing(web, feed, answer):
     assert web["calls"] >= 1, "the source was asked"
 
 
-# Without ThreatFox, whose collector still gives an empty list for an outage here.
 @pytest.mark.parametrize("answer", ["read timeout", "connection refused", "HTTP 503", "a maintenance page"])
-@pytest.mark.parametrize("feed", sorted(set(FEEDS) - {"threatfox"}))
+@pytest.mark.parametrize("feed", FEEDS)
 def test_a_caller_that_asks_for_the_items_gets_the_error(web, feed, answer):
     """``push_to_misp=False`` returns the items instead of a status. An empty list, or a status in its place, would
     read as "nothing new today"."""
@@ -263,14 +262,57 @@ def test_otx_that_answers_the_health_check_and_not_the_list_is_a_failure(web, an
 
 # The breaker of CISA: ``TestCisaBreaker``.
 BREAKERS = {
+    "feodo": (finance_feed_collector, "FEODO_CIRCUIT_BREAKER"),
     "mitre": (mitre_collector, "MITRE_CIRCUIT_BREAKER"),
     "otx": (otx_collector, "OTX_CIRCUIT_BREAKER"),
+    "sslbl": (finance_feed_collector, "SSLBL_CIRCUIT_BREAKER"),
     "threatfox": (global_feed_collector, "THREATFOX_CIRCUIT_BREAKER"),
     "urlhaus": (global_feed_collector, "URLHAUS_CIRCUIT_BREAKER"),
 }
 
 
 @pytest.mark.parametrize("feed", BREAKERS)
+def test_an_open_breaker_is_an_error_to_a_caller_that_asks_for_the_items(web, feed):
+    collector = FEEDS[feed]()
+    for _failure in range(3):
+        getattr(*BREAKERS[feed]).record_failure()
+    with pytest.raises(requests.exceptions.ConnectionError, match="circuit breaker"):
+        collector.collect(push_to_misp=False)
+    assert web["calls"] == 0, "no request while the breaker is open"
+
+
+@pytest.mark.parametrize("answer", ["read timeout", "HTTP 503"])
+def test_otx_that_does_not_answer_the_health_check_is_an_error_to_that_caller(web, answer):
+    web["answer"] = OUTAGES[answer]
+    with pytest.raises(requests.exceptions.ConnectionError, match="OTX service unavailable"):
+        FEEDS["otx"]().collect(push_to_misp=False)
+
+
+@pytest.mark.parametrize("key_rejected, error", [(False, requests.exceptions.ConnectionError), (True, ValueError)])
+def test_nvd_that_is_not_available_is_an_error_to_that_caller(monkeypatch, key_rejected, error):
+    """A key NVD refuses is no outage: asking again does not help."""
+    collector = nvd_collector.NVDCollector(misp_writer=_writer())
+    monkeypatch.setattr(collector, "check_service_available", lambda: False)
+    monkeypatch.setattr(collector, "_api_key_rejected", key_rejected, raising=False)
+    with pytest.raises(error, match="NVD"):
+        collector.collect(push_to_misp=False)
+    assert collector.collect(push_to_misp=True)["success"] is False
+
+
+@pytest.mark.parametrize("push", [True, False])
+def test_a_refused_threatfox_query_is_one_failure_of_the_breaker(web, push):
+    web["answer"] = _answer(200, {"query_status": "illegal_days", "data": "-"})
+    collector = FEEDS["threatfox"]()
+    if push:
+        assert "illegal_days" in collector.collect(push_to_misp=True)["error"]
+    else:
+        with pytest.raises(requests.exceptions.RequestException, match="illegal_days"):
+            collector.collect(push_to_misp=False)
+    assert global_feed_collector.THREATFOX_CIRCUIT_BREAKER.get_status()["failure_count"] == 1
+
+
+# Feodo Tracker and the SSL blacklist answer "skipped" to the DAG: ``test_feed_failure_policy.py``.
+@pytest.mark.parametrize("feed", sorted(set(BREAKERS) - {"feodo", "sslbl"}))
 def test_an_open_breaker_is_a_failed_run(web, feed):
     """A source that is not asked was not collected: a success would stamp it as collected while it is down."""
     collector = FEEDS[feed]()

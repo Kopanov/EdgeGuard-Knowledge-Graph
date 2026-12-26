@@ -738,7 +738,12 @@ _REPORT_TOTALS: Dict[str, tuple] = {
 _REPORT_QUERY_FAILED = "Report query failed"
 
 
-class ReportQueryFailed(RuntimeError):
+class ClientError(RuntimeError):
+    """An error whose text is written for the client, as is that of a refused filter value
+    (``report_queries.ReportQueryError``). Every other error of a field answers ``FIELD_FAILED``."""
+
+
+class ReportQueryFailed(ClientError):
     """A report read that failed in the database; the message is fixed text (the error itself is never shown)."""
 
 
@@ -923,7 +928,7 @@ _neo4j = ApiNeo4jConnection(logger)
 def _get_client() -> Neo4jClient:
     client = _client
     if client is None or _neo4j.attempt_in_flight or getattr(client, "driver", None) is None:
-        raise RuntimeError("Neo4j not connected")
+        raise ClientError("Neo4j not connected")
     return client
 
 
@@ -1273,7 +1278,7 @@ from graphql import (  # noqa: E402
     ValidationRule,
 )
 from graphql.validation import NoSchemaIntrospectionCustomRule  # noqa: E402
-from strawberry.extensions import MaxAliasesLimiter, QueryDepthLimiter, SchemaExtension  # noqa: E402
+from strawberry.extensions import MaskErrors, MaxAliasesLimiter, QueryDepthLimiter, SchemaExtension  # noqa: E402
 from strawberry.extensions.add_validation_rules import AddValidationRules  # noqa: E402
 
 
@@ -1489,7 +1494,21 @@ class MaxRootFieldsLimiter(AddValidationRules):
         super().__init__([_make_root_field_limit_rule(max_fields)])
 
 
+FIELD_FAILED = "The query failed on the server"
+
+
+def _hide_error(error: GraphQLError) -> bool:
+    """Whether the client gets ``FIELD_FAILED`` instead of the error's text: for an exception a field raised, whose text
+    may be the database's (statement, address). Strawberry logs the error itself first. An error without an exception
+    behind it says what is wrong with the request; one about a variable's value is wrapped in another of its kind."""
+    cause: Optional[BaseException] = error
+    while isinstance(cause, GraphQLError):
+        cause = cause.original_error
+    return cause is not None and not isinstance(cause, (ClientError, report_queries.ReportQueryError))
+
+
 _extensions: list = [
+    MaskErrors(should_mask_error=_hide_error, error_message=FIELD_FAILED),
     FragmentBudget(),
     QueryDepthLimiter(max_depth=_GRAPHQL_MAX_DEPTH),
     MaxAliasesLimiter(max_alias_count=_GRAPHQL_MAX_ALIASES),

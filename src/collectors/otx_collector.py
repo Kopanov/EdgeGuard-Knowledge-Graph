@@ -1542,7 +1542,9 @@ class OTXCollector:
         if not self.check_service_available():
             error_msg = f"OTX service unavailable (circuit breaker: {self.circuit_breaker.state.name})"
             record_collection_failure(self.source_name, error_msg)
-            return self._return_status(False, 0, error_msg)
+            if push_to_misp:
+                return self._return_status(False, 0, error_msg)
+            raise requests.exceptions.ConnectionError(error_msg)
 
         try:
             # The stored incremental cursor of a scheduled run; None in a baseline, without a stored cursor or

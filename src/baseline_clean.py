@@ -581,11 +581,11 @@ def probe_baseline_state(client: Any = None) -> BaselineState:
     drv_client = client
     try:
         if drv_client is None:
-            from neo4j_client import Neo4jClient
+            from neo4j_client import Neo4jClient, connected
 
             drv_client = Neo4jClient()
             own_client = True
-            if not drv_client.connect():
+            if not connected(drv_client):
                 # Neo4j unreachable; still probe MISP + checkpoint.
                 drv_client = None
 
@@ -1219,10 +1219,10 @@ def reset_baseline_data(
 
     # Open a single Neo4jClient and reuse it for the pre-probe + wipe + verify
     # poll. Closes in the finally block.
-    from neo4j_client import Neo4jClient
+    from neo4j_client import Neo4jClient, connected
 
     client = Neo4jClient()
-    if not client.connect():
+    if not connected(client):
         raise BaselineCleanError(
             "Cannot connect to Neo4j — refusing to wipe MISP without Neo4j connectivity",
             partial_state=None,

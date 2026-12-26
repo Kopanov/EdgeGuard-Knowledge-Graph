@@ -34,7 +34,7 @@ import logging
 from typing import Dict, List, Optional
 
 import baseline_clean
-from neo4j_client import Neo4jClient
+from neo4j_client import Neo4jClient, connected
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +200,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     client = Neo4jClient()
-    if not client.connect():
+    if not connected(client):
         logger.error("Failed to connect to Neo4j. Exiting.")
         return 1
     try:
