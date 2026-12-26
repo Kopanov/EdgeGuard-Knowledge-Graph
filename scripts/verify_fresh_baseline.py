@@ -638,12 +638,6 @@ def _fed_by(node: str, feed: str) -> str:
     return link_records.cypher_fed_by(node, f"'{feed}'")
 
 
-def _open_from(node: str, feed: str) -> str:
-    """Cypher boolean: whether *feed* has an open record of the node, whose values the node then holds. Of a feed whose
-    records are all closed the node holds none (2026-12-26)."""
-    return f"'{feed}' IN coalesce({node}.source, [])"
-
-
 def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
     body = json.dumps({"statement": statement, "parameters": params or {}, "accessMode": "Read"}).encode()
     # Address, credentials and User-Agent from the shared helper: NEO4J_HTTP_URL, then NEO4J_HTTP,
@@ -1304,14 +1298,13 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         ok = all(shares[k] >= floor for k, floor in _CVE_NVD_FACT_SHARES.items())
         rep.add("cve_nvd_source_facts", ok, r, mandatory=False)
 
-    # 17w4: KEV's facts on every CVE with an open KEV record (fresh graphs; KEV edits are capped per run on a kept
-    # MISP), and on none without a KEV record.
+    # 17w4: KEV's facts on every KEV CVE (fresh graphs; KEV edits are capped per run on a kept MISP), and on no other.
     kev_props = ", ".join(f"c.{p}" for p in _KEV_ONLY_PROPS)
     r = _one(
-        f"MATCH (c:CVE) WITH c, {_fed_by('c', 'cisa_kev')} AS kev, {_open_from('c', 'cisa_kev')} AS kev_open, "
+        f"MATCH (c:CVE) WITH c, {_fed_by('c', 'cisa_kev')} AS kev, "
         f"size([v IN [{kev_props}] WHERE v IS NOT NULL]) > 0 AS has_kev_fact "
         "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, sum(CASE WHEN kev THEN 0 ELSE 1 END) AS other_cves, "
-        "sum(CASE WHEN kev_open AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
+        "sum(CASE WHEN kev AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
         "AS kev_cves_without_facts, "
         "sum(CASE WHEN NOT kev AND has_kev_fact THEN 1 ELSE 0 END) AS kev_facts_without_kev, "
         "collect(CASE WHEN NOT kev AND has_kev_fact THEN c.cve_id END)[..10] AS examples_without_kev"
@@ -1355,9 +1348,8 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         mandatory=False,
     )
 
-    # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every node with an id and an
-    # open record of MITRE's; the shares of techniques with platforms and of groups and software with domains
-    # (warnings); a tool alias.
+    # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every MITRE node with an id;
+    # the shares of techniques with platforms and of groups and software with domains (warnings); a tool alias.
     # The first clause judges every node of the graph (the inventory's count): INFO on an empty graph, a missing
     # count fails.
     r = _one(
@@ -1371,7 +1363,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, 
         {**r, "judged_nodes": graph_nodes},
     )
     r = _one(
-        f"MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND {_open_from('n', 'mitre_attck')} "
+        f"MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND {_fed_by('n', 'mitre_attck')} "
         "AND n.mitre_id IS NOT NULL "
         "RETURN count(n) AS judged_nodes, sum(CASE WHEN n.attack_url IS NULL THEN 1 ELSE 0 END) AS without_attack_url, "
         "sum(CASE WHEN n.attack_url IS NOT NULL AND NOT n.attack_url =~ $form THEN 1 ELSE 0 END) AS attack_url_bad_form, "
