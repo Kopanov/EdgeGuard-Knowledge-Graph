@@ -63,8 +63,26 @@ def _compile(client) -> node_view.NodeViewResult:
     return node_view.compile_nodes(client, client.read_link_levels())
 
 
-def _checked(client) -> Dict[str, Dict[str, Any]]:
-    """Check 18g's row per label; every one without a defect."""
+def _list_left_out(client) -> None:
+    """What the settle of the sync writes on an open node with a record that is not (``VALUES_LEFT_OUT``); the worlds here
+    are built without one."""
+    levels = client.read_link_levels()
+    for label in node_view.NODE_LABELS:
+        ids = [r["id"] for r in client.run_strict(f"MATCH (n:{label}) RETURN elementId(n) AS id", {})]
+        rows = client.run_strict(
+            node_view.mixed_statement(label), {**node_view.view_params(label, levels), "nv_ids": ids}
+        )
+        client.run_strict(
+            f"UNWIND $rows AS row MATCH (n:{label}) WHERE elementId(n) = row.id "
+            f"SET n.{link_records.VALUES_LEFT_OUT} = row.left",
+            {"rows": [{"id": r["id"], "left": r["left"]} for r in rows if r["open"] and r["left"]]},
+        )
+
+
+def _checked(client, listed: bool = False) -> Dict[str, Dict[str, Any]]:
+    """Check 18g's row per label; every one without a defect. *listed*: the graph has its lists of records left out."""
+    if not listed:
+        _list_left_out(client)
     levels = client.read_link_levels()
     out = {}
     for label in node_view.NODE_LABELS:
@@ -494,6 +512,11 @@ def test_the_acceptance_check_finds_a_field_that_is_not_the_open_records(client,
     assert _acceptance(client, monkeypatch)[0] is False, "before the compile"
     assert _compile(client).ok
     ok, labels = _acceptance(client, monkeypatch)
+    assert (ok, labels["Indicator"]["fields"]) == (False, {link_records.VALUES_LEFT_OUT: 1}), (
+        "no settle judged its values"
+    )
+    _list_left_out(client)
+    ok, labels = _acceptance(client, monkeypatch)
     assert ok is True
     assert (labels["Indicator"]["judged_nodes"], labels["Malware"]["restricted_only"]) == (1, 1)
     assert labels["Malware"]["open_links_to_restricted_nodes"] == 1
@@ -546,7 +569,7 @@ def test_a_merge_gives_the_node_the_open_view_of_both(client, raw_driver, monkey
     assert set(node.get("aliases") or []) == set().union(*given.values())
     described = (node.get("description"), node.get("description_source"), node.get("confidence_score"))
     assert described == ((None, None, None) if held == "snake" else ("what snake is", OTX, 0.5))
-    assert _checked(client)["ThreatActor"]["nodes"] == 1
+    assert _checked(client, listed=True)["ThreatActor"]["nodes"] == 1
 
 
 def _sectors(world: World) -> None:
