@@ -3,11 +3,11 @@
 RFC 3986 makes a URL's scheme and host case-insensitive and leaves the case of the rest to the server.
 The ``url`` key kept the whole value as given, so OTX pulse ``5d8dcf197ec3aea4d3e338df``, which lists
 ``http://setseta.com/set.exe`` and ``http://Setseta.com/set.exe``, gave two Indicator nodes sharing one
-uuid (the uuid hashes the lower-cased key). ``node_identity.fold_url_scheme_and_host`` now lower-cases
+uuid. ``node_identity.fold_url_scheme_and_host`` now lower-cases
 the scheme and the host of a ``url`` key on write (``canonicalize_merge_key``) and of a ``url`` lookup
 on read (``ioc_normalize.normalize_indicator_value``), as well as of any ``scheme://host`` value a lookup
 gets without a type (the lookup infers url only for http, https and ftp); a path differing in case stays
-another URL.
+another URL, with a uuid of its own (2026-12-26: the uuid hashes the value as the node stores it).
 
 The 730-day graph of 2026-11-01 holds 36 url values whose scheme or host has upper case (35 OTX, one
 URLhaus); 5 of them have a lower-case twin. ``LIVE_UPPER_CASE_HOSTS`` are real values among them. Every
@@ -145,8 +145,25 @@ def test_the_two_spellings_of_one_url_get_one_key_and_one_uuid():
     ), "the uuid of the node follows its key"
 
 
-def test_urls_whose_paths_differ_in_case_keep_two_keys():
-    assert _key("http://twizt.net/Installed") != _key("http://twizt.net/installed")
+def test_urls_whose_paths_differ_in_case_keep_two_keys_and_two_uuids():
+    from stix_exporter import _stix_ref_for
+
+    keys = [{"indicator_type": "url", "value": f"http://Twizt.net/{path}"} for path in ("Installed", "installed")]
+    assert _key(keys[0]["value"]) != _key(keys[1]["value"])
+    assert len({compute_node_uuid("Indicator", k) for k in keys}) == 2
+    assert [_stix_ref_for("Indicator", k) for k in keys] == [
+        f"indicator--{compute_node_uuid('Indicator', k)}" for k in keys
+    ]
+
+
+@pytest.mark.parametrize("indicator_type, upper", [("domain", "Setseta.COM"), ("sha256", "AB" * 32)])
+def test_a_value_whose_case_has_no_meaning_has_one_uuid(indicator_type, upper):
+    uuids = {
+        compute_node_uuid("Indicator", {"indicator_type": t, "value": v})
+        for t in (indicator_type, indicator_type.upper())
+        for v in (upper, upper.lower(), f" {upper} ")
+    }
+    assert len(uuids) == 1
 
 
 def test_the_key_strips_and_nfc_normalises_before_folding():
@@ -326,3 +343,5 @@ def test_the_alert_path_merges_the_folded_url(client):
     session.begin_transaction = MagicMock(return_value=tx)
     assert client.create_indicator_from_alert(UPPER, "url", "global")
     assert {c.kwargs["value"] for c in tx.run.call_args_list} == {LOWER}
+    merge = tx.run.call_args_list[0]
+    assert merge.kwargs["node_uuid"] == compute_node_uuid("Indicator", {"indicator_type": "url", "value": LOWER})

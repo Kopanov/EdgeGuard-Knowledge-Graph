@@ -1207,6 +1207,9 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [_sized(s, {"judged_nodes": 762, "with_separator": kept})]
     if "n.tlp IS NULL" in s:
         return [{"total": 500, "missing": 0}]
+    if "AS distinct_uuids" in s:
+        assert "n.edgeguard_managed = true" in s, "a partner's nodes are not judged"
+        return [{"nodes": 40, "with_uuid": 40, "distinct_uuids": 40}]
     if "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" in s:
         return [{"label": "Host", "c": 2}, {"label": "Device", "c": 1}]
     if "r.edgeguard_managed IS NULL RETURN type(r)" in s:
@@ -1683,6 +1686,29 @@ class TestRealBreakageStillFails:
         rep = _run(vfb, monkeypatch, _answer({"AS result_impacts": row}))
         assert [c["check"] for c in rep.failed] == (["cve_resilmesh_properties_present"] if short else [])
         assert _check(rep, "cve_resilmesh_properties_present")["ok"] is (short is None)
+
+    @pytest.mark.parametrize(
+        "row, key, value",
+        [
+            ({"nodes": 40, "with_uuid": 39, "distinct_uuids": 39}, "without_uuid", {"Indicator": 1}),
+            ({"nodes": 40, "with_uuid": 40, "distinct_uuids": 38}, "sharing_a_uuid", {"Indicator": 2}),
+            ({"nodes": 40, "with_uuid": 40}, "count_missing", ["Indicator"]),
+            ({}, "count_missing", ["Indicator"]),
+        ],
+    )
+    def test_every_node_has_a_uuid_of_its_own(self, vfb, monkeypatch, row, key, value):
+        """2026-12-26, check 8c: STIX ids and consumers name a node by its uuid, so two nodes must not share one."""
+        rep = _run(vfb, monkeypatch, lambda st, rows: [row] if st == vfb.NODE_UUID_COUNTS["Indicator"] else rows)
+        assert [c["check"] for c in rep.failed] == ["node_uuids_are_unique"]
+        assert _check(rep, "node_uuids_are_unique")["detail"][key] == value
+
+    def test_the_uuids_are_judged_per_label_and_not_without_a_node(self, vfb):
+        assert set(vfb.NODE_UUID_COUNTS) == set(vfb.EDGEGUARD_LABELS)
+        none = {"nodes": 0, "with_uuid": 0, "distinct_uuids": 0}
+        assert vfb.node_uuids_verdict({"Alert": none})[0] is None
+        assert (
+            vfb.node_uuids_verdict({"Alert": none, "CVE": {"nodes": 1, "with_uuid": 1, "distinct_uuids": 1}})[0] is True
+        )
 
     def test_edgeguard_edge_without_marker_fails(self, vfb, monkeypatch):
         rep = _run(

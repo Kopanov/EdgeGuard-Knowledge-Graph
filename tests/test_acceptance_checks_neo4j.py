@@ -118,6 +118,9 @@ FOREACH (_ IN CASE WHEN analysed THEN [1] ELSE [] END |
   CREATE (s)-[:HAS_CVSS_v31 {{edgeguard_managed: true, sources: ['nvd'], misp_event_ids: ['3']}}]->(c))
 """
 
+# Every writer gives the nodes it creates a uuid.
+STAMP_UUIDS = f"MATCH (n:{LABEL}) WHERE n.uuid IS NULL SET n.uuid = randomUUID()"
+
 LIST_KEYS = {
     "edges": (
         "sources",
@@ -135,6 +138,12 @@ LIST_KEYS = {
 
 # Per check: the statement that plants its defect, and what the check's detail then says.
 DEFECTS = {
+    # two nodes of one label with one uuid; nodes of two labels may share one
+    "node_uuids_are_unique": (
+        "MATCH (a:Indicator {value: 'a.example.com'}), (b:Indicator {value: 'b.example.com'}), (m:Malware {name: 'wellmess'}) "
+        "SET b.uuid = a.uuid, m.uuid = a.uuid",
+        {"without_uuid": {}, "sharing_a_uuid": {"Indicator": 1}},
+    ),
     # the marker under each property name that can hold it, on a link type no other check judges
     "no_cooccurrence_edges": (
         "MATCH (a:Indicator {value: 'a.example.com'}), (b:Indicator {value: 'b.example.com'}) "
@@ -253,12 +262,15 @@ def judged(raw_driver, vfb, monkeypatch):
             GRAPH, attack_techniques=list(vfb._MANGLED_TECHNIQUES), attack_tools=list(vfb._MANGLED_TOOLS)
         ).consume()
         session.run(CVES).consume()
+        session.run(STAMP_UUIDS).consume()
 
     def run(planted: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         if planted:
             with raw_driver.session() as session:
                 counters = session.run(planted).consume().counters
             assert counters.contains_updates, "the defect was not planted"
+            with raw_driver.session() as session:
+                session.run(STAMP_UUIDS).consume()
         return {c["check"]: c for c in vfb.run_checks(False, False).checks}
 
     return run

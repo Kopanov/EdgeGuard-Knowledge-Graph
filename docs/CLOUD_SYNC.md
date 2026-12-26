@@ -89,11 +89,25 @@ canonical = f"{stix_type}:{natural_key_string}".lower()
 
 …where `natural_key_string` joins the per-label key fields with `|` in the
 documented order, after each field value is NFC-normalized, trimmed and has
-`|` escaped as `%7C` (`canonicalize_field_value`). Concrete examples:
+`|` escaped as `%7C` (`canonicalize_field_value`).
+
+An `Indicator` keeps the value exactly as its node stores it, neither
+lower-cased nor escaped, since the case of a URL's path is part of the URL:
+
+```
+canonical = f"indicator:{indicator_type.lower()}|{value}"
+```
+
+…where `value` is the node's `value` (`canonicalize_merge_key`: lower case for
+hashes, domains, addresses and the like; a URL with its scheme and host in
+lower case and its path as given). Two nodes therefore never share a uuid.
+
+Concrete examples:
 
 | Logical entity | Canonical string |
 |---|---|
 | Indicator(indicator_type="ipv4", value="203.0.113.5") | `"indicator:ipv4\|203.0.113.5"` |
+| Indicator(indicator_type="url", value="http://example.com/Set.exe") | `"indicator:url\|http://example.com/Set.exe"` |
 | Malware(name="Emotet") | `"malware:emotet"` |
 | ThreatActor(name="APT28") | `"intrusion-set:apt28"` |
 | Technique(mitre_id="T1059") | `"attack-pattern:t1059"` |
@@ -102,7 +116,8 @@ documented order, after each field value is NFC-normalized, trimmed and has
 | VulnerabilityAdvisory(record_ref="cisa_ics:ICSA-26-281-01") | `"report:cisa_ics:icsa-26-281-01"` |
 
 The trailing `.lower()` is what gives STIX parity — `_deterministic_id` in
-the STIX exporter does exactly the same thing.
+the STIX exporter does exactly the same thing; an indicator's STIX id is
+made of `compute_node_uuid` itself (`_stix_ref_for`).
 
 ### Step 3 — hash with the fixed namespace
 
@@ -155,8 +170,8 @@ idempotent).
   changing the field order or set for a label changes the canonical string
   for every existing node of that label.
 - `NEO4J_TO_STIX_TYPE` — changing a mapping breaks STIX parity.
-- The `.lower()` at the end of `canonical_node_key` — changing it breaks
-  STIX parity.
+- The `.lower()` at the end of `canonical_node_key`, and an Indicator's value
+  as stored — changing either breaks STIX parity.
 
 ---
 
@@ -832,10 +847,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — The uuid of an `Indicator` hashes its value as the node stores it (it hashed the lower-cased, escaped value): a URL with upper case in its path has another uuid and STIX id than before, so a cloud copy is rebuilt with the graph. An indicator an alert creates gets its uuid too.
 - 2026-12-25 — The re-stamp hint names `merge_indicators_batch` only; the unused `merge_indicator` is removed.
 - 2026-12-24 — Mechanism B: the sync's own batch templates are gone, the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).

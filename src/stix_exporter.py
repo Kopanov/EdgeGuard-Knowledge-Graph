@@ -982,18 +982,15 @@ def _stix_ref_for(label: str, key_props: Mapping[str, Any]) -> str:
     """The STIX id of a node of *label* from its key properties: the one expression of each report target's id, which
     its SDO builder calls too, so the id in a report's ``object_refs`` is the id of the target's SDO.
 
-    Indicator ``indicator`` from ``(indicator_type, value)`` (each field escaped before the join), Malware ``malware``
-    from ``name``, ThreatActor ``intrusion-set`` from ``name``, Technique ``attack-pattern`` from ``mitre_id``, else
-    ``external_id``, else ``name``, CVE / Vulnerability ``vulnerability`` from ``cve_id``, else ``name``, Sector
-    ``identity`` from ``name``, else ``sector``. Raises ``ValueError`` for any other label."""
+    Indicator ``indicator`` from ``(indicator_type, value)`` (``node_identity.compute_node_uuid``: the key as the node
+    stores it, a URL's path in its case), Malware ``malware`` from ``name``, ThreatActor ``intrusion-set`` from
+    ``name``, Technique ``attack-pattern`` from ``mitre_id``, else ``external_id``, else ``name``, CVE / Vulnerability
+    ``vulnerability`` from ``cve_id``, else ``name``, Sector ``identity`` from ``name``, else ``sector``. Raises ``ValueError`` for any other label."""
     if label == "Indicator":
-        from node_identity import canonicalize_field_value
+        from node_identity import compute_node_uuid
 
-        indicator_type = key_props.get("indicator_type", "")
-        value = key_props.get("value", "")
-        return _deterministic_id(
-            "indicator", f"{canonicalize_field_value(indicator_type)}|{canonicalize_field_value(value)}"
-        )
+        key = {"indicator_type": key_props.get("indicator_type"), "value": key_props.get("value")}
+        return f"indicator--{compute_node_uuid('Indicator', key)}"
     if label == "Malware":
         return _deterministic_id("malware", key_props.get("name", ""))
     if label == "ThreatActor":
@@ -2636,13 +2633,8 @@ class StixExporter:
         value = props.get("value", "")
         ind_type = props.get("indicator_type", "")
         pattern = _build_pattern(ind_type, value)
-        # PR #34 round 25: pre-escape individual fields via
-        # ``canonicalize_field_value`` BEFORE joining with ``|`` so the
-        # resulting natural_key string cannot be ambiguous with another
-        # (type, value) pair where ``|`` appears in a different position.
-        # E.g. Indicator(type="ipv4|x", value="y") and
-        # Indicator(type="ipv4", value="x|y") used to both render as
-        # ``"ipv4|x|y"`` → same uuid → collision. Escaping disambiguates.
+        # The uuid of the node (``node_identity.canonical_node_key``): the type is escaped before the join, so
+        # Indicator(type="ipv4|x", value="y") and Indicator(type="ipv4", value="x|y") are two ids.
         stix_id = _stix_ref_for("Indicator", props)
         # valid_from is the canonical STIX 2.1 timestamp for "when did the world first observe this
         # indicator". Resolution order (docs/TIMESTAMPS.md "valid_from fallback chain"):

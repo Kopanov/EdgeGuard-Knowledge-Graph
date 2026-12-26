@@ -392,7 +392,7 @@ An Indicator is keyed by `(indicator_type, value)`, the value as every writer an
 - **`url`:** the scheme and the host lower-cased, the rest as given (`node_identity.fold_url_scheme_and_host`). RFC 3986 makes a URL's scheme and host case-insensitive and leaves the case of its path, query and fragment to the server: `http://Setseta.com/set.exe` and `http://setseta.com/set.exe` are one Indicator, `http://twizt.net/Installed` and `http://twizt.net/installed` two. The rule applies to a value of the form `scheme://host/...` whose host is a host name or IPv4 address (letters, digits, `-._~!$&'*+,;=`) or an IPv6 address in brackets, with an optional numeric port; user information before an `@` keeps its case. Any other value stays as given: one without a scheme, a defanged one (`hxxp://`, `evil[.]com`; a lookup refangs its input first), a host with percent-encoding or a zone id. A lookup without a type (none, blank or `unknown`) applies the rule to every value of that form, whatever its scheme, and keeps the type it infers from the value (`url` only for `http`, `https` and `ftp`): `/search/indicator` and the STIX export, which match by value, thus find a `url` Indicator such as `htps://cdn.discordapp.com/…` pasted with an upper-case host, and an alert without a type writes its Indicator with the value this lookup gives. A lookup of another type keeps the value as that type's rule gives it.
 - **As given:** `email`, `filename`, `registry`, `bitcoin` and the other types (a file path, a registry path, an e-mail local part and a Base58 address are case-sensitive).
 
-The node's `uuid` hashes the lower-cased key (`node_identity.canonical_node_key`): the `url` rule leaves every `uuid` as it is, and two `url` Indicators whose paths differ only in case share one `uuid`.
+The node's `uuid` hashes the lower-cased type and the value as the node stores it (`node_identity.canonical_node_key`): every spelling of one key gives one `uuid`, and two `url` Indicators whose paths differ only in case are two nodes with two uuids and two STIX ids.
 
 Two values of different types stay two Indicators, even when they are the same string: SSL Blacklist types a certificate's SHA-1 `x509-fingerprint-sha1`, and an OTX pulse that lists the same digest as a file hash gives a `hash` Indicator.
 
@@ -860,6 +860,7 @@ _Last updated: 2026-12-26_
 
 ## History
 
+- 2026-12-26 — Indicator identity: the `uuid` hashes the value as the node stores it, so two URLs whose paths differ only in case no longer share one.
 - 2026-12-26 — Nodes: every value of an open node comes from its open records, also after a record beside them was made stricter or deleted ("The open view of a node").
 - 2026-12-25 — Indicators have one write method, `merge_indicators_batch`; the unused single-item `merge_indicator` is removed.
 - 2026-12-25 — Link compiler: an actor left without a source no longer counts among the actors a pulse names, unless one of its names leads to another actor of the graph, so the pulse's attribution to the actor that remains is stated; an actor that any feed writes or creates settles the whole `ATTRIBUTED_TO` kind; the settle finds a moved finding's links by either direction before it moves one.
