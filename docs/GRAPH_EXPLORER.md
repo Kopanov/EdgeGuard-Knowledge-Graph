@@ -9,7 +9,7 @@ Interactive browser-based visualization for the EdgeGuard knowledge graph. Built
 
 ## Why not Neo4j Bloom?
 
-Neo4j Bloom is a mature graph visualization tool, but it requires a **Neo4j Enterprise license** (paid). EdgeGuard defaults to Community Edition to keep the stack accessible for SMEs and research institutions. The built-in graph explorer provides equivalent interactive exploration capabilities without license constraints.
+Neo4j Bloom is a mature graph visualization tool, but it requires a **Neo4j Enterprise license** (paid). EdgeGuard defaults to Community Edition to keep the stack accessible for SMEs and research institutions. The built-in graph explorer needs no licence: it draws four fixed views of the graph, with a zone filter and a search box. For free exploration with your own Cypher, use Neo4j Browser, which Community Edition includes.
 
 If your deployment uses Neo4j Enterprise or Aura, Bloom can be used alongside or instead of the built-in explorer — the underlying graph schema is fully compatible.
 
@@ -257,10 +257,11 @@ All Cytoscape.js styles are defined inline in the `cy` initialization. Node colo
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — "Why not Neo4j Bloom?" says what the explorer covers and what it does not.
 - 2026-12-24 — A node only restricted records give is neither drawn nor counted.
 - 2026-12-19 — Malware view: the `INDICATES` writers are build steps 9 / 9b and the sync; the alert path only reads the link.
 - 2026-11-29 — A link's `tlp` is the least level of its assertions: a link that an open record or claim also asserts is drawn and counted (a restricted curated claim set its level on the link); one that only restricted records or claims assert is not.

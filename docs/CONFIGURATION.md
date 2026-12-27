@@ -161,7 +161,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `EDGEGUARD_THREATFOX_MAX_PER_RUN` | `10000` | ThreatFox IOC records per run (newest by `first_seen` kept); the records of one value are then merged into one indicator ([COLLECTORS.md § ThreatFox: one item per value](COLLECTORS.md#threatfox-one-item-per-value)) |
+| `EDGEGUARD_THREATFOX_MAX_PER_RUN` | `30000` | ThreatFox IOC records per run (newest by `first_seen` kept); the records of one value are then merged into one indicator ([COLLECTORS.md § ThreatFox: one item per value](COLLECTORS.md#threatfox-one-item-per-value)) |
 | `EDGEGUARD_URLHAUS_MAX_PER_RUN` | `100000` | URLhaus URLs per run (newest kept); above the whole `recent.csv` export |
 | `EDGEGUARD_FEODO_MAX_PER_RUN` | `15000` | Feodo Tracker servers per run |
 | `EDGEGUARD_SSLBL_MAX_PER_RUN` | `20000` | SSL Blacklist certificates per run |
@@ -503,6 +503,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `EDGEGUARD_THREATFOX_MAX_PER_RUN` default 30,000 (was 10,000).
 - 2026-12-27 — New setting `EDGEGUARD_LOG_FULL_ERRORS`.
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — `EDGEGUARD_DOCKER_SUBNET` and `EDGEGUARD_MONITORING_SUBNET`: the address ranges of the two Docker networks can be set.

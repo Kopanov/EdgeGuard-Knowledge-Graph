@@ -1,5 +1,5 @@
 """
-FastAPI Query Engine for GraphRAG
+REST API over the threat graph (FastAPI)
 REST endpoints for threat intelligence queries
 """
 
@@ -176,7 +176,7 @@ _PKG_VERSION = package_version()
 # Initialize FastAPI app
 app = FastAPI(
     title="EdgeGuard Query API",
-    description="REST API for querying threat intelligence data from Neo4j GraphRAG",
+    description="REST API for querying the threat intelligence graph",
     version=_PKG_VERSION,
     lifespan=lifespan,
     # 2026-10 readiness check: Swagger / ReDoc / the OpenAPI document were served without the

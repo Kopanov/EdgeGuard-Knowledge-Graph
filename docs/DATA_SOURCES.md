@@ -15,7 +15,7 @@
 | 3 | CISA KEV | ~500 | ✅ Auto-tagged | Known exploits | ✅ Active |
 | 4 | MITRE ATT&CK | the whole ATT&CK bundle whenever it changed (ETag) | N/A | TTPs & relationships | ✅ Active |
 | 5 | VirusTotal | grows by ≤ 400 lookups/day (free-tier budget) | ✅ Auto-tagged | Enrichment of open-TLP (white, clear, green) hashes already in MISP (lookups, not a feed) | ✅ Active |
-| 6 | ThreatFox | the IOCs of the last 7 days (7,398 on the 730-day baseline; about 1,100 new per day), ≤ 10,000 per run | ✅ Auto-tagged | Malware IOCs | ✅ Active |
+| 6 | ThreatFox | the IOCs of the last 7 days (14,586 on 2026-12-27, up to 18,544 since November; about 2,000 new per day), ≤ 30,000 per run | ✅ Auto-tagged | Malware IOCs | ✅ Active |
 | 7 | AbuseIPDB | the blacklist: at most one request per run of at most 10,000 addresses (the free plan's maximum per request; 10,000 on the 730-day baseline); 5 blacklist requests per UTC day on the free plan: an answer is reused for the rest of its UTC day, and a 429 fails the task ([COLLECTORS.md § 5](COLLECTORS.md#5-abuseipdb-collector)) | ✅ Auto-tagged | IP reputation | ✅ Active |
 | 8 | URLhaus | the `recent.csv` export, the URLs added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average), the newest 100,000 per run; abuse.ch Auth-Key required | ✅ Auto-tagged | Malware URLs | ✅ Active |
 | 9 | Feodo Tracker | 7,607 servers on a baseline (complete history; abuse.ch last updated the feed on 2026-03-04), ≤ 15,000 per run | ✅ Auto-tagged (keyword detector; Global in practice) | Botnet C&C IPs with malware family | ✅ Active |
@@ -340,6 +340,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — ThreatFox's cap is 30,000 (was 10,000): its 7-day window has held 11,783 to 18,544 IOCs since November.
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-19 — CISA KEV: the sync sets `cisa_notes`, `cisa_cwes` and `cisa_forensic_triage` on the `CVE` node (the revisions text said it did not yet); the feed URL row names `CISACollector.base_url`, not a line number. VirusTotal (sources table): only open-TLP hashes are looked up.
 - 2026-11-28 — CISA ICS (§ 4b), per-run cap: `EDGEGUARD_INCREMENTAL_LIMIT` does not apply because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said the cursor would stay at that advisory, which an item limit no longer does); how an item limit set by `EDGEGUARD_MAX_ENTRIES` counts; the large advisories from the 2026-11-27 collection.

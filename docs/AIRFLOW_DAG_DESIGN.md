@@ -268,7 +268,7 @@ This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tr
 3. OWN_RUN_CAP_SOURCES (nvd, malwarebazaar,            → None here; the collector applies
    threatfox, urlhaus, feodo, sslbl,                     its own cap (EDGEGUARD_NVD_MAX_PER_RUN,
    abuseipdb, cisa / cisa_kev, cisa_ics, mitre)          EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN,
-                                                         EDGEGUARD_THREATFOX_MAX_PER_RUN 10000,
+                                                         EDGEGUARD_THREATFOX_MAX_PER_RUN 30000,
                                                          EDGEGUARD_URLHAUS_MAX_PER_RUN 100000,
                                                          EDGEGUARD_FEODO_MAX_PER_RUN 15000,
                                                          EDGEGUARD_SSLBL_MAX_PER_RUN 20000,
@@ -523,6 +523,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `EDGEGUARD_THREATFOX_MAX_PER_RUN` 30,000 (was 10,000).
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — `build_relationships`: the script is stopped 5 minutes before its task's limit (the two limits were equal, so a task that ran out of time left the script writing to Neo4j).
 - 2026-12-25 — An NVD baseline that is tried again reads every window.

@@ -3,10 +3,10 @@
 The daily DAG passed ``get_effective_limit("threatfox" / "urlhaus")`` to ``collect()``; neither
 source was in ``NO_LIMIT_SOURCES`` or ``OWN_RUN_CAP_SOURCES``, so both were cut at
 ``EDGEGUARD_INCREMENTAL_LIMIT`` (200). ThreatFox serves the IOCs of the last 7 days (about 1,100
-new a day) and URLhaus its ``recent.csv`` export, the URLs added in the past 30 days (about 63,000 on
+new a day then, 2,000 in December) and URLhaus its ``recent.csv`` export, the URLs added in the past 30 days (about 63,000 on
 2026-10-24, about 2,100 a day on average), and neither has a cursor: about 80% of each day's entries
 left the window without being collected (at the current URLhaus export it would be about 90%).
-Each source now has its own cap above its whole window (``EDGEGUARD_THREATFOX_MAX_PER_RUN`` 10,000,
+Each source now has its own cap (``EDGEGUARD_THREATFOX_MAX_PER_RUN`` 30,000, above its whole window;
 ``EDGEGUARD_URLHAUS_MAX_PER_RUN`` 100,000), and a run that reaches it keeps the newest entries
 whatever order the feed returns them in, and says so in a warning.
 
@@ -82,7 +82,7 @@ def _defaults(monkeypatch):
 
     monkeypatch.setattr(config, "INCREMENTAL_COLLECTION_LIMIT", 200)
     monkeypatch.setattr(config, "MAX_ENTRIES_PER_SOURCE", 0)
-    monkeypatch.setattr(config, "THREATFOX_MAX_PER_RUN", 10000)
+    monkeypatch.setattr(config, "THREATFOX_MAX_PER_RUN", 30000)
     monkeypatch.setattr(config, "URLHAUS_MAX_PER_RUN", 100000)
     for breaker in (gfc.THREATFOX_CIRCUIT_BREAKER, gfc.URLHAUS_CIRCUIT_BREAKER):
         monkeypatch.setattr(breaker, "can_execute", lambda: True)
@@ -143,7 +143,7 @@ def test_code_defaults_and_environment_override():
         os.environ.pop("EDGEGUARD_URLHAUS_MAX_PER_RUN", None)
         fresh = importlib.reload(config)
         try:
-            assert fresh.THREATFOX_MAX_PER_RUN == 10000
+            assert fresh.THREATFOX_MAX_PER_RUN == 30000
             assert fresh.URLHAUS_MAX_PER_RUN == 100000
             os.environ["EDGEGUARD_THREATFOX_MAX_PER_RUN"] = "1234"
             os.environ["EDGEGUARD_URLHAUS_MAX_PER_RUN"] = "0"
