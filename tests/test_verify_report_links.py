@@ -459,6 +459,32 @@ def test_misp_and_the_state_file_failures_exit_2(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().err.startswith("ERROR: cannot read ")
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_read_waits_as_long_as_the_option_says(monkeypatch, capsys, wrapped):
+    """Without an answer in time the script exits 2 and names the option; any other failure keeps its type only."""
+    waited = []
+
+    def silent(request, timeout=None):
+        waited.append(timeout)
+        raise vrl.urllib.error.URLError(TimeoutError("timed out")) if wrapped else TimeoutError("timed out")
+
+    monkeypatch.setattr(vrl.urllib.request, "urlopen", silent)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(_records()))
+    for argv, seconds in (([], 180), (["--query-timeout", "900"], 900), ([], 180)):
+        assert vrl.main(argv) == 2
+        err = capsys.readouterr().err
+        assert waited[-1] == seconds
+        assert f"no answer within {seconds} s" in err and "--query-timeout" in err
+
+    def refused(request, timeout=None):
+        raise vrl.urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    monkeypatch.setattr(vrl.urllib.request, "urlopen", refused)
+    assert vrl.main([]) == 2
+    assert capsys.readouterr().err == "ERROR: cannot query Neo4j: URLError\n"
+
+
 def test_the_report_state_leaves_the_listed_records_out(monkeypatch, tmp_path, capsys):
     records = _records()
     ref = records[0]["record_ref"]

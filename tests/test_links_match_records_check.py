@@ -150,14 +150,14 @@ def test_the_runtime_budget_is_reported_not_failed(vfb):
 
 def test_the_statement_timeout_and_the_budget_are_two_settings(vfb, monkeypatch):
     """2026-12-22: the time one statement may take and the runtime budget over all kinds, each used in its own place;
-    both 600 s."""
+    both 600 s. A statement never waits shorter than ``--query-timeout`` (180 s without the option)."""
     assert (vfb.LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS, vfb.LINKS_MATCH_BUDGET_SECONDS) == (600, 600)
     timeouts: List[int] = []
     monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: timeouts.append(timeout) or [])
-    monkeypatch.setattr(vfb, "LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS", 7)
+    monkeypatch.setattr(vfb, "LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS", 700)
     monkeypatch.setattr(vfb, "LINKS_MATCH_BUDGET_SECONDS", 1000)
     vfb._HttpLinkClient().run_strict("RETURN 1")
-    assert timeouts == [7]
+    assert timeouts == [700]
     _ok, detail = judge(vfb, row(seconds=999.0))
     assert "runtime_note" not in detail
     _ok, detail = judge(vfb, row(seconds=1001.0))

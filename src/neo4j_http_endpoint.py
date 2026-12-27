@@ -20,12 +20,16 @@ Neo4j:
   Cloudflare proxy in front of a hosted instance rejects urllib's default agent (HTTP 403,
   error 1010).
 
+The two acceptance scripts (``verify_fresh_baseline.py``, ``verify_report_links.py``) also take the time one read may
+last from here (:func:`add_query_timeout_argument`, :func:`timeout_note`).
+
 Settings are read when a function is called, not at import. Standard library only, like the other
 modules the scripts import from ``src/``.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import os
 import re
@@ -42,6 +46,10 @@ _DISALLOWED_URL_CHAR = re.compile(r"[\x00-\x20\x7f]")
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+# How long an acceptance script waits for the answer of one read, unless --query-timeout says otherwise.
+QUERY_TIMEOUT_SECONDS = 180
 
 
 class Neo4jHttpEndpointError(ValueError):
@@ -108,3 +116,36 @@ def query_request(body: bytes, environ: Optional[Mapping[str, str]] = None) -> u
     req.add_header("Accept", "application/json")
     req.add_header("User-Agent", user_agent(env))
     return req
+
+
+def _seconds(value: str) -> int:
+    seconds = int(value)  # argparse names a ValueError as an invalid value
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more seconds")
+    return seconds
+
+
+def add_query_timeout_argument(parser: argparse.ArgumentParser) -> None:
+    """``--query-timeout`` of an acceptance script."""
+    parser.add_argument(
+        "--query-timeout",
+        type=_seconds,
+        default=QUERY_TIMEOUT_SECONDS,
+        metavar="SECONDS",
+        help="how long to wait for the answer of one Neo4j read (default %(default)s); raise it when the graph is much "
+        "larger than Neo4j's page cache, where a read of every link takes minutes",
+    )
+
+
+def is_timeout(exc: BaseException) -> bool:
+    """Whether a request got no answer in time: ``urllib`` wraps a timeout while it connects in a ``URLError`` and
+    raises one while it waits for the answer as it is."""
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+
+
+def timeout_note(seconds: int) -> str:
+    """What an acceptance script says when a read timed out."""
+    return (
+        f"no answer within {seconds} s. If Neo4j is reachable, the read takes longer than that: pass a higher "
+        "--query-timeout. Neo4j may go on with the read (SHOW TRANSACTIONS lists it)"
+    )

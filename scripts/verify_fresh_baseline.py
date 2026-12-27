@@ -658,12 +658,19 @@ def _open_from(node: str, feed: str) -> str:
     return f"({_fed_by(node, feed)} AND NOT {_closed_from(node, feed)})"
 
 
-def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+# How long one read may take (``--query-timeout``); ``main`` sets it on every call.
+_query_timeout = neo4j_http_endpoint.QUERY_TIMEOUT_SECONDS
+
+
+def _post(
+    statement: str, params: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    """One read-only statement over the HTTP Query API. ``timeout`` in seconds; without it, ``--query-timeout``."""
     body = json.dumps({"statement": statement, "parameters": params or {}, "accessMode": "Read"}).encode()
     # Address, credentials and User-Agent from the shared helper: NEO4J_HTTP_URL, then NEO4J_HTTP,
     # else the local Compose Neo4j; never a built-in remote host.
     req = neo4j_http_endpoint.query_request(body)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=_query_timeout if timeout is None else timeout) as resp:
         payload = json.loads(resp.read().decode())
     if payload.get("errors"):
         raise RuntimeError(payload["errors"])
@@ -2625,7 +2632,7 @@ def _link_input_checks(rep: Report) -> Dict[str, int]:
 LINKS_MATCH_BUDGET_SECONDS = 600
 # The time one statement of 18e may take; past it the read raises and its kind fails (2026-12-22: a value of its own,
 # since the budget is for all kinds together and a statement reads one kind: a batch of it, its start nodes, its count
-# of own links or its per-run read).
+# of own links or its per-run read). A higher ``--query-timeout`` raises it.
 LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS = 600
 
 
@@ -2710,7 +2717,7 @@ class _HttpLinkClient:
     error), for check 18e."""
 
     def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        return _post(query, params or {}, timeout=LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS)
+        return _post(query, params or {}, timeout=max(LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS, _query_timeout))
 
 
 def _links_match_records_check(rep: Report, levels: Any) -> None:
@@ -4086,7 +4093,10 @@ def main() -> int:
         "report nodes (17o), a sample of their links (17p) and the events the link inputs name (18f); without it they "
         "are informational",
     )
+    neo4j_http_endpoint.add_query_timeout_argument(ap)
     args = ap.parse_args()
+    global _query_timeout
+    _query_timeout = args.query_timeout
 
     try:
         url = neo4j_http_endpoint.query_api_url()
@@ -4121,7 +4131,8 @@ def main() -> int:
             sync_event_reads=sync_event_reads,
         )
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
-        print(f"ERROR: cannot query {url}: {exc}", file=sys.stderr)
+        reason = neo4j_http_endpoint.timeout_note(_query_timeout) if neo4j_http_endpoint.is_timeout(exc) else exc
+        print(f"ERROR: cannot query {url}: {reason}", file=sys.stderr)
         return 2
 
     result = {
