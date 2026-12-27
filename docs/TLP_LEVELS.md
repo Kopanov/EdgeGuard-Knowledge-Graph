@@ -100,6 +100,7 @@ An indicator, and its link to the malware family that all the records name. A te
 | The source makes a pulse or advisory stricter | Its report closes, and every record that cites it closes with it | The next collection that reads it again, then the next sync |
 | The source makes a pulse or advisory more open | The report opens. A record that was written as amber stays amber: EdgeGuard does not rewrite its tag or its comment in MISP | As above |
 | A record or event is deleted in MISP | It no longer counts. If it was the last open record, the node closes; links only it stated are removed | The next sync that reads the event; a full sync for a deleted event. When more than `EDGEGUARD_RECORD_RETRACTION_MAX` records (default 1000) would go at once, the sync closes them instead, fails and says so ([RUNBOOK.md](RUNBOOK.md#what-misp-no-longer-holds)) |
+| An analyst changes the `tlp:` tag of a report record (Event Report) | The report's level changes, and with it every record that cites it, never more open than the level the source states. A later collection leaves the analyst's tag alone. MISP refuses a second `tlp:` tag: remove the old one first | The next sync that reads the event (MISP marks the event as changed) |
 | A report record (Event Report) is deleted in MISP | Every record that cites it closes, because the report is missing | The next sync that reads the event |
 | `EDGEGUARD_DEFAULT_TLP` is changed | New records without a stated level get the new default. Records already tagged in MISP keep their tag | The next collection |
 
@@ -187,10 +188,11 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 
 ---
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — "What changes a level": an analyst's tag on a report record.
 - 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.
 - 2026-12-25 — Limits: a node outlives its last record.
 - 2026-12-24 — First version.
