@@ -142,7 +142,9 @@ class _Graph:
         if q.startswith(_SOURCE_MERGE):
             return self._merge_source(params)
         if q == neo4j_client.node_view.give_back_statement():
-            return [{"nodes": 0}]  # on a real Neo4j: ``test_clear_neo4j_script_neo4j.py``
+            return [{"nodes": 0}]  # on a real Neo4j: ``test_open_values_neo4j.py``
+        if q == neo4j_client.node_view.to_give_back_statement():
+            return []
         m = _COUNT.match(q)
         if m:
             return [{m["alias"]: len(self._select(m["label"], m["pred"]))}]

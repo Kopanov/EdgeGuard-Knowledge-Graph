@@ -340,7 +340,7 @@ RETURN labels(n)[0] AS type, count(*) AS cnt ORDER BY cnt DESC
 **Reading open data with Cypher.** Direct reads of the database pass no gate. To read only what may be passed on, filter
 both nodes and the link. A link without `tlp` is open, and so is a `Campaign` without one; `Sector` and `Source` nodes
 have none, so do not filter them. Where another system creates nodes of these labels too, add
-`AND coalesce(i.edgeguard_enriched, true)` for each node: on one with `false`, a value of a restricted or a deleted record can be left.
+`AND coalesce(i.edgeguard_enriched, true)` for each node: on one with `false`, a value of a restricted or a deleted record can be left. On one with `true` it can be left beside those of the open record ([TLP_LEVELS.md](TLP_LEVELS.md#limits)).
 
 ```cypher
 MATCH (i:Indicator)-[r:INDICATES]->(m:Malware)

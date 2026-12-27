@@ -246,6 +246,7 @@ def test_a_retried_clear_counts_every_attempt(monkeypatch):
         MagicMock(single=lambda: {"deleted": 0}),
         MagicMock(single=lambda: {"deleted": 2}),
         MagicMock(single=lambda: {"nodes": 0}),
+        [],
     ]
     client = _clear_client(first + [nc.neo4j_exceptions.TransientError("lock wait")] + second)
     assert baseline_clean._wipe_neo4j(client) == 5

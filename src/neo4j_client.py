@@ -4261,18 +4261,18 @@ class Neo4jClient:
     def _give_back_partner_nodes(self, session: Any) -> int:
         """The nodes of other systems whose records went with EdgeGuard's ``Source`` nodes are their creators' again and
         not served (2026-12-27, ``node_view.give_back_statement``). Returns how many. Raises when the compile failed: the
-        next clear tries again."""
-        given_back = 0
-        while True:
-            row = session.run(
-                node_view.give_back_statement(), nv_limit=self._CLEAR_NODE_BATCH, timeout=NEO4J_READ_TIMEOUT
-            ).single()
-            if not row["nodes"]:
-                break
-            given_back += row["nodes"]
-        if given_back and not node_view.compile_nodes(self, self.read_link_levels(), release=True).ok:
+        next clear finds the nodes again, whichever of its steps this one reached."""
+        while session.run(
+            node_view.give_back_statement(), nv_limit=self._CLEAR_NODE_BATCH, timeout=NEO4J_READ_TIMEOUT
+        ).single()["nodes"]:
+            pass
+        rows = session.run(
+            node_view.to_give_back_statement(), nv_labels=list(node_view.NODE_LABELS), timeout=NEO4J_READ_TIMEOUT
+        )
+        ids = {row["label"]: row["ids"] for row in rows}
+        if ids and not node_view.compile_nodes(self, self.read_link_levels(), ids, release=True).ok:
             raise RuntimeError("the nodes of other systems could not be given back to their creators")
-        return given_back
+        return sum(len(of_label) for of_label in ids.values())
 
     @retry_with_backoff(max_retries=3)
     def clear_edgeguard_managed(self, label: Optional[str] = None) -> bool:
@@ -4282,9 +4282,9 @@ class Neo4jClient:
         node MERGE stamps on its create path only. Nodes EdgeGuard merely wrote to
         (``edgeguard_enriched``, true or false — a partner created them first) and nodes it
         never touched — ResilMesh's topology, identity and mission layers on a shared
-        database — are left in place. One a record gave values is its creator's again: its
-        creator's level and lists, without the mark that has it served; a description or score of
-        the record can stay on it (``_give_back_partner_nodes``).
+        database — are left in place. Without ``label``, one a record gave values is its creator's
+        again (2026-12-27): its creator's level and lists, without the mark that has it served; a
+        description or score of the record can stay on it (``_give_back_partner_nodes``).
         ``DETACH DELETE`` also removes every relationship attached to a deleted node,
         including any a partner drew to it; that is unavoidable when the node goes.
         ``label`` narrows the delete, and the counts, to that one label
@@ -4336,7 +4336,8 @@ class Neo4jClient:
                     progress.nodes += batch_deleted
                     logger.debug(f"Deleted batch of {batch_deleted} EdgeGuard-managed nodes")
 
-                given_back = self._give_back_partner_nodes(session)
+                # Only the whole clear takes every record; a clear of one label is followed by a sync of the same ones.
+                given_back = self._give_back_partner_nodes(session) if label is None else 0
             if given_back:
                 logger.info("Nodes of other systems without a record left, their creator's again: %s", given_back)
             logger.info(f"Cleared {progress.nodes} {what} and {progress.relationships} relationships")

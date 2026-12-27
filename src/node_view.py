@@ -876,6 +876,16 @@ def give_back_statement() -> str:
     )
 
 
+def to_give_back_statement() -> str:
+    """The nodes another system created whose last record is gone, by label of ``$nv_labels`` (``label``, ``ids``): those
+    ``give_back_statement`` marked, in this clear or in one that ended before their compile, and those a sync had left."""
+    return (
+        "MATCH (n) WHERE coalesce(n.edgeguard_managed, false) <> true "
+        f"AND {cypher_left_without_source('n', enriched=True)} "
+        "UNWIND [_nv_l IN labels(n) WHERE _nv_l IN $nv_labels] AS label RETURN label, collect(elementId(n)) AS ids"
+    )
+
+
 def compile_nodes(
     client: Any,
     levels: Optional[link_tlp.LinkLevels],

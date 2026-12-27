@@ -99,6 +99,7 @@ def test_clear_edgeguard_managed_records_counts(monkeypatch):
         MagicMock(single=lambda: {"deleted": 0}),
         MagicMock(single=lambda: {"deleted": 5}),
         MagicMock(single=lambda: {"nodes": 0}),
+        [],
     ]
     assert client.clear_edgeguard_managed() is True
     assert seen == [

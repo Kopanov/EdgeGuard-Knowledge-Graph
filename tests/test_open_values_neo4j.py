@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, Sequence, Tuple
 
 import pytest
 import requests
+from neo4j import exceptions as neo4j_exceptions
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -701,6 +702,7 @@ def test_a_level_set_back_after_a_run_that_ended_before_its_links_is_carried_on(
 
 
 def test_a_node_of_another_system_that_lost_its_last_record_loses_its_link_in_the_next_run(
+    client,  # noqa: F811
     sync,
     raw_driver,  # noqa: F811
     monkeypatch,
@@ -719,6 +721,7 @@ def test_a_node_of_another_system_that_lost_its_last_record_loses_its_link_in_th
     assert _query(raw_driver, q, v=V) == [{"tlp": None}], "an open link"
     _killed_before_the_links(sync, monkeypatch, (_event(81), []))
     assert _query(raw_driver, q, v=V) and _query(raw_driver, stamp, v=V) == [{"free": False}]
+    assert client.clear_edgeguard_managed("Tool"), "a clear of one label leaves it to the next run"
     sync()
     assert _query(raw_driver, q, v=V) == [] and _query(raw_driver, stamp, v=V) == [{"free": True}]
     node = _node(raw_driver)
@@ -1009,6 +1012,61 @@ def test_the_clear_of_edgeguard_s_nodes_gives_a_node_of_another_system_back(clie
     client.ensure_sources()
     sync(node.event("white"))
     assert node.state() == ("green", True, True)
+
+
+@pytest.mark.parametrize("how", ["its compile failed", "it was killed", "Neo4j was away for a moment"])
+@pytest.mark.parametrize("name", ["indicator", "kev"])
+def test_a_clear_that_ended_early_gives_the_nodes_of_other_systems_back_in_its_next_run(
+    client,  # noqa: F811
+    sync,
+    raw_driver,  # noqa: F811
+    monkeypatch,
+    name,
+    how,
+):
+    node = Partner(client, raw_driver, name, "green")
+    sync(node.event("white"))
+    _query(raw_driver, "MATCH (s:Source) SET s.edgeguard_managed = true")  # as ``ensure_sources`` creates them
+    with monkeypatch.context() as m:
+        if how == "its compile failed":
+            m.setattr(node_view, "compile_statement", lambda label: "RETURN 1 AS nothing")
+            assert client.clear_edgeguard_managed() is False
+        elif how == "it was killed":
+
+            def gone(*a, **k):
+                raise KeyboardInterrupt
+
+            m.setattr(node_view, "compile_nodes", gone)
+            with pytest.raises(KeyboardInterrupt):
+                client.clear_edgeguard_managed()
+        else:
+            answers = [neo4j_exceptions.ServiceUnavailable("away"), client.read_link_levels()]
+
+            def read_link_levels():
+                answer = answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            m.setattr(client, "read_link_levels", read_link_levels)
+            assert client.clear_edgeguard_managed(), "the retry finishes it"
+    assert not node.state()[1]
+    assert client.clear_edgeguard_managed()
+    assert node.state() == ("green", False, False)
+    held = f"{node.match} RETURN n.{node_view.PARTNER_VALUES} AS held, n.{link_records.SOURCED_REMOVED_AT} AS gone"
+    assert _query(raw_driver, held, **node.key) == [{"held": None, "gone": None}]
+
+
+def test_the_clear_gives_back_a_node_of_another_system_that_was_closed_before(client, sync, raw_driver):  # noqa: F811
+    """Its open record is gone and the other one is restricted: a sync marked it as the clear would."""
+    node = Partner(client, raw_driver, "indicator", "green")
+    sync(node.event("red"), (_event(83), [_pulse()]), reports=[WHITE])
+    assert node.state() == ("green", True, True)
+    sync((_event(83), []))
+    assert node.state() == ("red", False, False)
+    _query(raw_driver, "MATCH (s:Source) SET s.edgeguard_managed = true")
+    assert client.clear_edgeguard_managed()
+    assert node.state() == ("green", False, False)
 
 
 def test_a_level_its_creator_writes_after_a_failed_compile_does_not_open_a_node(client, sync, raw_driver, monkeypatch):  # noqa: F811
