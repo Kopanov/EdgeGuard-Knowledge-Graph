@@ -689,8 +689,10 @@ class TestAttackShape:
             assert out.error is not None and "(1 violations) — INV-4." in out.message
             assert (
                 "[INV-4] IMPLEMENTS_TECHNIQUE (otx_pulse): 2 of the 70,145 technique pairs OTX reports state have no "
-                "link (e.g. u-m -> T1566). build_relationships did not link them" in out.violations
+                "link (e.g. of the nodes u-m; check 19a names the pairs). build_relationships did not link them"
+                in out.violations
             )
+            assert "T1566" not in out.message, "2026-12-27: which technique a report states is not logged"
             assert "u-r -> T1003" not in out.message
 
     def test_a_missing_count_fails(self, ep, monkeypatch):

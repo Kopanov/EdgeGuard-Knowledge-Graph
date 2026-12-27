@@ -2142,7 +2142,8 @@ def read_k3_params(client: Any) -> Dict[str, Any]:
 
 def _curated_claims_query(predicate: Tuple[str, str, str, str]) -> str:
     """How many curated claims of one kind (*predicate*: type, start label, end label, the end's key) the graph holds,
-    how many of them have their link, and up to ``$sample`` ids of the ends of the others."""
+    how many of them have their link, up to ``$sample`` ids of the ends of the others that an open claim names, and how
+    many of the others are restricted (2026-12-27: their ends reach a log line, so they are counted, not named)."""
     rel_type, start, end, key = predicate
     folded = ", $folded_families[f.k]" if (rel_type, start, end) == K3 else ""
     return (
@@ -2150,17 +2151,20 @@ def _curated_claims_query(predicate: Tuple[str, str, str, str]) -> str:
         f"WITH n, {cypher_entries_of_form('sf.link_facts', '_cc', LINK_FACTS)} AS kept UNWIND kept AS entry "
         "WITH n, apoc.convert.fromJsonMap(entry) AS f "
         f'WHERE f.q = "C" AND f.t = "{rel_type}" AND f.to = "{end}" '
-        f"WITH f.k AS end, EXISTS {{ MATCH (n)-[:{rel_type}]->(e:{end}) WHERE e.{key} IN [f.k{folded}] }} AS linked "
+        f"WITH f.k AS end, {level_ord('f.l', '_cc_l')} < {_AMBER} AS open, "
+        f"EXISTS {{ MATCH (n)-[:{rel_type}]->(e:{end}) WHERE e.{key} IN [f.k{folded}] }} AS linked "
         "RETURN count(*) AS claims, sum(CASE WHEN linked THEN 1 ELSE 0 END) AS linked, "
-        "collect(DISTINCT CASE WHEN linked THEN null ELSE end END)[..$sample] AS ends"
+        "collect(DISTINCT CASE WHEN linked OR NOT open THEN null ELSE end END)[..$sample] AS ends, "
+        "sum(CASE WHEN linked OR open THEN 0 ELSE 1 END) AS withheld"
     )
 
 
 def read_curated_claims(client: Any, sample: int) -> Dict[str, Any]:
     """The curated claims in the graph after the settle (2026-12-23): ``claims``, ``linked`` (those whose link is
-    there) and ``ends``, up to *sample* ends of the others as ``(label, key value)``. A claim has no link when its end is
-    not in the graph under its exact name or id. Read-only; raises on an error."""
-    out: Dict[str, Any] = {"claims": 0, "linked": 0, "ends": []}
+    there), ``ends``, up to *sample* ends of the others that an open claim names, as ``(label, key value)``, and
+    ``withheld``, how many of the others are restricted claims. A claim has no link when its end is not in the graph
+    under its exact name or id. Read-only; raises on an error."""
+    out: Dict[str, Any] = {"claims": 0, "linked": 0, "ends": [], "withheld": 0}
     params = {
         "curated": list(curated_source_ids()),
         "folded_families": _claimed_malware_names(client),
@@ -2172,6 +2176,7 @@ def read_curated_claims(client: Any, sample: int) -> Dict[str, Any]:
         for row in lc._run(client, _curated_claims_query(predicate), params):
             out["claims"] += int(row.get("claims") or 0)
             out["linked"] += int(row.get("linked") or 0)
+            out["withheld"] += int(row.get("withheld") or 0)
             out["ends"] += [(predicate[2], str(end)) for end in row.get("ends") or []]
     out["ends"] = out["ends"][:sample]
     return out

@@ -53,6 +53,8 @@ x-common-env: &common-env
   # least one in production" — without forwarding it was silently bypassed inside the containers.
   EDGEGUARD_TRUSTED_MISP_ORG_UUIDS: ${EDGEGUARD_TRUSTED_MISP_ORG_UUIDS:-}
   EDGEGUARD_TRUSTED_MISP_ORG_NAMES: ${EDGEGUARD_TRUSTED_MISP_ORG_NAMES:-}
+  # true prints the error texts of Neo4j and MISP in full: they can quote restricted records (docs/TLP_LEVELS.md).
+  EDGEGUARD_LOG_FULL_ERRORS: ${EDGEGUARD_LOG_FULL_ERRORS:-false}
   # Collector API keys — leave blank to skip that source
   OTX_API_KEY: ${OTX_API_KEY:-}
   NVD_API_KEY: ${NVD_API_KEY:-}

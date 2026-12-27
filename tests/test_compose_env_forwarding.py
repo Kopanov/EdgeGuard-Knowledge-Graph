@@ -63,6 +63,7 @@ FORWARDED = [
     ("EDGEGUARD_OTX_RETRY_MAX_PULSES", "1000"),
     ("EDGEGUARD_OTX_RETRY_MAX_SECONDS", "600"),
     ("EDGEGUARD_DEFAULT_TLP", "white"),
+    ("EDGEGUARD_LOG_FULL_ERRORS", "false"),  # true = the logs quote what restricted records state
     ("EDGEGUARD_SYNC_ATTRIBUTE_FILTER", "true"),  # incremental sync writes only changed attributes
     ("EDGEGUARD_SYNC_WINDOW_OVERLAP_HOURS", "1"),  # incremental sync window overlap
     ("EDGEGUARD_MISP_REFRESH_LAST_SEEN_DAYS", "30"),  # 2026-10 last_seen refresh of re-reported indicators

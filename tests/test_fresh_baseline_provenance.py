@@ -641,7 +641,7 @@ class TestParseAttributeActorNameHygiene:
         caplog.set_level(logging.INFO)
         item = syncer.parse_attribute(_attr("threat-actor", value, comment=comment), _EVENT)
         assert item is None
-        assert "the canonical threat-actor reference lists it as no actor" in caplog.text
+        assert "the canonical threat-actor reference lists its name as no actor" in caplog.text
 
     def test_a_listed_name_inside_a_proper_name_still_parses(self, syncer):
         item = syncer.parse_attribute(_attr("threat-actor", "ClickFix Group", comment=_OTX_COMMENT), _EVENT)

@@ -3657,9 +3657,11 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
         pairs, without = _num(row, "pairs"), _num(row, "pairs_without_link")
         summary.append(f"{rel_type} from OTX reports {pairs:,} stated pairs, {without:,} without their link")
         if without or "pairs_without_link" not in row:
+            # 2026-12-27: the start nodes only: a pair says what a report, perhaps a restricted one, states.
+            nodes = sorted({str(e).split(" -> ")[0] for e in row.get("unlinked_examples") or []})
             violations.append(
                 f"[INV-4] {rel_type} (otx_pulse): {without:,} of the {pairs:,} technique pairs OTX reports state have "
-                f"no link (e.g. {_examples(row, 'unlinked_examples')}). {recovery_links}."
+                f"no link (e.g. of the nodes {', '.join(nodes) or '-'}; check 19a names the pairs). {recovery_links}."
             )
     logger.info(
         "[BASELINE-POSTCHECK] INV-4 ATT&CK shape (%s; MITRE delivered %d items): %s",

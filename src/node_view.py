@@ -56,6 +56,7 @@ from link_records import (
     cypher_left_without_source,
     cypher_no_seen_dates,
 )
+from neo4j_error_text import error_for_log
 from relationship_provenance import capped_event_ids, level_ord, native_as_list
 from report_records import PUBLIC_TLP
 from sector_labels import SECTOR_LABELS
@@ -813,15 +814,15 @@ def _batch(
             except Exception as e:  # noqa: BLE001 - named by its type
                 if attempt == 1:
                     logger.warning(
-                        "[NODE-VIEW-RETRY] %s: %s %d nodes; retrying the batch once", label, type(e).__name__, len(ids)
+                        "[NODE-VIEW-RETRY] %s: %d nodes, %s; retrying the batch once", label, len(ids), error_for_log(e)
                     )
                 else:
-                    logger.error("[NODE-VIEW-FAILED] %s stage=batch %s %d nodes", label, type(e).__name__, len(ids))
+                    logger.error("[NODE-VIEW-FAILED] %s stage=batch %d nodes: %s", label, len(ids), error_for_log(e))
     try:
         (closed,) = _rows(client, close_statement(label), {"nv_ids": list(ids)})
         row["closed"] += _count(closed, "closed")
     except Exception as e:  # noqa: BLE001 - named by its type
-        logger.error("[NODE-VIEW-FAILED] %s stage=close %s %d nodes", label, type(e).__name__, len(ids))
+        logger.error("[NODE-VIEW-FAILED] %s stage=close %d nodes: %s", label, len(ids), error_for_log(e))
     return False
 
 
@@ -853,7 +854,7 @@ def compile_nodes(
             try:
                 batch_ids = [str(r["id"]) for r in _rows(client, outer_statement(label), {}) if r.get("id")]
             except Exception as e:  # noqa: BLE001 - named by its type
-                logger.error("[NODE-VIEW-FAILED] %s stage=read %s", label, type(e).__name__)
+                logger.error("[NODE-VIEW-FAILED] %s stage=read %s", label, error_for_log(e))
                 out.ok = False
                 continue
         for start in range(0, len(batch_ids), NODE_VIEW_BATCH_SIZE):

@@ -17,7 +17,7 @@
 | 5 | VirusTotal | grows by ≤ 400 lookups/day (free-tier budget) | ✅ Auto-tagged | Enrichment of open-TLP (white, clear, green) hashes already in MISP (lookups, not a feed) | ✅ Active |
 | 6 | ThreatFox | the IOCs of the last 7 days (7,398 on the 730-day baseline; about 1,100 new per day), ≤ 10,000 per run | ✅ Auto-tagged | Malware IOCs | ✅ Active |
 | 7 | AbuseIPDB | the blacklist: at most one request per run of at most 10,000 addresses (the free plan's maximum per request; 10,000 on the 730-day baseline); 5 blacklist requests per UTC day on the free plan: an answer is reused for the rest of its UTC day, and a 429 fails the task ([COLLECTORS.md § 5](COLLECTORS.md#5-abuseipdb-collector)) | ✅ Auto-tagged | IP reputation | ✅ Active |
-| 8 | URLhaus | the `recent.csv` export, the URLs added in the past 30 days (about 63,000 on 2026-10-24, about 2,100 a day on average), ≤ 100,000 per run; abuse.ch Auth-Key required | ✅ Auto-tagged | Malware URLs | ✅ Active |
+| 8 | URLhaus | the `recent.csv` export, the URLs added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average), the newest 100,000 per run; abuse.ch Auth-Key required | ✅ Auto-tagged | Malware URLs | ✅ Active |
 | 9 | Feodo Tracker | 7,607 servers on a baseline (complete history; abuse.ch last updated the feed on 2026-03-04), ≤ 15,000 per run | ✅ Auto-tagged (keyword detector; Global in practice) | Botnet C&C IPs with malware family | ✅ Active |
 | 10 | SSL Blacklist | ~11,000 (10,964 on 2026-10-12), the whole list per run, ≤ 20,000 | ✅ Auto-tagged (keyword detector; Global in practice) | Malware SSL certs | ✅ Active |
 | 11 | Energy Sector | - | - | Placeholder | ❌ Placeholder |
@@ -84,7 +84,7 @@
 ---
 
 ### 3. URLhaus
-**Items:** the URLs of the `recent.csv` export, those added in the past 30 days (about 63,000 on 2026-10-24, about 2,100 a day on average), at most `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000) per run | **Zone Distribution:** Global 100%
+**Items:** the URLs of the `recent.csv` export, those added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average), at most `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000) per run | **Zone Distribution:** Global 100%
 
 | Attribute | Value |
 |-----------|-------|
@@ -94,7 +94,7 @@
 | Update | Daily |
 | Classification | ✅ `detect_zones_from_text()` on threat names and tags |
 
-**Per-run cap:** the daily run reads the whole export, so that no URL leaves the window uncollected. The cap `EDGEGUARD_URLHAUS_MAX_PER_RUN` (default 100,000) covers the export (about 63,000 URLs on 2026-10-24) with headroom; a run that reaches it keeps the newest URLs by `dateadded` and logs a warning. ThreatFox (the IOCs of the last 7 days, the most `get_iocs` serves; 7,398 on the 730-day baseline of 2026-10-13) has the same rule with `EDGEGUARD_THREATFOX_MAX_PER_RUN` (default 10,000), newest by `first_seen` ([COLLECTORS.md § 8](COLLECTORS.md#8-global-feed-collector)).
+**Per-run cap:** the daily run reads the whole export and keeps the newest `EDGEGUARD_URLHAUS_MAX_PER_RUN` URLs by `dateadded` (default 100,000, about the last five days on 2026-12-27), so that no day's URLs are missed. A first run, or one after a longer gap, leaves out the older ones and logs a warning with their number; `0` collects them all. ThreatFox (the IOCs of the last 7 days, the most `get_iocs` serves; 7,398 on the 730-day baseline of 2026-10-13) has the same rule with `EDGEGUARD_THREATFOX_MAX_PER_RUN` (default 10,000), newest by `first_seen` ([COLLECTORS.md § 8](COLLECTORS.md#8-global-feed-collector)).
 
 **What we get:**
 - Malware distribution URLs
@@ -336,10 +336,11 @@ No malware family is mapped to a sector by name, and no source is hard-coded to 
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-19 — CISA KEV: the sync sets `cisa_notes`, `cisa_cwes` and `cisa_forensic_triage` on the `CVE` node (the revisions text said it did not yet); the feed URL row names `CISACollector.base_url`, not a line number. VirusTotal (sources table): only open-TLP hashes are looked up.
 - 2026-11-28 — CISA ICS (§ 4b), per-run cap: `EDGEGUARD_INCREMENTAL_LIMIT` does not apply because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said the cursor would stay at that advisory, which an item limit no longer does); how an item limit set by `EDGEGUARD_MAX_ENTRIES` counts; the large advisories from the 2026-11-27 collection.
 - 2026-11-28 — FIRST EPSS (§ 8b): the enrichment job reads FIRST's daily file after every sync, which now runs daily at 03:00 UTC (was every 72 hours).

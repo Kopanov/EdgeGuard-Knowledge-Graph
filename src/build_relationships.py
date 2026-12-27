@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logging
 
 from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures, connected
+from neo4j_error_text import error_for_log
 from query_pause import query_pause
 
 # Canonical cap on the per-edge ``r.misp_event_ids[]`` fan-out, applied symmetrically to every
@@ -130,7 +131,7 @@ def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
     try:
         levels = client.read_link_levels()
     except Exception as e:  # noqa: BLE001 - the caller fails the run
-        logger.error("[LINK-TLP] levels not readable (%s): no link step runs", type(e).__name__)
+        logger.error("[LINK-TLP] levels not readable (%s): no link step runs", error_for_log(e))
         return None
     logger.info(
         "[LINK-TLP] levels map: %d report ref(s) above white; %d ref(s) without a report node; "
@@ -223,7 +224,7 @@ def _otx_node_lists_step(client, params: Dict[str, Any]) -> str:
         try:
             row = _node_list_counts(client, label, params)
         except Exception as e:  # noqa: BLE001 - the stored lists stay; the run fails
-            logger.error("[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay", label, type(e).__name__)
+            logger.error("[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay", label, error_for_log(e))
             failed = True
             continue
         kept, stale = int(row["kept"]), int(row["stale"])
@@ -639,7 +640,7 @@ def _compile_kinds_step(client, link_levels: link_tlp.LinkLevels, stats: dict) -
             spec = link_compiler.get_kind(kind)
             result = link_compiler.compile_kind(client, spec, {"link_levels": link_levels}, pass_name="build")
         except Exception as e:  # noqa: BLE001 - named by its type; the next kind still runs
-            logger.error("  [FAIL] %s: %s", label, type(e).__name__)
+            logger.error("  [FAIL] %s: %s", label, error_for_log(e))
             failed += 1
             continue
         link_compiler.record_step_stats(stats, spec, result)

@@ -5,6 +5,7 @@ Universal feeds that apply to all zones
 Sources: ThreatFox, URLhaus, MalwareBazaar
 """
 
+import gc
 import os
 import sys
 
@@ -13,8 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import csv
 import io
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import requests
 
@@ -76,25 +78,120 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
     The helper's own log lines, the exceptions it raises and the returned response (``.url``) show
     ``/v2/files/exports/<redacted>/...`` instead of the key, and so do the DEBUG records of the HTTP
     library (``install_export_key_log_filter``).
+
+    2026-12-27: a download the server breaks off goes on where it stopped (``_read_whole_export``).
     """
     install_export_key_log_filter()  # idempotent; already installed when collector_utils was imported
-    try:
-        response = request_with_rate_limit_retries(
+
+    def ask(retries: int = 3, **extra: Any) -> requests.Response:
+        return request_with_rate_limit_retries(
             "GET",
             url,
             session=None,
             timeout=timeout,
             verify=SSL_VERIFY,
-            max_rate_limit_retries=3,
+            max_rate_limit_retries=retries,
             fallback_delay_sec=30.0,
             retry_on_403=False,
             context=context,
             log_url=redact_export_key(url, key),
+            stream=True,
+            **extra,
         )
+
+    try:
+        response = _read_whole_export(ask(), ask, context)
     except Exception as exc:
         raise scrub_export_key_error(exc, key)
     scrub_export_key_response(response, key)
+    gc.collect()  # a break leaves a reference cycle in the HTTP library that holds two copies of the file (2026-12-27)
     return response
+
+
+# How long one export download may go on asking for the rest of a file, how many requests in a row may bring (almost)
+# nothing, and the pause before each request (longer after one that brought nothing).
+EXPORT_RESUME_MAX_SECONDS = 900.0
+EXPORT_RESUME_MAX_EMPTY = 5
+EXPORT_RESUME_PAUSE_SECONDS = 2.0
+_EXPORT_CHUNK = 65536
+
+
+def _read_whole_export(
+    response: requests.Response, ask: Callable[..., requests.Response], context: str
+) -> requests.Response:
+    """Read the body of *response*; when the server breaks it off, ask for the rest of the same file.
+
+    On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended each of a run's 8 downloads after about
+    a minute, with 14 to 33 MB sent, so that starting over could not finish. The rest is asked with ``Range`` and the
+    file's ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two
+    versions are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought
+    nothing, and so does a part that ends early without an error: the file is complete at its ``Content-Length`` only.
+    Without a strong ``ETag``, ranges or a length the break is raised as it was before; past the limits above, or when
+    an answer is not the rest that was asked for, ``ChunkedEncodingError`` says how far the download came.
+    """
+    if response.status_code != 200 or getattr(response, "raw", None) is None:
+        if getattr(response, "raw", None) is not None:
+            _ = response.content  # an error answer is short: read it, so that the connection is released
+        return response
+    started, empty, whole, etag = time.monotonic(), 0, response, _resumable_etag(response)
+    part: Optional[requests.Response] = response
+    body = bytearray()
+    while True:
+        before = len(body)
+        try:
+            if part is not None:
+                for chunk in part.iter_content(chunk_size=_EXPORT_CHUNK):
+                    body += chunk
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError):
+            if not etag:
+                raise
+        size = int(whole.headers["Content-Length"]) if etag else len(body)
+        if len(body) == size:
+            break
+        if part is not None:
+            part.close()
+        came = f"the server ended the download at {len(body)} of {size} bytes"
+        empty = 0 if len(body) - before >= _EXPORT_CHUNK else empty + 1
+        left = EXPORT_RESUME_MAX_SECONDS - (time.monotonic() - started)
+        if empty >= EXPORT_RESUME_MAX_EMPTY or left <= 0 or len(body) >= size:
+            raise requests.exceptions.ChunkedEncodingError(came)
+        logger.info(f"{context}: {came}; asking for the rest")
+        time.sleep(EXPORT_RESUME_PAUSE_SECONDS * (1 + 4 * empty))
+        rest = {"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"}
+        try:
+            part = ask(retries=0, headers=rest)  # this loop counts and waits, not the helper
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            part = None
+            continue
+        if part.status_code == 200:  # another version of the file: from its start
+            whole, etag = part, _resumable_etag(part)
+            body.clear()
+        elif part.status_code == 429 or part.status_code >= 500:
+            part.close()
+            part = None
+        elif (
+            part.status_code != 206
+            or part.headers.get("Content-Range") != f"bytes {len(body)}-{size - 1}/{size}"
+            or part.headers.get("ETag", etag) != etag
+        ):
+            part.close()
+            raise requests.exceptions.ChunkedEncodingError(
+                f"{came}; the answer (HTTP {part.status_code}) is not the rest of that file"
+            )
+    whole._content = bytes(body)  # what ``Response.content`` keeps after its own read
+    whole._content_consumed = True  # type: ignore[attr-defined]
+    return whole
+
+
+def _resumable_etag(response: requests.Response) -> str:
+    """The ``ETag`` of a file whose rest can be asked for: a strong one, of a file sent as it is, with its length, by
+    a server that takes ranges. Else nothing."""
+    headers = response.headers
+    takes_ranges = headers.get("Accept-Ranges", "").lower() == "bytes"
+    as_it_is = headers.get("Content-Encoding", "identity").lower() == "identity"
+    etag = headers.get("ETag", "")
+    known = etag.startswith('"') and headers.get("Content-Length", "").isdigit()
+    return etag if known and takes_ranges and as_it_is else ""
 
 
 def get_zones_from_malware(malware_name: str) -> List[str]:
@@ -614,7 +711,7 @@ class URLhausCollector:
     Collects malware URLs from URLhaus - Global malware URL feed.
 
     URLhaus is a project from abuse.ch to share malicious URLs. The v2 ``recent.csv`` export
-    (about 63,000 URLs on 2026-10-24) needs the abuse.ch Auth-Key (``THREATFOX_API_KEY``),
+    (73 MB, 276,145 URLs on 2026-12-27) needs the abuse.ch Auth-Key (``THREATFOX_API_KEY``),
     which sits in the URL path. Without a key the run is skipped (``missing_abusech_key``);
     HTTP 401/403 → skipped (``urlhaus_auth_denied``). The key never appears in logs, errors,
     status dicts or the HTTP library's DEBUG records.
@@ -647,8 +744,8 @@ class URLhausCollector:
             url,
             self.api_key or "",
             context="URLhaus",
-            # connect=15s; read=120s because the export is about 16 MB (63k lines) and the
-            # server builds it on demand — the old 30 s read limit was sized for a smaller file.
+            # connect=15s; read=120s, the longest wait between two pieces of the answer (the server
+            # builds the file on demand), not a limit on the download.
             timeout=(15, 120),
         )
         return require_http_200(response, "URLhaus").text

@@ -2089,8 +2089,8 @@ def _is_apoc_missing_error(exc: BaseException) -> bool:
     """True when ``exc`` is Neo4j telling us an ``apoc.*`` procedure /
     function does not exist (APOC plugin not installed)."""
     code = str(getattr(exc, "code", "") or "")
-    msg = str(exc)
-    lowered = msg.lower()
+    # The server's own message (2026-12-27): the text of the error leaves it out for some codes (``neo4j_error_text``).
+    lowered = f"{exc} {getattr(exc, 'message', '') or ''}".lower()
     if code == "Neo.ClientError.Procedure.ProcedureNotFound":
         return True
     if "procedurenotfound" in lowered:

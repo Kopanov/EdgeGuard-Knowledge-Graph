@@ -57,6 +57,11 @@ _ENVS = (
 )
 
 
+def _no_place(record: logging.LogRecord) -> str:
+    """The line without what ``error_for_log`` adds to the class: the place in the code, or the server's code."""
+    return re.sub(r" at \w+\.py:\d+| \[Neo\.[\w.]+\]", "", record.getMessage())
+
+
 @pytest.fixture(scope="module")
 def raw_driver():
     gen = open_test_database()
@@ -1119,12 +1124,12 @@ def test_a_compile_batch_that_fails_twice_closes_its_nodes_links(client, raw_dri
     for u in batch:
         _closed_as(before[(u, f"e{u}")], now[(u, f"e{u}")])
     assert now[(ids[0][1], f"e{ids[0][1]}")]["source_refs"] == ["threatfox:2"], "the other batches compile"
-    msgs = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "link_compiler"]
+    msgs = [(r.levelno, _no_place(r)) for r in caplog.records if r.name == "link_compiler"]
     assert (
         logging.WARNING,
-        f"[LINK-COMPILE-RETRY] {KIND_LABEL} build: RuntimeError 2 nodes; retrying the batch once",
+        f"[LINK-COMPILE-RETRY] {KIND_LABEL} build: 2 nodes, RuntimeError; retrying the batch once",
     ) in msgs
-    assert (logging.ERROR, f"[LINK-COMPILE-FAILED] {KIND_LABEL} stage=batch RuntimeError 2 nodes") in msgs
+    assert (logging.ERROR, f"[LINK-COMPILE-FAILED] {KIND_LABEL} stage=batch 2 nodes: RuntimeError") in msgs
 
 
 @pytest.mark.parametrize("pass_name", ["build", "settle"])
@@ -1160,8 +1165,8 @@ def test_a_plan_batch_that_fails_twice_fails_the_plan_and_deletes_nothing(
         assert result.stats["closed"] == 100
         for pair, stored in before.items():
             _closed_as(stored, now[pair])
-    msgs = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "link_compiler"]
-    assert (logging.ERROR, f"[LINK-COMPILE-FAILED] {KIND_LABEL} stage=plan ClientError 100 nodes") in msgs
+    msgs = [(r.levelno, _no_place(r)) for r in caplog.records if r.name == "link_compiler"]
+    assert (logging.ERROR, f"[LINK-COMPILE-FAILED] {KIND_LABEL} stage=plan 100 nodes: ClientError") in msgs
     assert not [m for _l, m in msgs if "stage=batch" in m]
 
 

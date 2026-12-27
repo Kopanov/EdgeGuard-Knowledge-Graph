@@ -401,6 +401,7 @@ def test_a_failed_batch_is_written_again_row_by_row(caplog):
         return {"refs": sent}
 
     client = _client(answer)
+    caplog.set_level(logging.INFO, logger="neo4j_error_text")  # at DEBUG this module prints the texts, as documented
     with caplog.at_level(logging.DEBUG):
         result = client.merge_reports_batch(TR, rows)
     assert result.written == {row.record_ref for row in rows} - {poisoned}
@@ -502,6 +503,7 @@ def test_a_failed_state_read_returns_none_and_logs_the_type_only(caplog):
         raise nc.neo4j_exceptions.ClientError(f"bad {SECRET}")
 
     client = _client(answer)
+    caplog.set_level(logging.INFO, logger="neo4j_error_text")  # at DEBUG this module prints the texts, as documented
     with caplog.at_level(logging.DEBUG):
         assert client.report_node_states() is None
     assert any("[REPORT-SYNC-FAILED] stage=node_states: ClientError" in r.getMessage() for r in caplog.records)
@@ -575,6 +577,7 @@ def test_a_failed_delete_still_records_what_it_deleted(monkeypatch, caplog):
         return {"deleted": params["refs"]}
 
     client = _client(answer)
+    caplog.set_level(logging.INFO, logger="neo4j_error_text")  # at DEBUG this module prints the texts, as documented
     with caplog.at_level(logging.DEBUG):
         result = client.delete_report_nodes(VA, refs, "event_gone")
     assert result.ok is False and len(result.deleted) == 100

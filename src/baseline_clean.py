@@ -1072,11 +1072,11 @@ def _wipe_misp_events(misp_url: str, misp_api_key: str, ssl_verify: bool, max_pa
             event_info = str(ev.get("info", "") or ev.get("Event", {}).get("info", ""))
             if "EdgeGuard" not in event_info:
                 logger.warning(
-                    "Skipping MISP event id=%s — info=%r does not contain "
+                    # 2026-12-27: the id only; the title is another organisation's, whatever its TLP
+                    "Skipping MISP event id=%s — its info does not contain "
                     "'EdgeGuard' (server-side searchall false positive). "
                     "If this event SHOULD be wiped, rename its info field.",
                     eid,
-                    event_info[:80],
                 )
                 continue
             with warnings.catch_warnings():

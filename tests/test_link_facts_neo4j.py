@@ -710,6 +710,7 @@ def test_a_failed_write_logs_no_marker_and_no_name(client, raw_driver, sync, cap
     monkeypatch.setattr(client, "driver", _Driver())
     caplog.clear()
     caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.INFO, logger="neo4j_error_text")  # at DEBUG this module prints the texts, as documented
     sync._process_event_attributes("303", event, [malware])
     monkeypatch.setattr(client, "driver", real_driver)
     node = compute_node_uuid("Malware", {"name": family.lower()})

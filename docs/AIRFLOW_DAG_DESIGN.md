@@ -138,10 +138,10 @@ nearly every pulse of a day ([COLLECTION_AND_SYNC_LIMITS.md § MISP event parts]
 **Tier 2 has no order, and the collector pool bounds it** —
 `tier2_feeds` puts no edges between the tier-2 feeds. They write small
 events, except URLhaus's first push after a wipe: URLhaus passes its whole
-`recent.csv` export (the URLs added in the past 30 days: about 63,000 on
-2026-10-24, about 2,100 a day on average; at most
+`recent.csv` export (the URLs added in the past 30 days: 280,166 on
+2026-12-27, about 9,000 a day on average; the newest
 `EDGEGUARD_URLHAUS_MAX_PER_RUN`, 100,000) to every push, which the first
-time spreads over about 4 event parts of 20,000 attributes (the event split
+time spreads over about 5 event parts of 20,000 attributes (the event split
 above); a daily run writes only the URLs MISP does not hold yet into that
 day's event, because the duplicate check drops the rest, and a run after a
 gap of failed runs brings more and can spread over parts. Their load together is not
@@ -258,7 +258,7 @@ EDGEGUARD_INCREMENTAL_LIMIT=500
 EDGEGUARD_INCREMENTAL_LIMIT=0
 ```
 
-This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist, AbuseIPDB, CISA KEV, CISA ICS and MITRE ATT&CK do not use it: each applies its own per-run cap. MITRE downloads the ATT&CK bundle only when its ETag changed and pushes every object in it, since a cut run that stored the new ETag would never read the objects it left out. CISA KEV compares its whole catalogue with MISP in every run and caps only its edits (`EDGEGUARD_KEV_MAX_EDITS_PER_RUN` 500). CISA ICS reads the advisories changed since its cursor up to `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1,200) files, because one advisory can name hundreds of CVEs, and a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs. ThreatFox reads a 7-day window (about 1,100 new IOCs a day) and URLhaus its `recent.csv` export, the URLs added in the past 30 days (about 63,000 on 2026-10-24, about 2,100 a day on average): a cut at 200 would lose about 80% of ThreatFox's daily entries and about 90% of URLhaus's. Feodo Tracker, SSL Blacklist and AbuseIPDB publish lists of thousands of entries, and a cut at 200 would leave the stored copies of the others unreported, so they would age while still listed. AbuseIPDB makes one blacklist request per run: its cap is that request's `limit`, at most 10,000 on the free plan. OTX counts toward the limit the pulses modified after its cursor, oldest first, and leaves the rest to the next run; the pulses it re-reads inside the overlap before the cursor are processed outside the limit, so a run can process more than 200 pulses ([COLLECTORS.md § Scheduled runs: limit and cursor](COLLECTORS.md#scheduled-runs-limit-and-cursor)). VirusTotal stays within its lookup cap of 60 per run (plus optional separate VirusTotal enrichment runs if enabled).
+This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist, AbuseIPDB, CISA KEV, CISA ICS and MITRE ATT&CK do not use it: each applies its own per-run cap. MITRE downloads the ATT&CK bundle only when its ETag changed and pushes every object in it, since a cut run that stored the new ETag would never read the objects it left out. CISA KEV compares its whole catalogue with MISP in every run and caps only its edits (`EDGEGUARD_KEV_MAX_EDITS_PER_RUN` 500). CISA ICS reads the advisories changed since its cursor up to `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1,200) files, because one advisory can name hundreds of CVEs, and a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs. ThreatFox reads a 7-day window (about 1,100 new IOCs a day) and URLhaus its `recent.csv` export, the URLs added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average): a cut at 200 would lose about 80% of ThreatFox's daily entries and almost all of URLhaus's. Feodo Tracker, SSL Blacklist and AbuseIPDB publish lists of thousands of entries, and a cut at 200 would leave the stored copies of the others unreported, so they would age while still listed. AbuseIPDB makes one blacklist request per run: its cap is that request's `limit`, at most 10,000 on the free plan. OTX counts toward the limit the pulses modified after its cursor, oldest first, and leaves the rest to the next run; the pulses it re-reads inside the overlap before the cursor are processed outside the limit, so a run can process more than 200 pulses ([COLLECTORS.md § Scheduled runs: limit and cursor](COLLECTORS.md#scheduled-runs-limit-and-cursor)). VirusTotal stays within its lookup cap of 60 per run (plus optional separate VirusTotal enrichment runs if enabled).
 
 ### Priority order in `get_effective_limit()`
 
@@ -519,10 +519,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — `build_relationships`: the script is stopped 5 minutes before its task's limit (the two limits were equal, so a task that ran out of time left the script writing to Neo4j).
 - 2026-12-25 — An NVD baseline that is tried again reads every window.
 - 2026-12-24 — Airflow 3.4.1.

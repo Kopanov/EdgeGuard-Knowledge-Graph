@@ -467,12 +467,15 @@ class CISACollector:
             for cve_id, copies in known.items()
             if cve_id not in catalogue_ids and any(copy.own_event for copy in copies)
         )
+        # 2026-12-27: named by the uuids of their MISP attributes: read back from MISP, they are not the catalogue's
+        # public ids, and an analyst may have restricted them.
+        gone_attributes = [copy.uuid for cve_id in not_in_catalogue for copy in known[cve_id] if copy.own_event]
         if not_in_catalogue:
             logger.warning(
-                "CISA KEV: %d CVE(s) MISP holds in EdgeGuard events are no longer in the catalogue (%s); "
+                "CISA KEV: %d CVE(s) MISP holds in EdgeGuard events are no longer in the catalogue (attributes %s); "
                 "their MISP copies and node fields are kept (a removal is counted, not applied)",
                 len(not_in_catalogue),
-                ", ".join(not_in_catalogue[:20]),
+                ", ".join(gone_attributes[:20]),
             )
 
         # CVEs whose edits were deferred (by the cap, or by a stop rule after part of their copies), once each.
@@ -526,7 +529,7 @@ class CISACollector:
             "not_written": sorted(set(not_written))[:100],
             "changed_keys": {edit.cve_id: list(edit.changed_keys) for edit in plan.edits[:100]},
             "stored_not_in_catalogue": len(not_in_catalogue),
-            "stored_not_in_catalogue_ids": not_in_catalogue[:100],
+            "stored_not_in_catalogue_ids": gone_attributes[:100],
             "stop_reasons": outcome.stop_reasons,
         }
         return st

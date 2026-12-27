@@ -257,13 +257,15 @@ class TestSingleItemMerge:
         ],
     )
     def test_a_failed_cve_sub_write_returns_false(self, bolt, call, caplog):
-        """A terminal error: the helper names the CVE in its own ERROR line and returns False, which
-        ``merge_cve`` returns (``TestCveSubWrites``)."""
+        """A terminal error: the helper names the CVE node's uuid and the error's class and code in its own ERROR line
+        (2026-12-27: neither the CVE id nor the server's text) and returns False, which ``merge_cve`` returns
+        (``TestCveSubWrites``)."""
         server, client = bolt(fail("cve_id: $cve_id", TYPE_ERROR))
         with caplog.at_level(logging.ERROR, logger="neo4j_client"):
             assert call(client) is False
         (line,) = [r.getMessage() for r in caplog.records if "(terminal)" in r.getMessage()]
-        assert "CVE-2026-1000 (terminal): CypherTypeError" in line
+        node = nc.compute_node_uuid("CVE", {"cve_id": "CVE-2026-1000"})
+        assert line.endswith(f"CVE {node} (terminal): CypherTypeError [{TYPE_ERROR}]")
         assert count(server.runs, "cve_id: $cve_id") == 1, "a terminal error is not retried"
 
     @pytest.mark.parametrize("statement, call", CVE_SUB_WRITES, ids=[s for s, _ in CVE_SUB_WRITES])
@@ -336,13 +338,14 @@ class TestCveSubWrites:
         server, client = bolt(fail(CVSS_MERGE, TYPE_ERROR, times=2))
         sync = rm.MISPToNeo4jSync(neo4j_client=client)
         with caplog.at_level(logging.WARNING):
-            assert sync._sync_to_neo4j_chunk([_rich_cve()]) == (0, 1)
+            assert sync._sync_to_neo4j_chunk([{**_rich_cve(), "misp_attribute_id": "a-1"}]) == (0, 1)
         assert sync.stats["vulnerabilities_synced"] == 0
         assert count(server.failures, "UNWIND $rows AS row") == 1, "the batch's statement failed first"
         assert count(server.failures, CVSS_MERGE) == 2
         assert any("[CVE-BATCH-FALLBACK]" in r.getMessage() for r in caplog.records)
         (line,) = [r.getMessage() for r in caplog.records if "[MERGE-RETURNED-FALSE]" in r.getMessage()]
-        assert "rich CVE CVE-2026-1000 source=nvd" in line
+        assert "rich CVE (attribute=a-1) source=nvd" in line
+        assert "CVE-2026-1000" not in caplog.text, "2026-12-27: no line names the CVE"
 
     def test_a_malformed_cvss_payload_is_not_a_write_error(self, bolt, caplog):
         """``NVD_META.cvss_v31_data`` holding a vector string, not an object: the sync reads the CVE without
@@ -372,7 +375,10 @@ class TestCveSubWrites:
             assert (item["tag"], item["nvd_record"], item["cvss_v31_data"]) == ("nvd", True, None)
             assert sync._sync_to_neo4j_chunk([item]) == (1, 0)
         messages = [r.getMessage() for r in caplog.records]
-        assert any("NVD_META.cvss_v31_data of CVE-2026-1001 is a JSON str" in m for m in messages)
+        assert any(
+            "NVD_META.cvss_v31_data of attribute 5d7c3b0e-3d6b-4c39-9a51-0f3b2f6b1001 is a JSON str" in m
+            for m in messages
+        )
         assert not any("(terminal)" in m or "[MERGE-RETURNED-FALSE]" in m for m in messages)
         assert sync.stats["vulnerabilities_synced"] == 1
 
@@ -426,8 +432,14 @@ class TestCveSubWrites:
         assert sync.stats["vulnerabilities_synced"] == 1
         messages = [r.getMessage() for r in caplog.records]
         assert not any("(terminal)" in m or "[MERGE-RETURNED-FALSE]" in m for m in messages)
-        assert any("NVD_META.cvss_v31_data of CVE-2026-1002 has no base score" in m for m in messages)
-        assert any("NVD_META.cvss_v30_data of CVE-2026-1002: entries that are not" in m for m in messages)
+        assert any(
+            "NVD_META.cvss_v31_data of attribute 5d7c3b0e-3d6b-4c39-9a51-0f3b2f6b1002 has no base" in m
+            for m in messages
+        )
+        assert any(
+            "cvss_v30_data of attribute 5d7c3b0e-3d6b-4c39-9a51-0f3b2f6b1002: entries that are not" in m
+            for m in messages
+        )
         # The writes the driver sent: CVSS 3.0 without the sub-score, no CVSS 3.1, nothing non-finite.
         assert count(server.committed, "MERGE (n:CVSSv30") == 1 and count(server.runs, "MERGE (n:CVSSv31") == 0
         assert not any("n.impact_score" in q for q in server.runs)

@@ -498,6 +498,11 @@ def _compile(client, visit=None, **kw):
     return lc.compile_kind(client, syn.KIND, {"link_levels": LEVELS}, visit, **kw)
 
 
+def _no_place(record: logging.LogRecord) -> str:
+    """The line without what ``error_for_log`` adds to the class: the place in the code, or the server's code."""
+    return re.sub(r" at \w+\.py:\d+| \[Neo\.[\w.]+\]", "", record.getMessage())
+
+
 def _lines(caplog, tag: str) -> List[logging.LogRecord]:
     return [r for r in caplog.records if r.getMessage().startswith(f"[{tag}]")]
 
@@ -582,7 +587,7 @@ def test_a_batch_that_fails_once_is_retried(kind, caplog):
     assert result.ok and result.stats["batches_retried"] == 1 and result.stats["batches_failed"] == 0
     (line,) = _lines(caplog, "LINK-COMPILE-RETRY")
     assert line.levelno == logging.WARNING
-    assert line.getMessage() == f"[LINK-COMPILE-RETRY] {LABEL} build: RuntimeError 3 nodes; retrying the batch once"
+    assert _no_place(line) == f"[LINK-COMPILE-RETRY] {LABEL} build: 3 nodes, RuntimeError; retrying the batch once"
     assert "secret" not in caplog.text
 
 
@@ -599,7 +604,7 @@ def test_a_batch_that_fails_twice_closes_its_nodes_and_the_next_batches_run(kind
     assert result.stats["closed"] == 3 and result.stats["batches_failed"] == 1
     (line,) = _lines(caplog, "LINK-COMPILE-FAILED")
     assert line.levelno == logging.ERROR
-    assert line.getMessage() == f"[LINK-COMPILE-FAILED] {LABEL} stage=batch ValueError 3 nodes"
+    assert _no_place(line) == f"[LINK-COMPILE-FAILED] {LABEL} stage=batch 3 nodes: ValueError"
 
 
 def test_a_close_that_fails_is_stage_close(kind, caplog):
@@ -608,10 +613,10 @@ def test_a_close_that_fails_is_stage_close(kind, caplog):
     with caplog.at_level(logging.INFO, logger="link_compiler"):
         result = _compile(client)
     assert not result.ok and result.failed == ["batch", "close"]
-    msgs = [r.getMessage() for r in _lines(caplog, "LINK-COMPILE-FAILED")]
+    msgs = [_no_place(r) for r in _lines(caplog, "LINK-COMPILE-FAILED")]
     assert msgs == [
-        f"[LINK-COMPILE-FAILED] {LABEL} stage=batch TimeoutError 2 nodes",
-        f"[LINK-COMPILE-FAILED] {LABEL} stage=close TimeoutError 2 nodes",
+        f"[LINK-COMPILE-FAILED] {LABEL} stage=batch 2 nodes: TimeoutError",
+        f"[LINK-COMPILE-FAILED] {LABEL} stage=close 2 nodes: TimeoutError",
     ]
 
 
@@ -629,8 +634,8 @@ def test_a_failed_plan_compiles_nothing_in_the_build(kind, caplog):
         result = _compile(client)
     assert not result.ok and result.failed == ["plan"]
     assert not [c for c in client.calls if c[0] in ("compile", "close")]
-    assert [r.getMessage() for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
-        f"[LINK-COMPILE-FAILED] {LABEL} stage=plan ConnectionError 2 nodes"
+    assert [_no_place(r) for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
+        f"[LINK-COMPILE-FAILED] {LABEL} stage=plan 2 nodes: ConnectionError"
     ]
     assert len(_lines(caplog, "LINK-COMPILE")) == 1, "the pass line is still written"
 
@@ -677,8 +682,8 @@ def test_a_plan_batch_that_fails_twice_fails_the_plan(kind, caplog, pass_name):
     assert closes == ([("id0", "id1", "id2"), ("id3", "id4", "id5"), ("id6",)] if visit else [])
     assert result.stats["batches_retried"] == 1 and result.stats["batches_failed"] == 0
     assert result.stats["closed"] == (7 if visit else 0) and result.stats["deleted"] == 0
-    assert [(r.levelno, r.getMessage()) for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
-        (logging.ERROR, f"[LINK-COMPILE-FAILED] {LABEL} stage=plan RuntimeError 7 nodes")
+    assert [(r.levelno, _no_place(r)) for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
+        (logging.ERROR, f"[LINK-COMPILE-FAILED] {LABEL} stage=plan 7 nodes: RuntimeError")
     ]
     assert len(_lines(caplog, "LINK-COMPILE-RETRY")) == 1
 

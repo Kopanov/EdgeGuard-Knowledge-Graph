@@ -971,7 +971,7 @@ class CISAICSCollector:
             cve_id = str(vuln.get("cve") or "").strip().upper()
             if not _CVE_RE.match(cve_id):
                 skipped += 1
-                logger.debug(f"CISA ICS {advisory_id}: skipping vulnerability without valid CVE id ({cve_id!r})")
+                logger.debug(f"CISA ICS {advisory_id}: skipping vulnerability without valid CVE id")
                 continue
             cwe = vuln.get("cwe") if isinstance(vuln.get("cwe"), dict) else {}
             cwe_id = str(cwe.get("id") or "").strip().upper()
@@ -1107,13 +1107,14 @@ class CISAICSCollector:
             "vulnerabilities": entries,
         }
         record = report_records.build_record(report_records.SOURCE_CISA_ICS, fields)
+        named = report_records.gating_tlp(record) in report_records.PUBLIC_TLP
         for name, kept, given in report_records.list_cuts(report_records.SOURCE_CISA_ICS, fields):
             logger.warning(
                 "[REPORTS] CISA ICS %s: the record keeps %d of the %d %s (its cap)",
                 record["record_ref"],
                 kept,
                 given,
-                name,
+                name if named else re.sub(r"\[[^\]]*\]", "[]", name),  # 2026-12-27: no CVE id of a restricted advisory
             )
         return record
 

@@ -398,6 +398,32 @@ def test_the_claims_with_and_without_their_link_are_counted(client, raw_driver, 
     assert len(link_kinds.read_curated_claims(client, 1)["ends"]) == 1, "the sample is over every predicate"
 
 
+def test_an_end_only_a_restricted_claim_names_is_counted_not_named(client, raw_driver, folded):
+    """The ends reach a log line (2026-12-27). An end is named when an open claim names it, whatever else does; a level
+    nobody knows gates as amber. A restricted claim with its link is not among the withheld ones."""
+    world = World()
+    world.add("ThreatActor", "a1", "fuzz-actor").edges = [
+        Edge(
+            "coreideas",
+            facts=[
+                _claim(K10, "CVE-2026-7001", "amber", "coreideas:c1"),  # has its link
+                _claim(K10, "CVE-2026-7002", "amber", "coreideas:c2"),
+                _claim(K10, "CVE-2026-7003", "red", "coreideas:c3"),
+                _claim(K10, "CVE-2026-7004", "no-such-level", "coreideas:c4"),
+                _claim(K10, "CVE-2026-7005", "amber", "coreideas:c5"),
+                _claim(K10, "CVE-2026-7005", "green", "coreideas:c6"),
+                _claim(K10, "CVE-2026-7006", "clear", "coreideas:c7"),
+            ],
+        )
+    ]
+    _end(world, K10, "c1", "CVE-2026-7001")
+    build(raw_driver, world)
+    compile_(client, K10)
+    found = link_kinds.read_curated_claims(client, 20)
+    assert (found["claims"], found["linked"], found["withheld"]) == (7, 1, 4)
+    assert sorted(found["ends"]) == [("CVE", "CVE-2026-7005"), ("CVE", "CVE-2026-7006")]
+
+
 # --------------------------------------------------------------------------- #
 # From the MISP attribute to the link
 # --------------------------------------------------------------------------- #

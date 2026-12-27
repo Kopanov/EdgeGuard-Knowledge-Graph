@@ -344,7 +344,9 @@ class TestS2T13SettleFailures:
         assert [r.kind for r in result.results] == [s.label for s in COMPILED]
         assert by_kind[k5.label].ok is False and by_kind[k5.label].failed == ["plan"]
         assert calls.count("close") == 1, "the visit set of the failed kind takes the closed form"
-        assert f"[LINK-COMPILE-FAILED] {k5.label} stage=plan RuntimeError" in caplog.text
+        assert re.search(
+            rf"\[LINK-COMPILE-FAILED\] {re.escape(k5.label)} stage=plan \d+ nodes: RuntimeError", caplog.text
+        )
         assert [c for c in calls if c.startswith("compile")] == [f"compile {s.label}" for s in COMPILED[1:]]
         assert result.ok is False
         assert "down" not in caplog.text.replace("stage=plan", "")
@@ -553,7 +555,7 @@ class TestS2T13SettleFailures:
         assert sorted(nodes) == sorted(once + ([malware, "nodes closed"] if fails else []))
         assert ("stamp" in calls) is not fails and sync.stats["link_tlp_errors"] == int(fails)
         assert ("[LINK-TLP-FAILED] stage=node_view failed rel_type=nodes" in caplog.text) is fails
-        assert ("[NODE-VIEW-FAILED] Malware stage=batch RuntimeError 1 nodes" in caplog.text) is fails
+        assert ("[NODE-VIEW-FAILED] Malware stage=batch 1 nodes: RuntimeError" in caplog.text) is fails
 
     def test_every_kind_is_given_this_runs_report_phase_result(self, monkeypatch):
         """Also when the result could not be stored: the graph then holds the one of an earlier run, and a kind that reads
@@ -687,7 +689,9 @@ class TestS2T13SettleInputReads:
         assert any(p.get("report_refs") == [self.P] for p in sent), "and its report's ends"
         assert double.calls.count("close") == len(COMPILED), "every kind closes its visit set (no levels map)"
         for spec in COMPILED:
-            assert f"[LINK-COMPILE-FAILED] {spec.label} stage=plan ValueError" in caplog.text
+            assert re.search(
+                rf"\[LINK-COMPILE-FAILED\] {re.escape(spec.label)} stage=plan \d+ nodes: ValueError", caplog.text
+            )
             assert f"[LINK-TLP-FAILED] stage=compile plan rel_type={spec.label}" in caplog.text
         # The levels read, the nodes (closed too) and every kind.
         assert sync.stats["link_tlp_errors"] == 2 + len(COMPILED) and self._l1_and_stamp(double) == []

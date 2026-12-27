@@ -288,7 +288,7 @@ def test_the_cypher_fails_where_the_derive_raises(driver, assertions):
         link_tlp.derive(assertions, ("INDICATES", "Indicator", "Malware"))
     with driver.session() as session, pytest.raises(neo4j.exceptions.ClientError) as caught:
         session.run(_statement(), rows=[{"i": 0, "a": assertions}], stating_join=True).consume()
-    assert "derive_with: an assertion list that is empty, malformed or outside the input domain" in str(caught.value)
+    assert "derive_with: an assertion list that is empty, malformed or outside the input domain" in caught.value.message
 
 
 def test_a_valid_c_assertion_on_a_report_ref_is_accepted(driver):

@@ -99,3 +99,15 @@ class TestSingleItemMerge:
         )
         assert ok is False
         assert _links(raw_driver, "Malware") == 0
+
+
+def test_the_health_check_reads_the_servers_own_row(client, raw_driver, recwarn):
+    """``dbms.components()`` has a second row for the Cypher language since Neo4j 2025: the version is the server's, and
+    the driver has no more than one row to warn about (2026-12-27)."""
+    with raw_driver.session() as session:
+        rows = session.run("CALL dbms.components() YIELD name, versions RETURN name, versions").data()
+    server = next(row["versions"][0] for row in rows if row["name"] == "Neo4j Kernel")
+    recwarn.clear()
+    found = client.health_check()
+    assert (found["healthy"], found["database"], found["version"]) == (True, "Neo4j Kernel", server)
+    assert not [w for w in recwarn if "single record" in str(w.message)], f"rows: {rows}"

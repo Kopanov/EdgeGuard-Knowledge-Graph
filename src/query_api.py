@@ -47,6 +47,7 @@ from ioc_normalize import (
 )
 from neo4j_client import Neo4jClient
 from neo4j_connection import ApiNeo4jConnection
+from neo4j_error_text import error_for_log
 from package_meta import deployed_git_sha, package_version
 from report_nodes import API_FIELDS, API_ONLY_KEYS, api_projection, is_report_node
 from report_records import tlp_level
@@ -218,16 +219,22 @@ def _jsonable(value: Any) -> Any:
 _NEO4J_UNAVAILABLE = (_neo4j_exceptions.ServiceUnavailable, _neo4j_exceptions.SessionExpired)
 
 
-def _raise_api_error(exc: BaseException, what: str) -> NoReturn:
+def _raise_api_error(exc: BaseException, what: str, *, log_text: bool = True) -> NoReturn:
     """Turn a handler exception into the right HTTP status: 503 while the graph database is
     unavailable (2026-10 readiness check: an outage used to surface as 500), 500 otherwise.
-    Details stay in the server log; HTTPExceptions raised inside the handler pass through."""
+    Details stay in the server log; HTTPExceptions raised inside the handler pass through.
+
+    ``log_text=False`` (2026-12-27): the log gets the error's class and code, not its text, in which Neo4j can quote a
+    value the caller's own statement read (``/admin/query``, which passes no gate)."""
     if isinstance(exc, HTTPException):
         raise exc
     if isinstance(exc, _NEO4J_UNAVAILABLE):
         logger.error("%s: graph database unavailable", what, exc_info=True)
         raise HTTPException(status_code=503, detail="Graph database unavailable — retry later") from exc
-    logger.error("%s", what, exc_info=True)
+    if log_text:
+        logger.error("%s", what, exc_info=True)
+    else:
+        logger.error("%s: %s", what, error_for_log(exc))
     raise HTTPException(status_code=500, detail="Internal error — see server logs") from exc
 
 
@@ -2741,7 +2748,7 @@ async def admin_query(
             return {"results": records, "count": len(records)}
 
     except Exception as e:
-        _raise_api_error(e, "Admin query failed")
+        _raise_api_error(e, "Admin query failed", log_text=False)
 
 
 # ============================================================================

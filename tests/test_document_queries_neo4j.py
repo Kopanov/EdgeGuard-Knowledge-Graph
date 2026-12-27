@@ -50,6 +50,8 @@ def test_the_documents_queries_are_valid_cypher(raw_driver):
                 try:
                     session.run(f"EXPLAIN {code}", {name: None for name in re.findall(r"\$(\w+)", code)}).consume()
                 except Exception as exc:  # noqa: BLE001 - every invalid example is reported at once
-                    failed.append(f"{path.name}:{line}: {str(exc)[:200]} | {code[:80]!r}")
+                    failed.append(
+                        f"{path.name}:{line}: {str(getattr(exc, 'message', None) or exc)[:200]} | {code[:80]!r}"
+                    )
     assert not failed, "\n".join(failed)
     assert seen > 45, "the examples were not found"

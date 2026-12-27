@@ -373,20 +373,17 @@ def test_the_sync_leaves_the_graph_the_per_cve_write_leaves(client, raw_driver, 
     assert cves[ODD_CONFIDENCE_CVE] == {"cve_id": ODD_CONFIDENCE_CVE, "uuid": "u-odd", "edgeguard_managed": True,
                                         "confidence_score": "high"}  # fmt: skip
     assert sum(1 for m in batched_logs.elements() if "[MERGE-RETURNED-FALSE]" in m) == 2
+    retired_node = neo4j_client.compute_node_uuid("CVE", {"cve_id": RETIRED_CVE})
     assert (
         sum(
             1
             for m in batched_logs.elements()
-            if m.startswith(f"AUDIT: Keeping the higher confidence of CVE(cve_id={RETIRED_CVE})")
+            if m.startswith(f"AUDIT: Keeping the higher confidence of CVE({retired_node})")
         )
         == 2
     )
     assert (
-        sum(
-            1
-            for m in batched_logs.elements()
-            if m.startswith(f"AUDIT: Re-imported retired node CVE(cve_id={RETIRED_CVE})")
-        )
+        sum(1 for m in batched_logs.elements() if m.startswith(f"AUDIT: Re-imported retired node CVE({retired_node})"))
         == 2
     )
 

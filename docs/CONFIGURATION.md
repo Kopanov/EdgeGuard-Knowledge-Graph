@@ -174,7 +174,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_VIRUSTOTAL_BUDGET_PATH` | in the state directory | VirusTotal daily ledger file |
 
 - The ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist, AbuseIPDB and MalwareBazaar caps replace `EDGEGUARD_INCREMENTAL_LIMIT` for their sources, in baseline and scheduled runs alike; `0` means no cap, except for AbuseIPDB, where `0` means 10,000.
-- ThreatFox's API returns at most the last 7 days and URLhaus its `recent.csv` export (the URLs added in the past 30 days, about 63,000, below the default cap of 100,000); a run that reaches its cap keeps the newest items and logs a warning.
+- ThreatFox's API returns at most the last 7 days and URLhaus its `recent.csv` export (the URLs added in the past 30 days: 280,166 on 2026-12-27, above the default cap of 100,000); a run that reaches its cap keeps the newest items and logs a warning.
 - AbuseIPDB makes at most one blacklist request per run, none when it reuses the answer fetched earlier on the same UTC day; the free plan returns at most 10,000 addresses per request and allows 5 blacklist requests per day, and a 429 fails `collect_abuseipdb` ([RUNBOOK.md § AbuseIPDB daily blacklist quota](RUNBOOK.md#abuseipdb-daily-blacklist-quota-429)).
 - MalwareBazaar keeps labelled samples first. VirusTotal's free tier allows 500 lookups per day; an exhausted budget skips the task (log prefix `[VT-QUOTA]`). The ledger file defaults to `virustotal_daily_budget.json` in the state directory.
 
@@ -445,6 +445,7 @@ Set on the `airflow` service of `docker-compose.yml`; a pip-installed Airflow se
 | `REQUESTS_CA_BUNDLE` | unset | CA bundle of `requests` (pip installs) |
 | `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` | unset | MISP organisations whose events the sync reads; unset: every organisation's. Set it to the organisation of the collectors' key on a MISP other organisations write to. A full sync also takes off the graph what an earlier one wrote from any other organisation's events |
 | `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` | unset | The same by organisation name |
+| `EDGEGUARD_LOG_FULL_ERRORS` | `false` | `true` prints the error texts of Neo4j and MISP in full. They can quote what a restricted record states, so set it only while you look for a fault and where every reader of the logs may see such records ([TLP_LEVELS.md](TLP_LEVELS.md#what-the-logs-name)) |
 
 - The value is read case-insensitively, ignoring spaces, tabs and line breaks (ASCII whitespace) around it. Unset or blank means `true`. Any other value, a typo or a value with another character around it (a non-breaking space pasted from a web page) included, keeps verification on: each process that reads it logs one warning naming the variable and the value, and `edgeguard validate` and `scripts/preflight_baseline.sh` report it. Turning verification off (`false`) is for a development MISP with a self-signed certificate; `edgeguard validate` and the preflight report that as well.
 - One rule (`src/tls_verify.py`) reads it for every caller: `config.SSL_VERIFY`, which the collectors, the MISP clients, the sync and the health checks take, the fresh-baseline probe and wipe, `scripts/clear_misp.py`, `scripts/import_curated_package.py --push`, and `scripts/preflight_baseline.sh`, which applies the same rule in the shell, byte-wise in the C locale, so it judges a value as the services do in any locale.
@@ -498,10 +499,12 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — New setting `EDGEGUARD_LOG_FULL_ERRORS`.
+- 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — `EDGEGUARD_DOCKER_SUBNET` and `EDGEGUARD_MONITORING_SUBNET`: the address ranges of the two Docker networks can be set.
 - 2026-12-25 — `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` also bounds what the collectors send to MISP.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more. A value still set has no effect.

@@ -185,7 +185,7 @@
 |--------|---------|
 | **API Required** | The abuse.ch Auth-Key (`THREATFOX_API_KEY`) in the export URL path |
 | **Registration** | Free abuse.ch account (https://auth.abuse.ch/) |
-| **Rate Limit** | None; one export download per run (about 16 MB, about 63,000 URLs on 2026-10-24) |
+| **Rate Limit** | None; one export download per run (73 MB, 280,166 URLs on 2026-12-27), in parts when the server breaks it off |
 | **Data Provided** | Malware URLs, tags, threat types |
 | **Format** | CSV |
 | **Update Frequency** | Every 5 minutes (abuse.ch asks not to fetch more often) |
@@ -355,10 +355,11 @@ For production use, implement these delays:
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — URLhaus: the size of the export, and a download the server breaks off.
 - 2026-12-19 — CISA KEV data feed: the code reference names `CISACollector.base_url`, not a line number.
 - 2026-12-03 — VirusTotal looks up only hashes MISP holds at an open TLP level.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off).

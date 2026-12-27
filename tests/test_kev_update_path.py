@@ -387,15 +387,18 @@ class TestNotWritten:
         assert status["kev_update"]["failed"] == 1 and status["kev_update"]["updated"] == 0
 
     def test_removed_entries_are_counted_and_kept(self, env, caplog):
+        # The entry is named by its MISP attribute (2026-12-27): read back from MISP, it may be restricted by now.
         clock = Clock()
         misp = stored_after(catalogue("2026-10-16"), clock)
+        gone = misp.by_value(OLD_FLIP)["uuid"]
         remaining = [e for e in catalogue("2026-10-16") if e["cveID"] != OLD_FLIP]
         with caplog.at_level(logging.WARNING, logger="collectors.cisa_collector"):
             status = run(misp, remaining)
         assert misp.writes() == []
         update = status["kev_update"]
-        assert (update["stored_not_in_catalogue"], update["stored_not_in_catalogue_ids"]) == (1, [OLD_FLIP])
-        assert "no longer in the catalogue (CVE-2012-0158)" in caplog.text and status["success"]
+        assert (update["stored_not_in_catalogue"], update["stored_not_in_catalogue_ids"]) == (1, [gone])
+        assert f"no longer in the catalogue (attributes {gone})" in caplog.text and status["success"]
+        assert OLD_FLIP not in caplog.text
 
     def test_a_removed_entry_held_only_in_another_event_is_not_counted(self, env):
         clock = Clock()
@@ -404,7 +407,7 @@ class TestNotWritten:
         misp.by_value(LOG4SHELL)["event_id"] = "900"
         remaining = [e for e in catalogue("2026-10-16") if e["cveID"] not in (OLD_FLIP, LOG4SHELL)]
         status = run(misp, remaining)
-        assert status["kev_update"]["stored_not_in_catalogue_ids"] == [OLD_FLIP]
+        assert status["kev_update"]["stored_not_in_catalogue_ids"] == [misp.by_value(OLD_FLIP)["uuid"]]
 
     def test_an_empty_catalogue_compares_nothing(self, env):
         misp = new_misp(Clock())
