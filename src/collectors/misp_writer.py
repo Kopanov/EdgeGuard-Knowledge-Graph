@@ -176,7 +176,7 @@ def _validate_honest_null(item: Dict[str, Any], source_hint: Optional[str] = Non
                 source = source[0] if source else "unknown"
             logger.warning(
                 "[honest-NULL] Item %s=%r within ±%.0fs of wall-clock NOW "
-                "(delta=%.0fs, source=%s, item_type=%s, value=%r). "
+                "(delta=%.0fs, source=%s, item_type=%s). "
                 "This is suspicious — real source claims are rarely that fresh. "
                 "Possible causes: (1) collector manufacturing a NOW() substitute "
                 "(violates PR-M2 honest-NULL invariant); (2) genuine MISP "
@@ -188,7 +188,6 @@ def _validate_honest_null(item: Dict[str, Any], source_hint: Optional[str] = Non
                 delta,
                 source,
                 item.get("type") or item.get("indicator_type") or "?",
-                item.get("value") or item.get("cve_id") or item.get("name") or "?",
                 field,
             )
             try:
@@ -255,6 +254,15 @@ def _tlp_tag(item: Dict[str, Any]) -> str:
     overrides the default when the value is a known TLP label.
     """
     return f"tlp:{_tlp_level(item.get('tlp') or item.get('pulse_tlp') or '')}"
+
+
+def _item_is_open(item: Dict[str, Any]) -> bool:
+    """Whether a log line may name an item (2026-12-27): the level it is written at (``_tlp_tag``) is open."""
+    return _tlp_tag(item)[len("tlp:") :] in report_records.PUBLIC_TLP
+
+
+# What a log line says in place of the CVE id of an item of a restricted level (``_fit_nvd_meta``).
+_RESTRICTED_CVE_REF = "a CVE of a restricted record"
 
 
 def _attack_domain(item: Dict[str, Any]) -> str:
@@ -895,10 +903,10 @@ def _apply_source_truthful_timestamps(attribute: Dict[str, Any], item: Dict[str,
         # attribute counts against the collector's push success rate. The pair is inconsistent
         # source data: keep the first-seen claim, drop the last-seen one.
         logger.debug(
-            "Dropping last_seen %s earlier than first_seen %s for %s",
+            "Dropping last_seen %s earlier than first_seen %s of an item of type %s",
             last_seen,
             first_seen,
-            sanitize_value(str(item.get("value", "")), max_length=80),
+            item.get("type") or item.get("indicator_type") or "?",
         )
         last_seen = None
     if first_seen:
@@ -1413,7 +1421,8 @@ def _fit_nvd_meta(meta: Dict[str, Any], budget: int = NVD_META_BUDGET_BYTES, ref
     whole, never cut, and ``cwe_names_version`` goes with the last CWE name. Only when every such list is gone and
     the comment is still over the budget (no real record comes near) are the source texts cut at a word end, the
     longest first, and then the keys outside ``_NVD_META_CORE_KEYS`` dropped, the largest first; that is logged as
-    an error. The log names ``ref`` (the CVE id), the sizes and the counts, never the content (C10).
+    an error. The log names ``ref`` (the CVE id, for an item of an open level), the sizes and the counts, never the
+    content (C10).
     """
     comment = _render_nvd_meta(meta)
     if _comment_bytes(comment) <= budget:
@@ -1910,9 +1919,9 @@ def _make_attributes_storable(attributes: List[Dict]) -> List[Dict]:
         value = attr.get("value")
         if not _value_is_storable(attr):
             logger.warning(
-                "[SKIP] attribute value contains 4-byte characters MISP cannot store: type=%s value=%r",
+                "[SKIP] attribute value contains 4-byte characters MISP cannot store: type=%s, %s",
                 attr.get("type"),
-                value[:80],
+                repr(value[:80]) if _attribute_is_open(attr) else f"{len(value)} characters, not named: restricted",
             )
             continue
         clean = dict(attr)
@@ -1962,6 +1971,30 @@ def _strict_push_accounting() -> bool:
     mode is meant to be enabled after a live check shows no spurious unconfirmed attributes.
     """
     return os.environ.get("EDGEGUARD_MISP_STRICT_PUSH_ACCOUNTING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _attribute_is_open(attribute: Dict[str, Any]) -> bool:
+    """Whether a log line may name an attribute's value (2026-12-27): its strictest ``tlp:`` tag is an open level. The
+    writer tags every attribute it makes; one without a level counts as ``EDGEGUARD_DEFAULT_TLP``."""
+    names = [t.get("name") if isinstance(t, dict) else t for t in attribute.get("Tag") or []]
+    return _tlp_level(report_records.most_restrictive_tlp_tag(names) or "") in report_records.PUBLIC_TLP
+
+
+def _loggable_sample(attributes: List[Dict[str, Any]], keys: List[Tuple[str, str]], limit: int = 5) -> List[Any]:
+    """The first *limit* of *keys* (``_attribute_match_key``) for a log line: a restricted attribute gives its MISP
+    type and no value (2026-12-27)."""
+    closed = {_attribute_match_key(a) for a in attributes if isinstance(a, dict) and not _attribute_is_open(a)}
+    return [(key[0], "<restricted>") if key in closed else key for key in keys[:limit]]
+
+
+def _loggable_answer(attributes: List[Dict[str, Any]], answer: Any, limit: int) -> str:
+    """MISP's answer to a pushed batch for a log line, cut at *limit* characters. A validation error can quote the
+    attribute it refuses, so with a restricted attribute in the batch only the answer's size is given (2026-12-27)."""
+    text = str(answer)
+    closed = sum(1 for a in attributes if isinstance(a, dict) and not _attribute_is_open(a))
+    if closed:
+        return f"not shown, {len(text)} characters: {closed} of the {len(attributes)} attributes are restricted"
+    return text[:limit]
 
 
 def _confirm_pushed_attributes(
@@ -3367,11 +3400,11 @@ class MISPWriter:
             if cleaned:
                 logger.warning(
                     "%s value of %d characters not sent to MISP: over EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES (%d bytes), "
-                    "the size the sync reads (starts with %r)",
+                    "the size the sync reads (%s)",
                     ind_type,
                     len(cleaned),
                     MAX_ATTR_VALUE_BYTES,
-                    cleaned[:80],
+                    f"starts with {cleaned[:80]!r}" if _item_is_open(indicator) else "not named: restricted",
                 )
             return None
         value = cleaned
@@ -3755,7 +3788,7 @@ class MISPWriter:
 
         if has_nvd_meta:
             # 2026-11-07: within the comment's byte budget, the JSON always intact (``_fit_nvd_meta``).
-            comment = _fit_nvd_meta(nvd_fields, ref=cve_id.upper())
+            comment = _fit_nvd_meta(nvd_fields, ref=cve_id.upper() if _item_is_open(vuln) else _RESTRICTED_CVE_REF)
         elif otx_pulse_meta:
             comment = _fit_meta_comment("OTX_META:", otx_pulse_meta)
         else:
@@ -5811,8 +5844,10 @@ class MISPWriter:
                             event_id,
                             len(unconfirmed),
                             attempted,
-                            unconfirmed[:5],
-                            f" — response errors: {str(errors_payload)[:500]}" if errors_payload else "",
+                            _loggable_sample(attributes, unconfirmed),
+                            f" — response errors: {_loggable_answer(attributes, errors_payload, 500)}"
+                            if errors_payload
+                            else "",
                             "counted as failed (EDGEGUARD_MISP_STRICT_PUSH_ACCOUNTING)"
                             if strict
                             else "counted as pushed; set EDGEGUARD_MISP_STRICT_PUSH_ACCOUNTING=true to count them as failed",
@@ -5832,7 +5867,7 @@ class MISPWriter:
                 return success_count, failed_count + skipped_unstorable
             else:
                 # 400 responses usually include a JSON error body — log enough to debug MISP validation.
-                detail = (response.text or "")[:4000]
+                detail = _loggable_answer(attributes, response.text or "", 4000)
                 types_in_batch = [a.get("type") for a in attributes[:30]]
                 logger.error(
                     "Failed to add attributes: %s — attribute types (first 30): %s — body (truncated): %s",

@@ -123,6 +123,18 @@ All of this happens in the same step of the sync: it reads the current levels, r
 
 **Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A campaign another system created is left as it is, and EdgeGuard does not serve it.
 
+## What the logs name
+
+A log is read by people who may not see restricted records, so a line at INFO or above says which record it is about without saying what the record states:
+
+- **A record** is named by its id: the uuid of its MISP attribute, its event id, the id of its report, or the uuid of its graph node. A name, a value, a CVE or a MISP title is printed only when every record of it in the line is open. Names that only restricted pulses state are given as a number with the pulse ids.
+- **An error of Neo4j or MISP** is given by its class and code, because the server's text can quote the data it refused. Neo4j's text is printed for the errors that cannot hold any: a syntax error, a missing procedure, a deadlock, a memory limit, a refused login. The same goes for tracebacks, for the error Airflow shows for a failed task and for its Slack alert.
+- **DEBUG lines** hold the full texts. Production runs at INFO. Turn DEBUG on only where every reader of the log may see restricted records.
+
+To find the record, open `/attributes/view/<uuid>` in MISP, or ask the graph: `MATCH (n:Malware {uuid: '<uuid>'}) RETURN n`.
+
+**The output of commands is internal.** The acceptance check, the package import, the MISP clean-up and the other scripts run with access to the database or to MISP, and print examples by name. Treat their output like the database itself.
+
 ## In practice
 
 **Restrict one record.** In MISP, replace the attribute's `tlp:` tag with `tlp:amber`. Use a normal tag, not a local one: a local tag does not mark the attribute as changed, so an incremental sync misses it. Set the attribute's distribution to "Your organisation only" as well; EdgeGuard sets it only on what it writes itself. To open the record again, put the old tag and distribution back.
@@ -184,6 +196,7 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 | Links | [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Levels of a link" | `link_tlp.py`, `link_compiler.py` |
 | Campaigns | [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), `Campaign` | `campaign_evidence.py` |
 | What MISP no longer holds | [RUNBOOK.md](RUNBOOK.md#what-misp-no-longer-holds) | `record_retraction.py` |
+| Logs | [RUNBOOK.md](RUNBOOK.md) | `neo4j_error_text.py`; `_loggable_sample`, `_loggable_answer` in `collectors/misp_writer.py` |
 | STIX markings | [RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md) | `stix_exporter.py` |
 
 ---
@@ -192,6 +205,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — New section "What the logs name".
 - 2026-12-27 — "What changes a level": an analyst's tag on a report record. "What the level affects": where a restricted report is still listed.
 - 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.
 - 2026-12-25 — Limits: a node outlives its last record.

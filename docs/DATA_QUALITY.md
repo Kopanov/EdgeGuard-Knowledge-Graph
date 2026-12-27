@@ -96,7 +96,7 @@ The full table, with the curated, campaign and MISP-attribute-tag labels: [KNOWL
 
 When an incoming confidence is lower than the stored one, `merge_node_with_source()` logs the decision as an audit trail:
 ```python
-logger.info(f"AUDIT: Keeping the higher confidence of {label}({key_str}): "
+logger.info(f"AUDIT: Keeping the higher confidence of {label}({node_uuid}): "
             f"existing={existing_conf} (source={existing_src}), new={confidence} (source={source_id})")
 ```
 A non-Indicator node keeps the higher confidence (max-wins). For an Indicator the existing value is `source_confidence`, the highest confidence a source gave, and its `confidence_score` follows the aging rule (`src/indicator_aging.py`).
@@ -128,10 +128,11 @@ At the end of a run, `build_relationships.py` reports the count and the average 
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The audit line names the node by its uuid.
 - 2026-12-25 — Indicators have one write method, `merge_indicators_batch`; the single-item `merge_indicator`, which nothing called, is removed.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-12-23 — Links to a sector: written by the link compiler from the source records.

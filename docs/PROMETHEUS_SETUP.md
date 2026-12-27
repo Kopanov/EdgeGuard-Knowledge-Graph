@@ -202,7 +202,7 @@ So one source can appear as `otx` in one panel and as `alienvault_otx` in anothe
 | `edgeguard_misp_attributes_dropped_total` | Counter | `reason` | MISP attributes the sync dropped while parsing or de-duplicating them, by reason: `missing_cve_id`, `missing_key`, `attack_id_invalid` (a `text` value that starts like an ATT&CK id but holds no valid one, such as a value a MISP Import Regexp rule rewrote; logged as `[ATTACK-VALUE]`) (no alert) |
 | `edgeguard_misp_unmapped_attribute_types_total` | Counter | `attr_type` | MISP attribute types outside EdgeGuard's mapping (no alert) |
 | `edgeguard_sync_feed_fact_values_dropped_total` | Counter | `source`, `reason` | List-source values of a MISP attribute's `TF_META` comment the MISP → Neo4j sync did not lift into the graph (`src/feed_facts.py`), by source and reason: `type`, `over_cap`, `list_capped`, `unexpected_source`, `inconsistent`; logged as `[FEED-FACT]` per event and in the run summary; MISP keeps the values (no alert, so no zero start) |
-| `edgeguard_misp_unmapped_source_tags_total` | Counter | `source_tag` | MISP `source:*` tags outside EdgeGuard's source mapping (no alert) |
+| `edgeguard_misp_unmapped_source_tags_total` | Counter | `source_tag` | MISP `source:*` tags outside EdgeGuard's source mapping (no alert). A tag of a restricted attribute counts under `<restricted>` |
 | `edgeguard_link_inputs_oversize_total` | Counter | `list` | `SOURCED_FROM` record or fact lists (`list` = `record_tlps` or `link_facts`) that a write of the MISP → Neo4j sync left above their bound: 4,096 entries, 1 MiB of text or one entry above 16 KiB; each edge and list counts once per run, however many writes touch it; the list is stored whole and the write succeeds; logged as `[LINK-INPUTS-OVERSIZE]` with the node's and the source's uuids (read by `EdgeGuardLinkInputsOversize`). A list above 512 entries is logged as `[LINK-INPUTS-LARGE]` and counted in the run summary (`link_inputs_large`) |
 
 ### Neo4j Metrics
@@ -883,10 +883,11 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `edgeguard_misp_unmapped_source_tags_total`: the tags of restricted attributes share one label.
 - 2026-12-25 — The dashboard has no panel or query on a metric nothing writes (`edgeguard_misp_attributes_total`, `edgeguard_dag_run_duration_seconds`); which targets are down by design.
 - 2026-12-25 — Source label values: the job `virustotal_enrich` is gone with the older VirusTotal module.
 - 2026-12-24 — Gauge `edgeguard_sync_events_untrusted_creator`; the example alert on impersonated events reads it (it read `edgeguard_source_truthful_creator_rejected_total`).

@@ -263,6 +263,24 @@ def _pulse_family_names(families: Any) -> List[str]:
 _MAX_LOGGED_PULSES_PER_NAME = 3
 
 
+def _dropped_names_for_log(names: Dict[str, List[str]], closed_pulses: Set[str], with_pulses: bool = True) -> str:
+    """The names of an ``[ACTOR-NAMES]`` line, each with the pulses that carried it (``_dropped_name_with_pulses``)
+    unless *with_pulses* is False.
+
+    2026-12-27: a name is given for the pulses of an open TLP level only. What a restricted pulse alone states is
+    not named: the line ends with the number of such names and the pulses' ids (a report's id may be logged)."""
+    open_names = {n: ids for n in sorted(names) if (ids := [p for p in names[n] if p not in closed_pulses])}
+    if with_pulses:
+        shown = [_dropped_name_with_pulses(name, ids) for name, ids in open_names.items()]
+    else:
+        shown = [", ".join(open_names)] if open_names else []
+    unnamed = [name for name, pulses in names.items() if all(p in closed_pulses for p in pulses)]
+    if unnamed:
+        pulses = sorted({p for name in unnamed for p in names[name]})
+        shown.append(f"{len(unnamed)} not named, of restricted pulses only: {_pulse_ids_for_log(pulses)}")
+    return "; ".join(shown)
+
+
 def _dropped_name_with_pulses(name: str, pulse_ids: List[str]) -> str:
     """``"north korea (2 pulses: p1, p2)"``: a name of an ``[ACTOR-NAMES]`` line (the country line, 2026-10-22;
     the not-actor line, 2026-11-05) with the number of pulses that carried it and the first
@@ -1710,7 +1728,8 @@ class OTXCollector:
             # 2026-10-18: adversary names a pulse also lists as its malware family, unknown to the
             # canonical reference (``_adversaries_not_named_as_pulse_families``), per run, and the
             # number of pulses that left one out.
-            adversaries_named_as_family: Set[str] = set()
+            # 2026-12-27: name -> the pulses that carried it, as below.
+            adversaries_named_as_family: Dict[str, List[str]] = {}
             pulses_naming_an_adversary_as_family = 0
             # 2026-10-22: country and state names and nationality adjectives the name hygiene dropped
             # from adversary fields (rule (c), ``dropped_geopolitical_names``), per run: name -> the
@@ -1723,6 +1742,8 @@ class OTXCollector:
             # number of such pulses. Logged once, below.
             not_actor_adversary_names: Dict[str, List[str]] = {}
             pulses_with_a_not_actor_adversary_name = 0
+            # 2026-12-27: the pulses of the run of no open TLP level: the lines below do not name what only they state.
+            closed_pulses: Set[str] = set()
 
             deferred: List[Dict] = []
             if baseline:
@@ -2072,13 +2093,16 @@ class OTXCollector:
                 # The pulse's tallies, now that all its items are built (see the adversary names above).
                 non_file_hashes += pulse_non_file_hashes
                 _pulse_id = str(pulse.get("id") or "?")
+                if not pulse_copies_allowed(pulse_tlp):
+                    closed_pulses.add(_pulse_id)
                 if _not_actors:
                     pulses_with_a_not_actor_adversary_name += 1
                     for _dropped in {n.lower() for n in _not_actors}:
                         not_actor_adversary_names.setdefault(_dropped, []).append(_pulse_id)
                 if _named_as_family:
-                    adversaries_named_as_family.update(n.lower() for n in _named_as_family)
                     pulses_naming_an_adversary_as_family += 1
+                    for _family in {n.lower() for n in _named_as_family}:
+                        adversaries_named_as_family.setdefault(_family, []).append(_pulse_id)
                 if _geopolitical_names:
                     pulses_with_a_geopolitical_adversary_name += 1
                     for _dropped in {n.lower() for n in _geopolitical_names}:
@@ -2143,7 +2167,7 @@ class OTXCollector:
                     "actors (they stay malware): %s",
                     len(adversaries_named_as_family),
                     pulses_naming_an_adversary_as_family,
-                    ", ".join(sorted(adversaries_named_as_family)),
+                    _dropped_names_for_log(adversaries_named_as_family, closed_pulses, with_pulses=False),
                 )
             if geopolitical_adversary_names:
                 logger.info(
@@ -2152,10 +2176,7 @@ class OTXCollector:
                     "group named after a country or an agency needs a qualified name): %s",
                     len(geopolitical_adversary_names),
                     pulses_with_a_geopolitical_adversary_name,
-                    "; ".join(
-                        _dropped_name_with_pulses(name, geopolitical_adversary_names[name])
-                        for name in sorted(geopolitical_adversary_names)
-                    ),
+                    _dropped_names_for_log(geopolitical_adversary_names, closed_pulses),
                 )
             if not_actor_adversary_names:
                 logger.info(
@@ -2163,10 +2184,7 @@ class OTXCollector:
                     "reference lists as no actors, dropped from the adversary field: %s",
                     len(not_actor_adversary_names),
                     pulses_with_a_not_actor_adversary_name,
-                    "; ".join(
-                        _dropped_name_with_pulses(name, not_actor_adversary_names[name])
-                        for name in sorted(not_actor_adversary_names)
-                    ),
+                    _dropped_names_for_log(not_actor_adversary_names, closed_pulses),
                 )
             if non_file_hashes:
                 logger.info(

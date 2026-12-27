@@ -320,13 +320,20 @@ class TestCvssVersionNvdWithdrew:
 class TestMalformedCvssPayload:
     """A CVSS payload of ``NVD_META`` is checked when the sync reads the attribute (2026-10): one that is not
     a JSON object counts as absent, and an entry that is not a property a CVSS sub-node can hold is dropped,
-    each with a WARNING naming the CVE. Without the check, ``_merge_cvss_node`` failed on such a payload, and
+    each with a WARNING naming the attribute. Without the check, ``_merge_cvss_node`` failed on such a payload, and
     since ``merge_cve`` counts a failed CVSS sub-write as an error, one attribute failed every sync until its
     MISP comment was edited (the sync: ``test_neo4j_write_results.py``). A number that is not finite
     (``Infinity``, ``-Infinity``, ``NaN``, ``1e309``) is dropped too, and a payload left without a base score
     counts as absent (2026-10-17, ``TestNonFiniteCvssNumbers``)."""
 
     KEY = "CVE-2025-7223__source:NVD"  # real hosted attribute; NVD gives CVSS 3.0 only
+
+    @property
+    def _ref(self) -> str:
+        """How the warning names the record (2026-12-27): its MISP attribute, never the CVE."""
+        from test_cve_description_source import attribute
+
+        return f"of attribute {attribute(self.KEY)['uuid'].lower()}"
 
     def _real_v30(self) -> dict:
         from test_cve_description_source import attribute
@@ -352,7 +359,7 @@ class TestMalformedCvssPayload:
         assert item["nvd_record"] is True, "still NVD's record: the version counts as absent"
         assert (item["cvss_score"], item["cvss_version"]) == (None, None)
         (line,) = warnings
-        assert f"NVD_META.cvss_v30_data of CVE-2025-7223 is a JSON {type(value).__name__}" in line
+        assert f"NVD_META.cvss_v30_data {self._ref} is a JSON {type(value).__name__}" in line
 
     def test_entries_that_are_not_properties_are_dropped(self, caplog):
         payload = {
@@ -369,10 +376,7 @@ class TestMalformedCvssPayload:
         expected = {k: v for k, v in self._real_v30().items() if k != "attack_complexity"}
         assert item["cvss_v30_data"] == expected
         (line,) = warnings
-        assert line.endswith(
-            "of CVE-2025-7223: entries that are not CVSS properties dropped: "
-            "'attack_complexity', 'bad key', 'big', 'refs', 'self', 'timeout', 'uuid'"
-        )
+        assert line.endswith(f"{self._ref}: entries that are not CVSS properties dropped: 7 other(s)")
 
     def test_a_name_ending_in_a_newline_is_dropped(self, caplog):
         """2026-11: the real payload with one name edited to end in a newline. The name check read ``$`` as the
@@ -383,19 +387,20 @@ class TestMalformedCvssPayload:
         item, warnings = self._read(caplog, cvss_v30_data=payload)
         assert item["cvss_v30_data"] == {k: v for k, v in real.items() if k != "base_severity"}
         (line,) = warnings
-        assert line.endswith("of CVE-2025-7223: entries that are not CVSS properties dropped: 'base_severity\\n'")
+        assert line.endswith(f"{self._ref}: entries that are not CVSS properties dropped: 1 other(s)")
         assert neo4j_client._prepare_cve_write(dict(item, cvss_v30_data=payload), "nvd") is None
 
     @pytest.mark.parametrize("base_score", [7.8, None])
     def test_a_dropped_name_cannot_start_a_log_line(self, caplog, base_score):
-        """2026-11-02: a dropped name is logged as its ``repr()``. Written raw, a name with a newline would start a
+        """A dropped name that is no CVSS score name is counted, not logged (2026-12-27; until then its ``repr()``).
+        Written raw, a name with a newline would start a
         second line in a plain-text log, one that the run summary's ``grep -F`` hint for ``[MERGE-REJECT]`` would
         print as a marker line. With and without a base score left, the warning stays one line."""
         forged = "x\n[MERGE-REJECT] Malware name='Spyware' is a placeholder sentinel"
         item, warnings = self._read(caplog, cvss_v30_data={**self._real_v30(), "base_score": base_score, forged: 1})
         (line,) = warnings
-        assert "\n" not in line and repr(forged[:40]) in line
-        assert line.startswith("[META] NVD_META.cvss_v30_data of CVE-2025-7223")
+        assert "\n" not in line and "MERGE-REJECT" not in line and "1 other(s)" in line
+        assert line.startswith(f"[META] NVD_META.cvss_v30_data {self._ref}")
 
     @pytest.mark.parametrize("base_score", [{"value": 7.8}, ["7.8"], None, ""])
     def test_a_payload_left_without_a_base_score_counts_as_absent(self, caplog, base_score):
@@ -407,9 +412,9 @@ class TestMalformedCvssPayload:
         assert (item["cvss_score"], item["cvss_version"]) == (None, None)
         (line,) = warnings
         # An empty string is no number, so it is dropped like a map or a list (2026-10-17, scores are finite numbers).
-        dropped = " (entries dropped: 'base_score')" if isinstance(base_score, (dict, list, str)) else ""
+        dropped = " (entries dropped: base_score)" if isinstance(base_score, (dict, list, str)) else ""
         assert line.endswith(
-            f"NVD_META.cvss_v30_data of CVE-2025-7223 has no base score{dropped} — the CVE is read without it"
+            f"NVD_META.cvss_v30_data {self._ref} has no base score{dropped} — the CVE is read without it"
         )
 
     def test_an_empty_payload_counts_as_absent_without_a_warning(self, caplog):
@@ -544,7 +549,8 @@ class TestNonFiniteCvssNumbers:
         assert item["cvss_v30_data"] == {k: v for k, v in v30.items() if k != field}
         assert (item["cvss_score"], item["cvss_version"]) == (7.8, "3.0"), "the base score still scores the CVE"
         (line,) = warnings
-        assert line.endswith(f"of CVE-2025-7223: entries that are not CVSS properties dropped: '{field}'")
+        assert line.endswith(f": entries that are not CVSS properties dropped: {field}")
+        assert "CVE-2025-7223" not in line
 
     @pytest.mark.parametrize("literal", NON_FINITE_LITERALS)
     def test_a_non_finite_base_score_leaves_the_payload_absent(self, caplog, literal):
@@ -552,10 +558,8 @@ class TestNonFiniteCvssNumbers:
         assert item["cvss_v30_data"] is None and item["nvd_record"] is True
         assert (item["cvss_score"], item["severity"], item["cvss_version"]) == (None, "UNKNOWN", None)
         (line,) = warnings
-        assert line.endswith(
-            "NVD_META.cvss_v30_data of CVE-2025-7223 has no base score (entries dropped: 'base_score') "
-            "— the CVE is read without it"
-        )
+        assert line.endswith(" has no base score (entries dropped: base_score) — the CVE is read without it")
+        assert line.startswith("[META] NVD_META.cvss_v30_data of attribute ") and "CVE-2025-7223" not in line
 
     @pytest.mark.parametrize("literal", NON_FINITE_LITERALS)
     def test_no_non_finite_number_reaches_the_cvss_write(self, caplog, literal):

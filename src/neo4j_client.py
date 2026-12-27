@@ -53,6 +53,7 @@ import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's 
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
 import link_records  # noqa: E402  — 2026-12-19 (S1b): the record entries of SOURCED_FROM (stdlib)
 import link_tlp  # noqa: E402  — 2026-11-29: the level model of feed links (stdlib at import)
+import neo4j_error_text  # noqa: E402  — 2026-12-27: a server error's text without the data it quotes (stdlib)
 import node_view  # noqa: E402  — 2026-12-24 (S5): which values a write may put on a node
 import relationship_provenance as _rel_prov  # noqa: E402  — 2026-11-29: the split and level fragments
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
@@ -103,6 +104,10 @@ except ImportError:  # pragma: no cover — embedding without src/ on sys.path
 
 
 # Configure logging
+# 2026-12-27: from here on a server error prints without the values the server quotes in it, in every log line, traceback
+# and Airflow task error of a process that uses this client.
+neo4j_error_text.install(neo4j_exceptions)
+
 logger = logging.getLogger(__name__)
 
 
@@ -414,13 +419,13 @@ def _execute_batch_with_retry(
             if not _is_retryable_neo4j_error(e):
                 # Non-retryable — log + emit permanent-failure counter + stop retrying.
                 logger.error(
-                    "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — non-retryable error %s: %s",
+                    "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — non-retryable error %s",
                     label,
                     source_id,
                     batch_len,
-                    type(e).__name__,
-                    e,
+                    _error_class(e),
                 )
+                logger.debug("[BATCH-PERMANENT-FAILURE] the server's text: %s", e)
                 _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
                 if raise_unreachable and _neo4j_unreachable(e):
                     raise
@@ -443,15 +448,14 @@ def _execute_batch_with_retry(
             time.sleep(delay)
     # Retries exhausted.
     logger.error(
-        "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — "
-        "transient error persisted after %d retries: %s: %s",
+        "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — transient error persisted after %d retries: %s",
         label,
         source_id,
         batch_len,
         max_retries,
-        type(last_exc).__name__ if last_exc else "UNKNOWN",
-        last_exc,
+        _error_class(last_exc),
     )
+    logger.debug("[BATCH-PERMANENT-FAILURE] the server's text: %s", last_exc)
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
     if raise_unreachable and last_exc is not None and _neo4j_unreachable(last_exc):
         raise last_exc
@@ -638,11 +642,22 @@ def apoc_iterate_failures(row) -> list:
 
     ``row`` is a ``neo4j.Record`` or a dict with the ``APOC_ITERATE_YIELD`` columns.
     Columns missing from the row (older callers, mocks) count as clean. ``errorMessages``
-    is a map ``{message: count}``, so the result is a list of strings, never the map.
+    is a map ``{message: count}``, so the result is a list of strings, never the map. A message
+    is given as ``neo4j_error_text.batch_error_text`` words it (2026-12-27: without the value it may quote).
     """
+
+    def shown(errors):
+        if not isinstance(errors, Mapping):
+            return [neo4j_error_text.batch_error_text(e) for e in errors]
+        counts: Dict[str, int] = {}
+        for message, times in errors.items():
+            text = neo4j_error_text.batch_error_text(message)
+            counts[text] = counts.get(text, 0) + (times or 0)
+        return counts
+
     failures = []
     if row.get("errorMessages"):
-        failures.append(f"errorMessages={row['errorMessages']}")
+        failures.append(f"errorMessages={shown(row['errorMessages'])}")
     if row.get("failedBatches"):
         failures.append(f"failedBatches={row['failedBatches']}")
     if row.get("failedOperations"):
@@ -652,7 +667,7 @@ def apoc_iterate_failures(row) -> list:
     for column in ("batch", "operations"):
         errors = (row.get(column) or {}).get("errors")
         if errors:
-            failures.append(f"{column}.errors={errors}")
+            failures.append(f"{column}.errors={shown(errors)}")
     return failures
 
 
@@ -1449,17 +1464,24 @@ def _link_input_sizes_return(rel_var: str) -> str:
             _bytes AS bytes, _largest AS largest"""
 
 
-# Node keys that are public ids (a CVE id, an ATT&CK id), which a log line may print; any other key (a name, a value)
-# is printed as the node's uuid (2026-12-19, S1b, build spec B3 rule 6).
-_PUBLIC_ID_KEYS = frozenset({"cve_id", "mitre_id"})
-
-
 def _log_node_key(label: str, key_props: Mapping[str, Any]) -> str:
-    """How a log line names a node (B3 rule 6): ``cve_id=<id>`` / ``mitre_id=<id>`` for a node keyed by a public id,
-    else its uuid, never a name or a value whose tlp may not be open."""
-    if key_props and set(key_props) <= _PUBLIC_ID_KEYS:
-        return ", ".join(f"{k}={v}" for k, v in key_props.items())
+    """How a log line names a node (B3 rule 6): its uuid, never its key. 2026-12-27: a CVE and an ATT&CK object too.
+    Their ids are public, but the line names the feed as well, so it said that a record of any level names the id."""
     return compute_node_uuid(label, dict(key_props))
+
+
+def _log_cve(cve_id: Any) -> str:
+    """How a log line names a CVE node: its uuid (``_log_node_key``)."""
+    return _log_node_key("CVE", {"cve_id": cve_id})
+
+
+def _error_class(exc: Optional[BaseException]) -> str:
+    """How a log line at INFO or above names a database error (2026-12-27, B3 rule 6): its class and code, never its
+    text, in which the server may quote a value of the record it refused. The text goes to a DEBUG line."""
+    if exc is None:
+        return "UNKNOWN"
+    code = getattr(exc, "code", "")
+    return f"{type(exc).__name__}{f' [{code}]' if code else ''}"
 
 
 def _cypher_order(value: Any) -> bytes:
@@ -2242,16 +2264,16 @@ def retry_with_backoff(max_retries: int = MAX_RETRIES, base_delay: float = RETRY
                         if attempt >= max_retries:
                             break  # exhausted all retries
                         delay = base_delay * (2**attempt)
-                        code = getattr(e, "code", "")
                         logger.warning(
                             f"{func.__name__} failed (attempt {attempt + 1}/{max_retries + 1}): "
-                            f"{type(e).__name__}{f' [{code}]' if code else ''}: {e}. "
-                            f"Retrying in {delay}s..."
+                            f"{_error_class(e)}. Retrying in {delay}s..."
                         )
+                        logger.debug("%s: the server's text: %s", func.__name__, e)
                         time.sleep(delay)
                         continue
                     # Non-retryable.
-                    logger.error(f"{func.__name__} failed with non-retryable error: {type(e).__name__}: {e}")
+                    logger.error(f"{func.__name__} failed with non-retryable error: {_error_class(e)}")
+                    logger.debug("%s: the server's text: %s", func.__name__, e)
                     raise
 
             logger.error(f"{func.__name__} failed after {max_retries + 1} attempts")
@@ -2562,10 +2584,12 @@ def _cve_sub_write_failed(exc: Exception, what: str) -> bool:
     method's ``@retry_with_backoff`` retries it and raises it once the retries are spent, as for
     ``merge_node_with_source``; a terminal error is logged at ERROR and returned as False, which
     ``merge_cve`` returns, so the sync counts the CVE as an error. Until 2026-10 these writes logged
-    every error at WARNING, retryable ones included, and the CVE counted as synced."""
+    every error at WARNING, retryable ones included, and the CVE counted as synced. *what* names the CVE node by its
+    uuid (``_log_node_key``)."""
     if _is_retryable_neo4j_error(exc):
         raise exc
-    logger.error("%s (terminal): %s: %s", what, type(exc).__name__, exc)
+    logger.error("%s (terminal): %s", what, _error_class(exc))
+    logger.debug("%s: the server's text: %s", what, exc)
     return False
 
 
@@ -4093,9 +4117,7 @@ class Neo4jClient:
             if _is_retryable_neo4j_error(e):
                 code = getattr(e, "code", "")
                 logger.warning(
-                    "Neo4j DatabaseError classified as retryable (code=%r); re-raising for retry decorator. Error: %s",
-                    code,
-                    e,
+                    "Neo4j DatabaseError classified as retryable (code=%r); re-raising for retry decorator.", code
                 )
                 raise
             logger.error(f"Neo4j database error (terminal): {type(e).__name__}: {e}")
@@ -4473,12 +4495,15 @@ class Neo4jClient:
                     # 2026-11-28: an error, not a success. ``IF NOT EXISTS`` makes an existing constraint a no-op;
                     # a DatabaseError is a constraint Neo4j could not build (``ConstraintCreationFailed``: nodes
                     # that break it), so the key is missing until the data is fixed.
-                    logger.warning("[SCHEMA] constraint not created: %s (%s: %s)", constraint[:90], type(e).__name__, e)
+                    # 2026-12-27: not the server's text, which quotes the key value two nodes share.
+                    logger.warning("[SCHEMA] constraint not created: %s (%s)", constraint[:90], _error_class(e))
+                    logger.debug("[SCHEMA] the server's text: %s", e)
                     error_count += 1
                 except Exception as e:
                     if _neo4j_unreachable(e):
                         raise  # let @retry_with_backoff try again: every statement is IF NOT EXISTS
-                    logger.warning(f"Constraint error: {e}")
+                    logger.warning("Constraint error: %s (%s)", constraint[:90], _error_class(e))
+                    logger.debug("[SCHEMA] the server's text: %s", e)
                     error_count += 1
 
         logger.info(f"Constraints: {success_count} succeeded, {error_count} failed")
@@ -6053,7 +6078,7 @@ class Neo4jClient:
                 ).consume()
             return True
         except Exception as e:
-            return _cve_sub_write_failed(e, f"Failed to replace the NVD data of CVE {cve_id}")
+            return _cve_sub_write_failed(e, f"Failed to replace the NVD data of CVE {_log_cve(cve_id)}")
 
     @retry_with_backoff(max_retries=3)
     def _replace_kev_only_cve_data(self, cve_id: str, data: Dict) -> bool:
@@ -6077,7 +6102,7 @@ class Neo4jClient:
                 ).consume()
             return True
         except Exception as e:
-            return _cve_sub_write_failed(e, f"Failed to replace the KEV data of CVE {cve_id}")
+            return _cve_sub_write_failed(e, f"Failed to replace the KEV data of CVE {_log_cve(cve_id)}")
 
     @retry_with_backoff(max_retries=3)
     def _replace_cve_cwe_names(self, cve_id: str, data: Dict) -> bool:
@@ -6093,7 +6118,7 @@ class Neo4jClient:
                 session.run(_cve_cwe_names_statement(_statement_param), **row, timeout=NEO4J_READ_TIMEOUT).consume()
             return True
         except Exception as e:
-            return _cve_sub_write_failed(e, f"Failed to write the CWE names of CVE {cve_id}")
+            return _cve_sub_write_failed(e, f"Failed to write the CWE names of CVE {_log_cve(cve_id)}")
 
     @retry_with_backoff(max_retries=3)
     def _set_cve_score_from_cvss(self, cve_id: str) -> bool:
@@ -6115,7 +6140,7 @@ class Neo4jClient:
                 session.run(_CVE_SCORE_FROM_CVSS_QUERY, cve_id=cve_id, timeout=NEO4J_READ_TIMEOUT).consume()
             return True
         except Exception as e:
-            return _cve_sub_write_failed(e, f"Failed to set the CVSS score of CVE {cve_id}")
+            return _cve_sub_write_failed(e, f"Failed to set the CVSS score of CVE {_log_cve(cve_id)}")
 
     @retry_with_backoff(max_retries=3)
     def _merge_cvss_node(
@@ -6215,7 +6240,7 @@ class Neo4jClient:
             )
             return True
         except Exception as e:
-            return _cve_sub_write_failed(e, f"Failed to merge {label} for CVE {cve_id}")
+            return _cve_sub_write_failed(e, f"Failed to merge {label} for CVE {_log_cve(cve_id)}")
 
     def merge_cves_batch(
         self,
@@ -6247,7 +6272,8 @@ class Neo4jClient:
         ``merge_cve``, so each gets the result and the log lines it always got; the batch is logged as
         ``[CVE-BATCH-FALLBACK]`` and counted in ``edgeguard_neo4j_cve_batch_fallback_total``.
 
-        ``on_unbatched`` (2026-11-28) is called with the CVE id of each record ``_prepare_cve_write`` cannot batch
+        ``on_unbatched`` (2026-11-28) is called with the MISP attribute uuid (2026-12-27; without one the CVE node's
+        uuid: both may be logged, a CVE id may not) of each record ``_prepare_cve_write`` cannot batch
         (it returns None or raises), which ``merge_cve`` then writes alone at the per-record rate: a code defect for
         a record the sync built (the sync's ``cve_unbatched_records``). A record without a resolvable CVE id is not
         reported: ``merge_cve`` refuses it and logs it as before.
@@ -6291,7 +6317,7 @@ class Neo4jClient:
                     except Exception:  # noqa: BLE001 - merge_cve meets it and answers for it
                         unbatched_id = None
                     if unbatched_id:
-                        on_unbatched(str(unbatched_id))
+                        on_unbatched(str(data.get("misp_attribute_id") or _log_cve(unbatched_id)))
                 flush()
                 write_one(index)
                 continue
@@ -6323,11 +6349,10 @@ class Neo4jClient:
         except Exception as exc:  # noqa: BLE001 - nothing of the batch was written; merge_cve writes each
             if self.is_reachable():
                 logger.warning(
-                    "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s: %s) — nothing of it was "
+                    "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s) — nothing of it was "
                     "written; writing them one at a time",
                     len(batch),
-                    type(exc).__name__,
-                    exc,
+                    _error_class(exc),
                 )
                 _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
                 if on_fallback is not None:
@@ -6352,7 +6377,7 @@ class Neo4jClient:
                 )
             record = existing.get(prepared["cve_id"])
             if record is not None:
-                key_str = f"cve_id={prepared['cve_id']}"
+                key_str = _log_cve(prepared["cve_id"])
                 existing_conf = record.get("existing_confidence")
                 if existing_conf is not None and prepared["confidence"] < existing_conf:
                     logger.info(
@@ -6638,10 +6663,10 @@ class Neo4jClient:
         mitre_id = nonempty_graph_string(raw)
         if mitre_id is None:
             logger.warning(
-                "[MERGE-REJECT] %s MERGE refused: mitre_id=%r (None / empty / whitespace-only). name=%r",
+                "[MERGE-REJECT] %s MERGE refused: mitre_id=%r (None / empty / whitespace-only). attribute=%s",
                 label,
                 raw,
-                data.get("name"),
+                data.get("misp_attribute_id") or "?",
             )
             return None
         # PR-N16 Fix #2: canonicalize to uppercase — matches both the
@@ -7192,7 +7217,8 @@ class Neo4jClient:
                 # preserve the invariant that one bad batch doesn't
                 # crash the whole sync; ALSO emit the permanent-failure
                 # counter so the operator sees it.
-                logger.error(f"Batch merge error (outer): {type(e).__name__}: {e}")
+                logger.error("Batch merge error (outer): %s", _error_class(e))
+                logger.debug("Batch merge error (outer): %s", e)
                 _emit_batch_permanent_failure(label="Indicator", source_id=source_id, reason="non_retryable")
                 error_count += len(batch) - refused
 

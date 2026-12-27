@@ -587,7 +587,8 @@ class TestUnbatchedRecords:
     def test_on_unbatched_names_each_record_the_batch_cannot_take(self, bolt, monkeypatch):
         server, client = bolt()
         named: List[str] = []
-        bad_payload = _cve(2, cvss_v31_data="9.8")  # a payload that is no object: refused
+        attribute = "5d7c3b0e-3d6b-4c39-9a51-0f3b2f6b1002"
+        bad_payload = _cve(2, cvss_v31_data="9.8", misp_attribute_id=attribute)  # a payload that is no object: refused
         reserved = _cve(3, cvss_v31_data={"base_score": 9.8, "scored_by": "x@example.org"})  # a reserved name
         no_id = {"type": "vulnerability", "tag": "nvd"}
         real_prepare = nc._prepare_cve_write
@@ -601,7 +602,9 @@ class TestUnbatchedRecords:
         results = client.merge_cves_batch(
             _records(_cve(1), bad_payload, reserved, _cve(4), no_id, _cve(5)), on_unbatched=named.append
         )
-        assert named == ["CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"]
+        # by the record's MISP attribute, else by the CVE node's uuid (2026-12-27): the sync logs what it gets
+        nodes = [nc.compute_node_uuid("CVE", {"cve_id": f"CVE-2026-{n}"}) for n in (1003, 1004)]
+        assert named == [attribute, *nodes]
         # merge_cve answers for each as it always did: its CVSS write fails on the payload that is no object.
         assert results == [True, False, True, True, False, True]
         assert count(server.runs, SINGLE_NODE) == 3, "the three written alone"
@@ -622,7 +625,9 @@ class TestUnbatchedRecords:
         assert (
             sync._merge_cves([_cve(1), _cve(2, cvss_v31_data=reserved), _cve(3, cvss_v31_data=reserved)]) == [True] * 3
         )
-        assert sync.stats["cve_unbatched_records"] == 2 and sync.stats["cve_unbatched_first"] == "CVE-2026-1002"
+        assert sync.stats["cve_unbatched_records"] == 2 and sync.stats["cve_unbatched_first"] == (
+            nc.compute_node_uuid("CVE", {"cve_id": "CVE-2026-1002"})
+        )
 
 
 class TestRetryAndFallback:
@@ -811,8 +816,10 @@ class TestTheSyncWritesCvesInBatches:
         """``_merge_cves`` returns the exception merge_cve raised for a CVE (2026-11); each loop raises it again where
         it counts and logs an error, so it is never counted as synced (an exception object is truthy). The other CVEs
         of the chunk are counted as before: True synced, False an error with [MERGE-RETURNED-FALSE]."""
-        rich = [_cve(1), _cve(2), _cve(3)]
-        plain = [{k: v for k, v in _cve(n).items() if k != "cvss_v31_data"} for n in (4, 5, 6)]
+        rich = [_cve(n, misp_attribute_id=f"a-{n}") for n in (1, 2, 3)]
+        plain = [
+            {k: v for k, v in _cve(n, misp_attribute_id=f"a-{n}").items() if k != "cvss_v31_data"} for n in (4, 5, 6)
+        ]
         neo4j = MagicMock()
         neo4j.merge_cves_batch.side_effect = [
             [True, False, nc.neo4j_exceptions.TransientError("rich lock")],
@@ -823,16 +830,17 @@ class TestTheSyncWritesCvesInBatches:
             assert sync._sync_to_neo4j_chunk(rich + plain) == (2, 4)
         assert sync.stats["vulnerabilities_synced"] == 2
         messages = [r.getMessage() for r in caplog.records]
-        assert [m for m in messages if m.startswith("merge_cve error for")] == [
-            "merge_cve error for CVE-2026-1003: rich lock"
+        assert [m for m in messages if m.startswith("merge_cve error")] == [
+            "merge_cve error (attribute=a-3): TransientError"
         ]
         assert [m for m in messages if "Error syncing plain CVE" in m] == [
-            "[WARN] Error syncing plain CVE (CVE-2026-1005): TransientError: plain lock"
+            "[WARN] Error syncing plain CVE (attribute=a-5): TransientError"
         ]
         assert [m.split(" source=")[0] for m in messages if "[MERGE-RETURNED-FALSE]" in m] == [
-            "[MERGE-RETURNED-FALSE] rich CVE CVE-2026-1002",
-            "[MERGE-RETURNED-FALSE] plain CVE CVE-2026-1006",
+            "[MERGE-RETURNED-FALSE] rich CVE (attribute=a-2)",
+            "[MERGE-RETURNED-FALSE] plain CVE (attribute=a-6)",
         ]
+        assert "CVE-2026-" not in " ".join(messages), "2026-12-27: no line names a CVE (B3 rule 6)"
 
     def test_a_client_with_the_wrong_number_of_results_fails_the_chunk(self):
         neo4j = MagicMock()
@@ -908,12 +916,12 @@ class TestTheRunSummaryReportsFallbacks:
 
     def test_unbatched_records_are_a_warning_in_the_run_summary(self, run_sync, caplog):
         """2026-11-28: a record the batch could not take is a code defect; the summary names the count and the first
-        CVE (here as if the run had met two), and a run without one prints no such line."""
+        record's attribute (here as if the run had met two), and a run without one prints no such line."""
         with caplog.at_level(logging.INFO):
-            run_sync(stats={"cve_unbatched_records": 2, "cve_unbatched_first": "CVE-2026-1002"})
+            run_sync(stats={"cve_unbatched_records": 2, "cve_unbatched_first": "a-2"})
         (line,) = [r for r in caplog.records if r.getMessage().startswith("[CVE-UNBATCHED]")]
         assert line.levelno == logging.WARNING and "2 CVE record(s)" in line.getMessage()
-        assert "first: CVE-2026-1002" in line.getMessage()
+        assert "first attribute: a-2" in line.getMessage()
         caplog.clear()
         with caplog.at_level(logging.INFO):
             sync, ok, _outcomes = run_sync()
@@ -922,17 +930,17 @@ class TestTheRunSummaryReportsFallbacks:
 
     def test_values_a_bound_left_out_are_one_info_line(self, run_sync, caplog):
         """2026-11-28 (PR13-3.8): the source facts a bound left out (counted at parse, ``_count_cve_source_skips``)
-        are one INFO line per run with the count and the first CVE per field, ids and counts only; event 138's records
+        are one INFO line per run with the count and the first attribute per field, ids and counts only; event 138's records
         are within every bound, so a run without such values counts nothing and prints no such line."""
         skipped = {
             "cve_source_values_skipped": {"reference_urls": 7, "exploit_urls": 1},
-            "cve_source_values_skipped_first": {"reference_urls": "CVE-2026-6785", "exploit_urls": "CVE-2026-1001"},
+            "cve_source_values_skipped_first": {"reference_urls": "a-1", "exploit_urls": "a-2"},
         }
         with caplog.at_level(logging.INFO):
             run_sync(stats=skipped)
         (line,) = [r for r in caplog.records if r.getMessage().startswith("[CVE-SOURCE-FACTS]")]
         assert line.levelno == logging.INFO
-        assert line.getMessage().endswith("exploit_urls: 1 (CVE-2026-1001), reference_urls: 7 (CVE-2026-6785)")
+        assert line.getMessage().endswith("exploit_urls: 1 (a-2), reference_urls: 7 (a-1)")
         caplog.clear()
         with caplog.at_level(logging.INFO):
             sync, ok, _outcomes = run_sync()
@@ -1072,7 +1080,7 @@ class TestTheRunSummaryReportsFallbacks:
         ]
         lines["BATCH-PERMANENT-FAILURE"] = [
             log_line(
-                "[BATCH-PERMANENT-FAILURE] label=Indicator source=threatfox batch_len=3 — non-retryable error TypeError: example",
+                "[BATCH-PERMANENT-FAILURE] label=Indicator source=threatfox batch_len=3 — non-retryable error TypeError",
                 "error",
                 "neo4j_client",
             )

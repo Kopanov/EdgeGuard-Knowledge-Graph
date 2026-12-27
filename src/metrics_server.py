@@ -1474,7 +1474,8 @@ def record_misp_unmapped_source_tag(source_tag: str, count: int = 1):
     """Record a MISP ``source:*`` tag that ``SOURCE_MAPPING`` does not recognize.
 
     See MISP_UNMAPPED_SOURCE_TAGS — the attribute falls back to source_id
-    ``misp``; this surfaces how often that happens and for which tag.
+    ``misp``; this surfaces how often that happens and for which tag. The sync gives
+    ``<restricted>`` for the tag of an attribute that is not open (2026-12-27).
     """
     safe = (source_tag or "<empty>").replace('"', "")[:80]
     MISP_UNMAPPED_SOURCE_TAGS.labels(source_tag=safe).inc(count)

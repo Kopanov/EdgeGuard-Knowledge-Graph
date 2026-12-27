@@ -1184,7 +1184,8 @@ def _curated_claim_rows(
             subject_type,
             evt_id,
             len(translated),
-            ", ".join(sorted(set(translated))[:10]),
+            # 2026-12-27: which techniques the claims name is said for an open package only.
+            ", ".join(sorted(set(translated))[:10]) if link_tlp.is_open(tlp) else "ids not named: a restricted package",
         )
     if unregistered:
         logger.warning(
@@ -1886,7 +1887,16 @@ def _finite_cvss_score(entry: Any) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def _meta_cvss_payload(meta: Dict[str, Any], key: str, cve_id: str) -> Optional[Dict[str, Any]]:
+def _dropped_entries_for_log(names: List[Any]) -> str:
+    """The dropped entries of a CVSS payload for a log line: the CVSS score names, and the others as their number.
+    2026-12-27: another name is free text of the attribute's comment: it may be restricted, and one with a newline
+    could start a forged marker line."""
+    known = sorted({name for name in names if name in _CVSS_SCORE_KEYS})
+    others = len(names) - len(known)
+    return ", ".join([*known, *([f"{others} other(s)"] if others else [])])
+
+
+def _meta_cvss_payload(meta: Dict[str, Any], key: str, attr_uuid: str) -> Optional[Dict[str, Any]]:
     """``meta[key]``, a CVSS payload of ``NVD_META`` (``cvss_v31_data`` …), as a CVSS sub-node can hold it;
     None when it is absent or not a JSON object (2026-10).
 
@@ -1898,9 +1908,9 @@ def _meta_cvss_payload(meta: Dict[str, Any], key: str, cve_id: str) -> Optional[
     that is not an object counts as absent, so the record has no CVSS of that version (an NVD record then
     removes the sub-node only NVD asserted, as a rebuild from the same record gives), and an entry that is
     not a property, or has a name the writer keeps for itself (``CVSS_PAYLOAD_RESERVED_NAMES``: the sub-node's
-    ``uuid``, ``timeout`` …), is dropped; both are logged with the CVE, each dropped name as its ``repr()``
-    (2026-11-02: written raw, a name such as ``"x\\n[MERGE-REJECT] …"`` would start a second, forged marker
-    line in a plain-text log). The payloads the collectors write pass unchanged.
+    ``uuid``, ``timeout`` …), is dropped; both are logged with the attribute's uuid (*attr_uuid*), the dropped
+    entries by ``_dropped_entries_for_log`` (2026-12-27: neither the CVE nor free text of the comment, which may be
+    restricted). The payloads the collectors write pass unchanged.
 
     A number that is not finite (``Infinity``, ``-Infinity``, ``NaN`` or ``1e309`` in the JSON, which
     ``json.loads`` reads as such floats) is dropped as well, as a missing value (2026-10-17): the sub-node
@@ -1915,9 +1925,9 @@ def _meta_cvss_payload(meta: Dict[str, Any], key: str, cve_id: str) -> Optional[
         return None
     if not isinstance(value, dict):
         logger.warning(
-            "[META] NVD_META.%s of %s is a JSON %s, not an object — the CVE is read without it",
+            "[META] NVD_META.%s of attribute %s is a JSON %s, not an object — the CVE is read without it",
             key,
-            cve_id,
+            attr_uuid,
             type(value).__name__,
         )
         return None
@@ -1943,21 +1953,21 @@ def _meta_cvss_payload(meta: Dict[str, Any], key: str, cve_id: str) -> Optional[
         if valid_name and valid_value:
             payload[name] = entry
         else:
-            dropped.append(repr(str(name)[:40]))
+            dropped.append(name)
     if (payload or dropped) and payload.get("base_score") in (None, ""):
         logger.warning(
-            "[META] NVD_META.%s of %s has no base score%s — the CVE is read without it",
+            "[META] NVD_META.%s of attribute %s has no base score%s — the CVE is read without it",
             key,
-            cve_id,
-            f" (entries dropped: {', '.join(sorted(dropped))})" if dropped else "",
+            attr_uuid,
+            f" (entries dropped: {_dropped_entries_for_log(dropped)})" if dropped else "",
         )
         return None
     if dropped:
         logger.warning(
-            "[META] NVD_META.%s of %s: entries that are not CVSS properties dropped: %s",
+            "[META] NVD_META.%s of attribute %s: entries that are not CVSS properties dropped: %s",
             key,
-            cve_id,
-            ", ".join(sorted(dropped)),
+            attr_uuid,
+            _dropped_entries_for_log(dropped),
         )
     return payload or None
 
@@ -2880,7 +2890,8 @@ class MISPToNeo4jSync:
                 record_misp_fetch_fallback("pymisp", "hard_error")
                 raise
             except Exception as e:
-                logger.error(f"PyMISP error: {e}, falling back to requests restSearch")
+                # 2026-12-27: the error's class only; PyMISP's text quotes MISP's whole answer.
+                logger.error(f"PyMISP error: {type(e).__name__}, falling back to requests restSearch")
                 # PR-N31: PyMISP failed with a non-sentinel exception — counts
                 # as fallback-engaged on the requests path now. Pre-fix this
                 # path silently fell through; the metric makes the cascade
@@ -3194,7 +3205,8 @@ class MISPToNeo4jSync:
                     logger.warning(f"Event {event_id} not returned by PyMISP — trying REST /events/view")
 
             except Exception as e:
-                logger.error(f"PyMISP error for event {event_id}: {e}, falling back to requests")
+                # 2026-12-27: the error's class only; PyMISP's text quotes MISP's whole answer (every attribute).
+                logger.error(f"PyMISP error for event {event_id}: {type(e).__name__}, falling back to requests")
 
             response = self.session.get(
                 f"{self.misp_url}/events/{event_id}",
@@ -3521,8 +3533,10 @@ class MISPToNeo4jSync:
     # Prometheus label value; later names collapse to ``<other>`` so a
     # hostile or misconfigured MISP peer cannot inflate label cardinality.
     _UNMAPPED_SOURCE_TAG_LABEL_CAP = 50
+    # 2026-12-27: what the log line and the metric say in place of the ``source:*`` tag of a restricted attribute.
+    _RESTRICTED_SOURCE_TAG = "<restricted>"
 
-    def extract_source_from_tags(self, tags: List[Dict]) -> str:
+    def extract_source_from_tags(self, tags: List[Dict], event_tags: Any = None) -> str:
         """Extract source_id from MISP tags.
 
         A ``source:<name>`` tag whose name is not in ``SOURCE_MAPPING`` (for
@@ -3530,7 +3544,9 @@ class MISPToNeo4jSync:
         from the framework) falls back to ``"misp"``. The fallback is
         logged once per distinct name per sync instance and counted in
         ``edgeguard_misp_unmapped_source_tags_total``, so the attribute is
-        still ingested while the unmapped provenance stays visible.
+        still ingested while the unmapped provenance stays visible. The tag's
+        name is given only when the strictest ``tlp:`` tag of the attribute and
+        its event (*event_tags*) is open.
         """
         tags = normalize_misp_tag_list(tags)
         for tag in tags:
@@ -3541,7 +3557,15 @@ class MISPToNeo4jSync:
                 source_name = tag_name.replace("source:", "")
                 mapped = self.SOURCE_MAPPING.get(source_name)
                 if mapped is None:
-                    self._note_unmapped_source_tag(source_name)
+                    names = [t.get("name") for t in [*tags, *normalize_misp_tag_list(event_tags or [])]]
+                    level = report_records.most_restrictive_tlp_tag(names)
+                    if level is None:
+                        from config import EDGEGUARD_DEFAULT_TLP
+
+                        level = EDGEGUARD_DEFAULT_TLP
+                    self._note_unmapped_source_tag(
+                        source_name if link_tlp.is_open(level) else self._RESTRICTED_SOURCE_TAG
+                    )
                     return "misp"
                 return mapped
 
@@ -3882,7 +3906,7 @@ class MISPToNeo4jSync:
             ", ".join(uuids[:3]) or "-",
         )
 
-    def _skip_unreadable_attack_value(self, value: str, attr_uuid: str, event_info: Dict) -> None:
+    def _skip_unreadable_attack_value(self, attr_uuid: str, event_info: Dict) -> None:
         """Log and count a ``text`` value that starts like an ATT&CK id but holds no valid one (2026-10-20).
 
         ``stats["attack_values_skipped"]`` and ``edgeguard_misp_attributes_dropped_total{reason=
@@ -3890,13 +3914,12 @@ class MISPToNeo4jSync:
         the run.
         """
         logger.warning(
-            "[ATTACK-VALUE] Skipped MISP text attribute %s (event %s): %r starts like an ATT&CK entry but "
+            "[ATTACK-VALUE] Skipped MISP text attribute %s (event %s): its value starts like an ATT&CK entry but "
             "holds no valid ATT&CK id (technique T1234 or T1234.123, tactic TA1234, software S1234, then "
             "' - ' or ': ' and the name). A MISP Import Regexp rule may have rewritten it; no node is "
             "created from it.",
             attr_uuid or "?",
             event_info.get("id", "?"),
-            value[:200],
         )
         stats = getattr(self, "stats", None)
         if isinstance(stats, dict):
@@ -4051,10 +4074,10 @@ class MISPToNeo4jSync:
         if attr_type == "text" and looks_like_attack_value(value):
             attack_value = parse_attack_value(value)
             if attack_value is None:
-                self._skip_unreadable_attack_value(value, attr_misp_uuid, event_info)
+                self._skip_unreadable_attack_value(attr_misp_uuid, event_info)
                 return None
 
-        source_id = self.extract_source_from_tags(tags)
+        source_id = self.extract_source_from_tags(tags, event_info.get("Tag", []))
 
         # Zone resolution with priority layers:
         #   1. Attribute has its own specific zone tags → use those exclusively (most precise)
@@ -4109,7 +4132,9 @@ class MISPToNeo4jSync:
                 try:
                     nvd_meta = json.loads(raw_comment[len("NVD_META:") :])
                 except ValueError:
-                    logger.warning(f"Failed to parse NVD_META for {cve_id}; reading the CVE without it")
+                    logger.warning(
+                        "Failed to parse NVD_META of attribute %s; reading the CVE without it", attr_misp_uuid
+                    )
                 if not isinstance(nvd_meta, dict):
                     nvd_meta = {}
             # 2026-10: each CVSS payload as a CVSS sub-node can hold it, before anything reads it
@@ -4117,7 +4142,7 @@ class MISPToNeo4jSync:
             # as an error, on every sync.
             for _cvss in CVSS_VERSIONS:
                 if _cvss.payload_key in nvd_meta:
-                    nvd_meta[_cvss.payload_key] = _meta_cvss_payload(nvd_meta, _cvss.payload_key, cve_id)
+                    nvd_meta[_cvss.payload_key] = _meta_cvss_payload(nvd_meta, _cvss.payload_key, attr_misp_uuid)
 
             # 2026-10: score and severity come only from the CVSS payloads in NVD_META, in the
             # order v3.1 → v3.0 → v2 → v4.0 (``cvss_selection.select_cvss``, which applies the
@@ -4139,9 +4164,9 @@ class MISPToNeo4jSync:
                 # PR-N14: a source claimed a non-finite or out-of-range score (``"1e309"`` from a
                 # compromised MISP peer); it is skipped, never stored.
                 logger.warning(
-                    "CVSS base_score rejected by clamp for %s (%r) — skipped. Compromised feed?",
-                    value,
-                    _rejected_scores,
+                    "CVSS base_score rejected by clamp for attribute %s (%s) — skipped. Compromised feed?",
+                    attr_misp_uuid,
+                    ", ".join(sorted(_rejected_scores)),
                 )
             # 2026-10: the attack vector of the CVSS payload that gives the score, in NVD's words, and
             # None without CVSS (``cvss_selection.cvss_attack_vector``). NVD_META's own
@@ -4300,7 +4325,7 @@ class MISPToNeo4jSync:
                 cve_source_facts.merge_skipped(skipped, _skipped)
                 item.update(kev_facts)
             if skipped:
-                self._count_cve_source_skips(cve_id, skipped)
+                self._count_cve_source_skips(attr_misp_uuid, skipped)
             for _meta_key in ("advisory_ids", "ics_sectors"):
                 _values = _meta_list(nvd_meta, _meta_key)
                 if _values:
@@ -4353,7 +4378,7 @@ class MISPToNeo4jSync:
                     # 2026-11-06: one name the hygiene rewrites ("black owl (bo team", written before it
                     # balanced parentheses) is no composite.
                     _reason = "not a clean name — cleaned at collection"
-                logger.info("Skipping threat-actor attribute %r: %s", actor_name[:80], _reason)
+                logger.info("Skipping threat-actor attribute %s: %s", attr_misp_uuid, _reason)
                 return None
             # 2026-11-05: nor must a name the canonical threat-actor reference lists as no actor (its
             # ``not_actors``: a technique, malware, a kit, a hosting network, a forum, a company or a campaign
@@ -4363,8 +4388,8 @@ class MISPToNeo4jSync:
             # Compared as the hygiene compares (the cleaned, whitespace-collapsed name), as the OTX collector does.
             if self._report_actor_reference().is_not_actor(_cleaned_names[0]):
                 logger.info(
-                    "Skipping threat-actor attribute %r: the canonical threat-actor reference lists it as no actor",
-                    actor_name[:80],
+                    "Skipping threat-actor attribute %s: the canonical threat-actor reference lists its name as no actor",
+                    attr_misp_uuid,
                 )
                 return None
 
@@ -4420,7 +4445,8 @@ class MISPToNeo4jSync:
                         uses_techniques = _scalar_strings(parsed)
                 except (ValueError, IndexError):
                     logger.warning(
-                        "Unreadable MITRE_USES_TECHNIQUES block for actor %r — no techniques taken", actor_name
+                        "Unreadable MITRE_USES_TECHNIQUES block of actor attribute %s — no techniques taken",
+                        attr_misp_uuid,
                     )
 
             # 2026-10: a curated package's attribute carries claims, not a profile (see
@@ -4568,7 +4594,8 @@ class MISPToNeo4jSync:
                         malware_mitre_id = attack_object_id("malware", meta.get("aid"))
                 except (ValueError, TypeError, json.JSONDecodeError):
                     logger.warning(
-                        "Failed to parse MITRE_USES_TECHNIQUES for malware %r; no techniques taken", malware_name
+                        "Failed to parse MITRE_USES_TECHNIQUES of malware attribute %s; no techniques taken",
+                        attr_misp_uuid,
                     )
 
             # 2026-10: curated package claims (see CURATED_CLAIMS_PREFIX) — the node is named, not changed.
@@ -4891,9 +4918,7 @@ class MISPToNeo4jSync:
             for raw_cve in exploits_cves:
                 exp_cve = normalize_cve_id_for_graph(raw_cve)
                 if not exp_cve:
-                    logger.debug(
-                        "Skipping malformed CVE reference in EXPLOITS: %s", raw_cve[:50] if raw_cve else "None"
-                    )
+                    logger.debug("Skipping malformed CVE reference in EXPLOITS of attribute %s", attr_misp_uuid)
                     continue
                 relationships.append(
                     {
@@ -4922,12 +4947,12 @@ class MISPToNeo4jSync:
                 try:
                     otx_meta = _meta_object(json.loads(raw_comment[len("OTX_META:") :]), "OTX_META", attr_misp_uuid)
                 except ValueError:
-                    logger.debug("Failed to parse OTX_META for %s %s", indicator_type, value[:30])
+                    logger.debug("Failed to parse OTX_META of attribute %s", attr_misp_uuid)
             elif raw_comment.startswith("TF_META:"):
                 try:
                     tf_meta = _meta_object(json.loads(raw_comment[len("TF_META:") :]), "TF_META", attr_misp_uuid)
                 except ValueError:
-                    logger.debug("Failed to parse TF_META for %s %s", indicator_type, value[:30])
+                    logger.debug("Failed to parse TF_META of attribute %s", attr_misp_uuid)
 
             # PR (S5): source-truthful timestamps. The helper consults
             # MISP-native attr.first_seen first (lossless round-trip path
@@ -5103,9 +5128,8 @@ class MISPToNeo4jSync:
             )
         except Exception as exc:
             logger.warning(
-                "[CVE-BATCH-FALLBACK] merge_cves_batch raised %s: %s — writing the %d CVEs one at a time",
+                "[CVE-BATCH-FALLBACK] merge_cves_batch raised %s — writing the %d CVEs one at a time",
                 type(exc).__name__,
-                exc,
                 len(records),
             )
             self._count_cve_batch_fallback(len(records))
@@ -5120,10 +5144,10 @@ class MISPToNeo4jSync:
             raise RuntimeError(f"merge_cves_batch returned {len(results)} results for {len(vulns)} CVEs")
         return results
 
-    def _count_cve_source_skips(self, cve_id: str, skipped: Dict[str, int]) -> None:
+    def _count_cve_source_skips(self, attr_uuid: str, skipped: Dict[str, int]) -> None:
         """Count the source facts of one CVE record left out by a bound (2026-11-28, ``cve_source_facts``; B52):
-        ``stats["cve_source_values_skipped"][field]``, with the first CVE id per field for the run's one summary
-        line. Ids and counts only (C10)."""
+        ``stats["cve_source_values_skipped"][field]``, with the first MISP attribute uuid per field for the run's one
+        summary line (2026-12-27; until then the CVE id). Ids and counts only (C10)."""
         stats = getattr(self, "stats", None)
         if not isinstance(stats, dict):
             return
@@ -5131,7 +5155,7 @@ class MISPToNeo4jSync:
         first = stats.setdefault("cve_source_values_skipped_first", {})
         for field, n in skipped.items():
             counts[field] = int(counts.get(field, 0)) + int(n)
-            first.setdefault(field, cve_id)
+            first.setdefault(field, attr_uuid)
 
     def _count_attack_skips(self, ref: Any, skipped: Dict[str, int]) -> None:
         """Count the ATT&CK property values of one record left out (2026-11-28): ``platform:None`` (no platform, B57)
@@ -5146,15 +5170,15 @@ class MISPToNeo4jSync:
             counts[field] = int(counts.get(field, 0)) + int(n)
             first.setdefault(field, str(ref))
 
-    def _count_cve_unbatched(self, cve_id: str) -> None:
+    def _count_cve_unbatched(self, record_id: str) -> None:
         """Count one CVE record the batched write could not take (2026-11-28, ``merge_cves_batch``'s
         ``on_unbatched``): written alone, at the per-record rate; a record the sync built is a code defect. The run
-        summary reports the count and the first CVE id at WARNING."""
+        summary reports the count and the first record's MISP attribute uuid at WARNING."""
         stats = getattr(self, "stats", None)
         if not isinstance(stats, dict):
             return
         stats["cve_unbatched_records"] = int(stats.get("cve_unbatched_records", 0) or 0) + 1
-        stats.setdefault("cve_unbatched_first", cve_id)
+        stats.setdefault("cve_unbatched_first", record_id)
 
     def _count_cve_batch_fallback(self, cves: int) -> None:
         """Count one batch of ``cves`` CVEs written one at a time after its batched write failed (2026-11).
@@ -5276,7 +5300,7 @@ class MISPToNeo4jSync:
                     self.stats["indicators_synced"] += batch_success
                     logger.info(f"  ✓ {source_id}: {batch_success} indicators")
                 except Exception as e:
-                    logger.error(f"Batch indicator sync error for {source_id}: {e}")
+                    logger.error("Batch indicator sync error for %s: %s", source_id, type(e).__name__)
                     errors += len(source_indicators)
                     error = e
 
@@ -5307,23 +5331,20 @@ class MISPToNeo4jSync:
                             success += 1
                             self.stats["vulnerabilities_synced"] += 1
                         else:
-                            cve_id = (
-                                resolve_vulnerability_cve_id(vuln) or vuln.get("cve_id") or vuln.get("value") or "?"
-                            )
+                            # 2026-12-27 (B3 rule 6): the attribute's record key; the CVE id with its feed would say
+                            # that a restricted record names it.
                             logger.warning(
-                                "[MERGE-RETURNED-FALSE] rich CVE %s source=%s — merge_cve returned False. "
+                                "[MERGE-RETURNED-FALSE] rich CVE (attribute=%s) source=%s — merge_cve returned False. "
                                 "Likely cause: resolve_vulnerability_cve_id returned falsy (missing/empty "
                                 "cve_id), or the underlying merge_node_with_source or a CVE sub-write (CVSS "
                                 "sub-node, NVD data, CVE score) hit a terminal error.",
-                                str(cve_id)[:30],
+                                vuln.get("misp_attribute_id") or "?",
                                 src,
                             )
                             errors += 1
                     except Exception as e:
                         logger.warning(
-                            "merge_cve error for %s: %s",
-                            resolve_vulnerability_cve_id(vuln) or vuln.get("cve_id"),
-                            e,
+                            "merge_cve error (attribute=%s): %s", vuln.get("misp_attribute_id"), type(e).__name__
                         )
                         errors += 1
                         error = e
@@ -5347,23 +5368,21 @@ class MISPToNeo4jSync:
                             # summary to specific entities. Pre-PR-N19 the
                             # count was anonymous — the "4 errors" mystery
                             # in Event 3 was exactly this.
-                            cve_id = (vuln.get("cve_id") or vuln.get("value") or "?")[:30]
                             logger.warning(
-                                "[MERGE-RETURNED-FALSE] plain CVE %s source=%s — merge_cve returned False. "
+                                "[MERGE-RETURNED-FALSE] plain CVE (attribute=%s) source=%s — merge_cve returned False. "
                                 "Likely cause: resolve_vulnerability_cve_id returned falsy, or "
                                 "merge_node_with_source or a CVE sub-write (NVD data, CVE score) hit a "
                                 "terminal error. See earlier logs.",
-                                cve_id,
+                                vuln.get("misp_attribute_id") or "?",
                                 src,
                             )
                             errors += 1
                     except Exception as e:
-                        # PR-G1 Bug Hunter audit (HIGH): defensive ``or``
-                        # chain — ``get("cve_id", "?")`` returns None (not
-                        # "?") when the key exists with a None value, and
-                        # ``None[:20]`` would crash the error-recovery path.
-                        cve_id = (vuln.get("cve_id") or "?")[:20]
-                        logger.warning(f"[WARN] Error syncing plain CVE ({cve_id}): {type(e).__name__}: {e}")
+                        logger.warning(
+                            "[WARN] Error syncing plain CVE (attribute=%s): %s",
+                            vuln.get("misp_attribute_id"),
+                            type(e).__name__,
+                        )
                         errors += 1
                         error = e
 
@@ -5378,16 +5397,17 @@ class MISPToNeo4jSync:
                         success += 1
                     else:
                         # PR-N19 Fix #3: identify the tactic on merge-returned-False.
-                        tactic_id = (tactic.get("mitre_id") or tactic.get("name") or "?")[:30]
                         logger.warning(
-                            "[MERGE-RETURNED-FALSE] Tactic %s source=%s — merge_tactic returned False. "
+                            "[MERGE-RETURNED-FALSE] Tactic (attribute=%s) source=%s — merge_tactic returned False. "
                             "Likely cause: missing/empty mitre_id (PR-N13 None-guard), or terminal Neo4j error.",
-                            tactic_id,
+                            tactic.get("misp_attribute_id") or "?",
                             source_id,
                         )
                         errors += 1
                 except Exception as e:
-                    logger.warning(f"Error syncing tactic: {e}")
+                    logger.warning(
+                        "Error syncing tactic (attribute=%s): %s", tactic.get("misp_attribute_id"), type(e).__name__
+                    )
                     errors += 1
                     error = e
             logger.info(f"  ✓ {len(tactics)} tactics")
@@ -5402,16 +5422,19 @@ class MISPToNeo4jSync:
                         success += 1
                     else:
                         # PR-N19 Fix #3: identify the technique on merge-returned-False.
-                        tech_id = (technique.get("mitre_id") or technique.get("name") or "?")[:30]
                         logger.warning(
-                            "[MERGE-RETURNED-FALSE] Technique %s source=%s — merge_technique returned False. "
+                            "[MERGE-RETURNED-FALSE] Technique (attribute=%s) source=%s — merge_technique returned False. "
                             "Likely cause: missing/empty mitre_id (PR-N13 None-guard), or terminal Neo4j error.",
-                            tech_id,
+                            technique.get("misp_attribute_id") or "?",
                             source_id,
                         )
                         errors += 1
                 except Exception as e:
-                    logger.warning(f"Error syncing technique: {e}")
+                    logger.warning(
+                        "Error syncing technique (attribute=%s): %s",
+                        technique.get("misp_attribute_id"),
+                        type(e).__name__,
+                    )
                     errors += 1
                     error = e
             logger.info(f"  ✓ {len(techniques)} techniques")
@@ -5563,12 +5586,11 @@ class MISPToNeo4jSync:
                         success += 1
                     else:
                         # PR-N19 Fix #3: identify the tool on merge-returned-False.
-                        # 2026-12-19 (S1b, B3 rule 6): the ATT&CK id or the attribute's record key, never the name.
-                        t_id = (tool.get("mitre_id") or tool.get("misp_attribute_id") or "?")[:40]
+                        # 2026-12-19 (S1b, B3 rule 6): the attribute's record key, never the name or the ATT&CK id.
                         logger.warning(
-                            "[MERGE-RETURNED-FALSE] Tool %s source=%s — merge_tool returned False. "
+                            "[MERGE-RETURNED-FALSE] Tool (attribute=%s) source=%s — merge_tool returned False. "
                             "Likely cause: missing/empty mitre_id (PR-N13 None-guard), or terminal Neo4j error.",
-                            t_id,
+                            tool.get("misp_attribute_id") or "?",
                             source_id,
                         )
                         errors += 1
@@ -5875,7 +5897,9 @@ class MISPToNeo4jSync:
             return True
 
         except Exception as e:
-            logger.warning(f"Error syncing single item: {type(e).__name__}: {e}")
+            logger.warning(
+                "Error syncing single item (attribute=%s): %s", item.get("misp_attribute_id"), type(e).__name__
+            )
             self.stats["errors"] += 1
             return False
 
@@ -6652,7 +6676,8 @@ class MISPToNeo4jSync:
 
         Raises on unrecoverable errors so the caller can catch and continue.
         """
-        logger.info(f"Processing event {event_id}: {event_info[:50]}...")
+        # 2026-12-27: the event's id, not its title: an analyst's event may be restricted, and its title says of what.
+        logger.info(f"Processing event {event_id}")
 
         paged_above = _paged_fetch_above()
         if paged_above > 0 and attribute_count > paged_above:
@@ -8722,7 +8747,6 @@ class MISPToNeo4jSync:
 
         for ev_idx, event in enumerate(events):
             event_id = event.get("id")
-            event_info = event.get("info", "")
 
             if event_id is None:
                 # Count as failed so the coverage-gap invariant holds:
@@ -8730,10 +8754,7 @@ class MISPToNeo4jSync:
                 # Otherwise the EdgeGuardSyncCoverageGap Prometheus alert
                 # fires false positives on every baseline run that hits
                 # a malformed MISP index row.
-                logger.warning(
-                    "Skipping MISP row with no event id (info=%r) — check index/search response shape",
-                    (event_info or "")[:120],
-                )
+                logger.warning("Skipping MISP row with no event id — check index/search response shape")
                 total_errors += 1
                 self.stats["events_failed"] += 1
                 continue
@@ -8742,10 +8763,9 @@ class MISPToNeo4jSync:
             est_attrs = _event_sort_key(event)
             if max_event_attrs > 0 and est_attrs > max_event_attrs:
                 logger.warning(
-                    "Deferring event %s (%s, ~%s attributes) — exceeds "
+                    "Deferring event %s (~%s attributes) — exceeds "
                     "EDGEGUARD_MAX_EVENT_ATTRIBUTES=%s. Will retry after smaller events.",
                     event_id,
-                    (event_info or "")[:60],
                     est_attrs,
                     max_event_attrs,
                 )
@@ -8864,7 +8884,6 @@ class MISPToNeo4jSync:
                         self.stats["events_failed"] += 1
                     break
                 event_id = event.get("id")
-                event_info = event.get("info", "")
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
                 self._reconnect_if_lost()
@@ -8966,7 +8985,6 @@ class MISPToNeo4jSync:
                         self.stats["events_failed"] += 1
                     break
                 event_id = event.get("id")
-                event_info = event.get("info", "")
                 if event_fetch_throttle > 0:
                     time.sleep(event_fetch_throttle)
                 self._reconnect_if_lost()
@@ -9360,7 +9378,7 @@ class MISPToNeo4jSync:
             if cve_unbatched:
                 logger.warning(
                     "[CVE-UNBATCHED] %d CVE record(s) the batched write could not take were written one at a time "
-                    "(first: %s); a record the sync built should always batch",
+                    "(first attribute: %s); a record the sync built should always batch",
                     cve_unbatched,
                     self.stats.get("cve_unbatched_first"),
                 )
@@ -9371,7 +9389,7 @@ class MISPToNeo4jSync:
             if cve_skips:
                 first = self.stats.get("cve_source_values_skipped_first") or {}
                 logger.info(
-                    "[CVE-SOURCE-FACTS] values left out by a bound (field: count, first CVE): %s",
+                    "[CVE-SOURCE-FACTS] values left out by a bound (field: count, first attribute): %s",
                     ", ".join(f"{field}: {cve_skips[field]} ({first.get(field)})" for field in sorted(cve_skips)),
                 )
             # 2026-11-28: ATT&CK property values left out (``platform:None``, bounds), one line per run.
@@ -9590,19 +9608,6 @@ class MISPToNeo4jSync:
         if self._last_sync_failure_reason:
             stats["last_failure_reason"] = self._last_sync_failure_reason
         return stats
-
-
-def test_sync():
-    """Test MISP to Neo4j sync."""
-    sync = MISPToNeo4jSync()
-
-    # Run incremental sync (last 3 days)
-    success = sync.run(incremental=True)
-
-    print(f"\nSync {'succeeded' if success else 'failed'}")
-    print(f"Stats: {sync.get_stats()}")
-
-    return success
 
 
 def main(argv: Optional[List[str]] = None) -> int:

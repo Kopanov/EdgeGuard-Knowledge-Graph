@@ -119,7 +119,7 @@ def attack_value_line() -> str:
 
     with logged(logging.getLogger("run_misp_to_neo4j")) as messages:
         MISPToNeo4jSync(neo4j_client=MagicMock())._skip_unreadable_attack_value(
-            "T1059.00%WINDIR%\\Command Shell", str(uuid.uuid5(uuid.NAMESPACE_URL, "attack-value")), {"id": "138"}
+            str(uuid.uuid5(uuid.NAMESPACE_URL, "attack-value")), {"id": "138"}
         )
     (message,) = [m for m in messages if m.startswith("[ATTACK-VALUE]")]
     return log_line(message)

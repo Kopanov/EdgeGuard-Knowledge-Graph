@@ -623,7 +623,7 @@ class TestSyncParse:
 # ------------------------------------------------------------------------------------------ the sync's skip counts
 class TestTheSyncCountsWhatABoundLeavesOut:
     """PR13-3.8: a value a bound leaves out is counted per field in ``stats["cve_source_values_skipped"]``, with the
-    first CVE per field (``stats["cve_source_values_skipped_first"]``) for the run's one summary line; the log carries
+    first attribute per field (``stats["cve_source_values_skipped_first"]``) for the run's one summary line; the log carries
     ids and counts, never the value (C10). Records: the two real NVD attributes of the test MISP whose reference URLs
     exceed 500 characters (1,585 tagged Broken Link, 575 untagged), and a real KEV entry with a constructed
     302-character vendor name, through ``CISACollector`` and ``MISPWriter`` (which keep a name whole)."""
@@ -658,23 +658,25 @@ class TestTheSyncCountsWhatABoundLeavesOut:
         assert item is not None
         return item
 
-    def test_each_field_is_counted_with_its_first_cve(self, caplog):
+    def test_each_field_is_counted_with_its_first_attribute(self, caplog):
         import logging
 
         sync = self._sync()
         long_urls = []
         with caplog.at_level(logging.DEBUG):
+            attributes = []
             for cve_id in ("CVE-2026-6785", "CVE-2026-6784"):
                 meta = _live_meta("nvd", cve_id)
                 long_urls += [u for u, _ in facts.references(meta)[0] if len(u) > facts.URL_MAX_CHARS]
                 item = self._parse_live(sync, "nvd", cve_id)
+                attributes.append(item["misp_attribute_id"])
                 assert all(len(url) <= facts.URL_MAX_CHARS for url in item["reference_urls"])
             kev = self._parse_kev_with_long_vendor(sync)
         assert kev["cisa_vendor_project"] is None and kev["cisa_product"]
         assert sync.stats["cve_source_values_skipped"] == {"reference_urls": 2, "cisa_vendor_project": 1}
         assert sync.stats["cve_source_values_skipped_first"] == {
-            "reference_urls": "CVE-2026-6785",
-            "cisa_vendor_project": "CVE-2025-39682",
+            "reference_urls": attributes[0],
+            "cisa_vendor_project": kev["misp_attribute_id"],
         }
         assert len(long_urls) == 2
         messages = [r.getMessage() for r in caplog.records]
