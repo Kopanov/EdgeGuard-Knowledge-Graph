@@ -814,15 +814,15 @@ def _batch(
             except Exception as e:  # noqa: BLE001 - named by its type
                 if attempt == 1:
                     logger.warning(
-                        "[NODE-VIEW-RETRY] %s: %s %d nodes; retrying the batch once", label, error_for_log(e), len(ids)
+                        "[NODE-VIEW-RETRY] %s: %d nodes, %s; retrying the batch once", label, len(ids), error_for_log(e)
                     )
                 else:
-                    logger.error("[NODE-VIEW-FAILED] %s stage=batch %s %d nodes", label, error_for_log(e), len(ids))
+                    logger.error("[NODE-VIEW-FAILED] %s stage=batch %d nodes: %s", label, len(ids), error_for_log(e))
     try:
         (closed,) = _rows(client, close_statement(label), {"nv_ids": list(ids)})
         row["closed"] += _count(closed, "closed")
     except Exception as e:  # noqa: BLE001 - named by its type
-        logger.error("[NODE-VIEW-FAILED] %s stage=close %s %d nodes", label, error_for_log(e), len(ids))
+        logger.error("[NODE-VIEW-FAILED] %s stage=close %d nodes: %s", label, len(ids), error_for_log(e))
     return False
 
 

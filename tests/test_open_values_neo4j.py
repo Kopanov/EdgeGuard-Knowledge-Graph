@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -379,7 +380,8 @@ def test_a_node_whose_values_could_not_be_judged_is_closed(
     with monkeypatch.context() as m, caplog.at_level(logging.ERROR):
         m.setattr(client, "run_strict", run_strict)
         sync(*change, reports=[AMBER], ok=False)
-    assert "[LINK-TLP-FAILED] stage=values ConnectionError rel_type=Indicator" in caplog.text and len(tried) == 2
+    assert re.search(r"\[LINK-TLP-FAILED\] stage=values ConnectionError at \w+\.py:\d+ rel_type=Indicator", caplog.text)
+    assert len(tried) == 2
     node = _node(raw_driver)
     assert node["tlp"] == "amber" if fault != "stale_statement" else "targeted_countries" not in node
     # A build before the next sync opens the node, without the values nobody judged.

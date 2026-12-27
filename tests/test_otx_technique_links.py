@@ -150,6 +150,9 @@ class TestTheOrder:
 
     def test_a_failed_levels_read_fails_before_step_1(self, monkeypatch, caplog):
         client = _Client(fail_levels=True)
+        caplog.set_level(
+            logging.INFO, logger="neo4j_error_text"
+        )  # at DEBUG this module prints the texts, as documented
         with caplog.at_level(logging.DEBUG):
             ok, statements = _run_build(monkeypatch, client)
         assert ok is False
@@ -157,7 +160,9 @@ class TestTheOrder:
         assert [e for e in client.events if e[0] != "levels"] == []  # no statement at all
         assert client.closed is True
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
-        assert [r.getMessage() for r in errors] == ["[LINK-TLP] levels not readable (RuntimeError): no link step runs"]
+        place = r"RuntimeError at build_relationships\.py:\d+"
+        (line,) = [r.getMessage() for r in errors]
+        assert re.fullmatch(rf"\[LINK-TLP\] levels not readable \({place}\): no link step runs", line)
         assert "secret-ish" not in caplog.text
 
     def test_a_client_without_the_strict_read_fails_closed(self, monkeypatch):
@@ -447,7 +452,8 @@ class TestTheDocsNameWhatTheCodeHas:
         with caplog.at_level(logging.ERROR):
             _run_build(monkeypatch, _Client(fail_levels=True))
         (line,) = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-        assert f"`{line.replace('RuntimeError', '<error type>')}`" in _main_text("docs/RUNBOOK.md")
+        line = re.sub(r"RuntimeError at \w+\.py:\d+", "<error type>", line)
+        assert f"`{line}`" in _main_text("docs/RUNBOOK.md")
 
     @pytest.mark.parametrize("path", ["docs/RUNBOOK.md", "docs/BASELINE_LAUNCH_CHECKLIST.md"])
     def test_the_checks_are_named(self, path, monkeypatch):

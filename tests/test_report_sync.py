@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -192,6 +193,9 @@ class TestCollection:
             raise RuntimeError("secret body text")
 
         sync.fetch_event_reports = broken
+        caplog.set_level(
+            logging.INFO, logger="neo4j_error_text"
+        )  # at DEBUG this module prints the texts, as documented
         with caplog.at_level(logging.DEBUG):
             sync._collect_event_reports("9", "x", {"id": "9"}, None)
         entry = sync._report_inbox["9"]
@@ -958,7 +962,8 @@ class TestOrder:
         with caplog.at_level(logging.ERROR):
             assert sync.run(incremental=False) is False
         assert sync.stats["report_errors"] == 1
-        assert "[REPORT-SYNC-FAILED] stage=phase KeyError: the report phase stopped" in caplog.text
+        failed = r"\[REPORT-SYNC-FAILED\] stage=phase KeyError at \w+\.py:\d+: the report phase stopped"
+        assert re.search(failed, caplog.text)
         assert "SECRET-TEXT" not in caplog.text
         assert "report record step(s) failed" in sync._last_sync_failure_reason
 

@@ -952,6 +952,7 @@ def test_a_failed_context_read_returns_none_and_logs_the_type_only(monkeypatch, 
     def broken(query, params):
         raise nc.neo4j_exceptions.ClientError(f"bad {secret}")
 
+    caplog.set_level(logging.INFO, logger="neo4j_error_text")  # at DEBUG this module prints the texts, as documented
     with caplog.at_level(logging.DEBUG):
         assert _recording_client(broken).report_link_context_rows() is None
     assert any("[REPORT-LINK-FAILED] stage=context: ClientError" in r.getMessage() for r in caplog.records)

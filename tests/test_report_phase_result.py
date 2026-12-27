@@ -11,6 +11,7 @@ report feed. The statements run on a real Neo4j in ``tests/test_report_phase_res
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, List
@@ -150,7 +151,8 @@ def test_a_result_that_cannot_be_stored_is_one_more_report_error(caplog):
     with caplog.at_level(logging.ERROR):
         sync = _phase(_events(201, 302), graph, "full")
     assert sync.stats["report_errors"] == 1
-    assert "[REPORT-SYNC-FAILED] stage=result RuntimeError: the report phase result was not stored" in caplog.text
+    failed = r"\[REPORT-SYNC-FAILED\] stage=result RuntimeError at \w+\.py:\d+: the report phase result was not stored"
+    assert re.search(failed, caplog.text)
     assert "SECRET-TEXT" not in caplog.text
     assert sync.report_phase_failed_feeds() == BOTH_OK, "the run's own result is still known to its settle"
 
