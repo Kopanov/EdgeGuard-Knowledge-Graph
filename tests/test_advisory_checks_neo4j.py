@@ -465,13 +465,14 @@ def test_a_cve_edgeguard_never_wrote_is_counted_not_judged_by_17t(linked, raw_dr
     assert ok is None and (detail["untouched_cves"], detail["untouched_cves_with_non_cpe"]) == (1, 1), detail
 
 
-def test_a_partners_cve_edgeguard_enriched_is_judged_by_17t(linked, raw_driver, monkeypatch):
+@pytest.mark.parametrize("served", ["true", "false"])
+def test_a_partners_cve_edgeguard_enriched_is_judged_by_17t(linked, raw_driver, monkeypatch, served):
     """Review fix 2026-11-28: a partner's CVE an EdgeGuard item wrote onto (``edgeguard_enriched``, no
     ``edgeguard_managed``) took a CISA ICS record's product names before O9 like a CVE EdgeGuard created: 17t judges
     it and names the wipe and fresh baseline."""
     _run(
         raw_driver,
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', edgeguard_enriched: true, "
+        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', edgeguard_enriched: {served}, "
         "affected_products: ['Siemens RUGGEDCOM APE1808']})",
     )
     ok, detail = _cpe(raw_driver)

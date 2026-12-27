@@ -272,7 +272,7 @@ def test_a_node_that_lost_its_last_record_is_closed_and_a_node_without_records_i
     first, second = _node(raw_driver, "c1"), _node(raw_driver, "c2")
     assert (first["tlp"], first["source"], first.get("tag"), first.get("cwe")) == ("amber", [], None, None)
     assert (second["tlp"], second["source"], second.get("cwe")) == ("red", ["nvd"], ["CWE-79"]), "the partner's own"
-    assert "edgeguard_enriched" not in second and _checked(client)["CVE"]["nodes"] == 1
+    assert second["edgeguard_enriched"] is False and _checked(client)["CVE"]["nodes"] == 1
 
 
 def test_a_corrupt_entry_that_names_a_report_closes_its_own_node_only(client, raw_driver):
@@ -348,6 +348,15 @@ def test_a_partners_node_keeps_the_values_its_creator_gave_it(client, raw_driver
         assert (node["source"], node["tags"]) == (["scanner", *feeds], ["mine", *feeds])
         assert node["zone"] == ["energy", *(["finance"] if feeds else [])]
         _checked(client)
+    # The mark says whether a record is open; a wrong one is a defect, and the next compile puts it right.
+    assert _node(raw_driver, "p1")["edgeguard_enriched"] is bool(feeds)
+    _run(raw_driver, "MATCH (n {uuid: 'p1'}) SET n.edgeguard_enriched = $wrong", wrong=not feeds)
+    (row,) = client.run_strict(
+        node_view.check_statement("CVE"), node_view.view_params("CVE", client.read_link_levels())
+    )
+    assert (row["defects"], row["fields"]) == (1, {"edgeguard_enriched": 1})
+    assert _compile(client).counts["CVE"]["written"] == 1
+    assert _node(raw_driver, "p1")["edgeguard_enriched"] is bool(feeds)
     # The creator changes its node afterwards: a stricter level holds, a looser one follows.
     for tlp in ("red", "white"):
         _run(raw_driver, "MATCH (n {uuid: 'p1'}) SET n.tlp = $t, n.tags = ['other']", t=tlp)
@@ -367,13 +376,14 @@ def test_a_partners_node_keeps_the_values_its_creator_gave_it(client, raw_driver
     for written in (1, 0):
         assert _compile(client).counts["CVE"]["written"] == written
         node = _node(raw_driver, "p1")
-        assert node["tlp"] == ("red" if own == "red" else "amber") and node["edgeguard_enriched"] is True
+        assert node["tlp"] == ("red" if own == "red" else "amber") and node["edgeguard_enriched"] is False
         assert (node["source"], node["tags"]) == (before["source"], before["tags"])
         assert link_records.SOURCED_REMOVED_AT in node
     assert _compile(client, release=True).ok
     node = _node(raw_driver, "p1")
     assert {key: node.get(key) for key in before} == before and node.get("tlp") == own
-    assert not {"edgeguard_enriched", node_view.PARTNER_VALUES, link_records.SOURCED_REMOVED_AT} & set(node)
+    assert not {node_view.PARTNER_VALUES, link_records.SOURCED_REMOVED_AT} & set(node)
+    assert node["edgeguard_enriched"] is False
 
 
 def test_a_partners_node_whose_batch_failed_is_raised_to_amber_until_the_next_compile(client, raw_driver, monkeypatch):

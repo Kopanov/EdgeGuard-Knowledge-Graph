@@ -1776,7 +1776,7 @@ MISP is the source of truth: an attribute deleted there, edited to another value
 | The event is gone | On a full sync only, once MISP confirms it: its entries go. An event that cannot be confirmed keeps them |
 | The event's creator organisation is not in the allowlist (`EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` / `_NAMES`) any more | On a full sync: as a gone event. The limit below holds for an allowlist set wrong |
 
-An edge left without an entry is deleted; the node stays. A node whose last record went is closed at the settle: a node EdgeGuard created loses the values its records gave and is at least amber, so no API serves it; a partner's node gets its creator's own `source`, `tags`, `tag`, `zone` and `tlp` back once its links are settled, and is at least amber until then. A sync limited to one sector removes nothing.
+An edge left without an entry is deleted; the node stays. A node whose last record went is closed at the settle: a node EdgeGuard created loses the values its records gave and is at least amber, so no API serves it; a partner's node gets its creator's own `source`, `tags`, `tag`, `zone` and `tlp` back once its links are settled, and is at least amber until then; its `edgeguard_enriched` is `false`, so no API serves it until it has an open record again. A sync limited to one sector removes nothing.
 
 What the retraction does not undo: one event can hold a value from two sources; the sync writes the record of one of them ([MISP_SOURCES.md](MISP_SOURCES.md)). When that attribute is deleted, the other is written by the next full sync, or when it changes. EdgeGuard's own events hold one source each.
 
@@ -1935,6 +1935,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — A partner's node whose last record is gone is not served until it has an open one again (`edgeguard_enriched = false`).
 - 2026-12-27 — A failed batch's line gives the number of nodes first and the error last, with its code or place.
 - 2026-12-27 — Log lines name a record by its MISP attribute, node or report id and a database error by its class and code: the failure lines of the CVE and single-item writes, `[META]`, the KEV removals, the `[REPORTS]` cap line, the `[ACTOR-NAMES]` lines of restricted pulses, and `[PARTIAL]`, which gives the exception class where the server's text may quote a value.
 - 2026-12-27 — `[CURATED]` names a missing object only when an open claim names it; the restricted claims without a link are a number.

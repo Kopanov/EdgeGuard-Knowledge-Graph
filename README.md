@@ -98,7 +98,7 @@ Dashed arrows: opt-in sources and Airflow scheduling. MISP is not part of the Ed
 1. **MISP is the single source of truth for collected data.** Every collector writes to MISP, and the MISP → Neo4j sync builds the graph from it, so the graph can be rebuilt from MISP. FIRST EPSS scores are written to existing `CVE` nodes directly, and campaigns and merged nodes are derived in the graph by the enrichment jobs.
 2. **Deterministic linking.** Nodes merge on agreed keys and links are built on exact identifiers (CVE ids, ATT&CK ids, canonical names); there is no fuzzy or substring matching, and items are paired only within one source report (an OTX pulse), never for sharing a MISP event. Rules: [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md), [docs/KNOWLEDGE_GRAPH.md](docs/KNOWLEDGE_GRAPH.md).
 3. **Provenance on every source-built node and link.** Relationships carry `sources[]`, `source_refs[]` and `misp_event_ids[]`; linking relationships also carry `match_type` and `confidence_score` ([Provenance](#provenance)).
-4. **A shared database with ResilMesh.** Nodes EdgeGuard creates carry `edgeguard_managed = true`, and partner nodes it writes to carry `edgeguard_enriched = true`. `CVE` and its CVSS sub-nodes follow the ResilMesh/CRUSOE schema, the threat-intelligence labels are EdgeGuard extensions, and `Vulnerability`, `Host` and `SoftwareVersion` belong to ResilMesh; `REFERS_TO` links a ResilMesh `Vulnerability` to its `CVE` ([docs/RESILMESH_INTEROPERABILITY.md](docs/RESILMESH_INTEROPERABILITY.md)).
+4. **A shared database with ResilMesh.** Nodes EdgeGuard creates carry `edgeguard_managed = true`, and partner nodes it writes to carry `edgeguard_enriched`. `CVE` and its CVSS sub-nodes follow the ResilMesh/CRUSOE schema, the threat-intelligence labels are EdgeGuard extensions, and `Vulnerability`, `Host` and `SoftwareVersion` belong to ResilMesh; `REFERS_TO` links a ResilMesh `Vulnerability` to its `CVE` ([docs/RESILMESH_INTEROPERABILITY.md](docs/RESILMESH_INTEROPERABILITY.md)).
 
 Component detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the diagrams in [docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md).
 
@@ -626,4 +626,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_

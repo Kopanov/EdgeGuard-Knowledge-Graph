@@ -73,7 +73,8 @@ def _alert_tx(client: nc.Neo4jClient):
 class TestMarkerOnCreatePathOnly:
     def test_helper_is_the_single_definition(self):
         assert nc._enriched_on_match_clause("x") == (
-            "ON MATCH SET x.edgeguard_enriched = CASE WHEN x.edgeguard_managed = true THEN x.edgeguard_enriched ELSE true END"
+            "ON MATCH SET x.edgeguard_enriched = CASE WHEN x.edgeguard_managed = true THEN x.edgeguard_enriched "
+            "ELSE coalesce(x.edgeguard_enriched, true) END"
         )
 
     def test_every_node_merge_stamps_managed_on_create_and_enriched_on_match(self):

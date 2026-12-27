@@ -98,7 +98,7 @@ class TestTheStatements:
         """Review findings 1, 3 and 4 (2026-11-30): step 1c writes every node it judges, whatever the state of the
         reports its OTX edge names; a kept stored list could name a pulse that is no longer open."""
         candidate = link_tlp.otx_node_list_candidate("n")
-        assert candidate.startswith("((n.edgeguard_managed = true OR n.edgeguard_enriched = true) AND (")
+        assert candidate.startswith("((n.edgeguard_managed = true OR n.edgeguard_enriched IS NOT NULL) AND (")
         for part in (
             'WHERE _lc_s.source_id = "alienvault_otx"',
             "(n)<-[_lc_l:REPORTS_ACTOR|REPORTS_MALWARE]-(_lc_rp:ThreatReport) WHERE _lc_l.edgeguard_managed = true",

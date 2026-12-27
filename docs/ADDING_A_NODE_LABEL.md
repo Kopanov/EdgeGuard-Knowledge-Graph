@@ -165,7 +165,7 @@ def merge_foo(self, data: dict) -> bool:
     query = """
     MERGE (n:Foo {field_a: $field_a, field_b: $field_b})
     ON CREATE SET n.uuid = $node_uuid, n.edgeguard_managed = true
-    ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+    ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
     SET n.last_updated = datetime(),
         n.uuid = coalesce(n.uuid, $node_uuid)
     """
@@ -390,10 +390,11 @@ the input shape already constrains the value space.
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The ON MATCH clause leaves `edgeguard_enriched = false` as it is.
 - 2026-12-23 — `Sector` nodes of sector links are auto-created by the link compiler only.
 - 2026-11-28 — Changing a constraint's key: add the old shape to `OBSOLETE_CONSTRAINT_SHAPES`; never drop a live key by name.
 - 2026-11-28 — Shared labels: `Vulnerability` joins them; an old constraint whose name another system may reuse is dropped by shape (`src/constraint_shapes.py`).

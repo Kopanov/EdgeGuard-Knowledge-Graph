@@ -37,6 +37,7 @@ from test_api_restricted_links_gate_neo4j import _api_modules  # noqa: E402
 
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 import report_links  # noqa: E402
 import text_search  # noqa: E402
 
@@ -370,6 +371,33 @@ def test_a_held_node_answers_as_an_unknown_value(surfaces, lookup):
     unknown = UNKNOWN.get(held, "nobody at all")
     ask = LOOKUPS[lookup]
     assert ask(surfaces, held).replace(held, "@") == ask(surfaces, unknown).replace(unknown, "@")
+
+
+def test_no_answer_names_a_node_of_another_system_without_a_judged_record(surfaces, raw_driver):
+    """The held nodes as another system's, with an open level: ``edgeguard_enriched`` false alone keeps them from every
+    reader (2026-12-27), and true serves them."""
+
+    def named() -> Dict[str, bool]:
+        answers = {reader: READERS[reader](surfaces) for reader in sorted(READERS)}
+        assert not [a[:400] for a in answers.values() if a.startswith(("4", "5"))]
+        found = {reader: any(m in answer for m in MARKS) for reader, answer in answers.items()}
+        for lookup in sorted(LOOKUPS):
+            held = lookup.split("|")[1]
+            unknown = UNKNOWN.get(held, "nobody at all")
+            ask = LOOKUPS[lookup]
+            found[lookup] = ask(surfaces, held).replace(held, "@") != ask(surfaces, unknown).replace(unknown, "@")
+        return found
+
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL}) WHERE n.tlp = 'amber' AND any(l IN labels(n) WHERE l IN $labels) "
+            "SET n.tlp = 'white', n.edgeguard_enriched = false, n.edgeguard_managed = null",
+            labels=list(node_view.NODE_LABELS),
+        ).consume()
+    assert [reader for reader, names_one in named().items() if names_one] == []
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) WHERE n.edgeguard_enriched = false SET n.edgeguard_enriched = true").consume()
+    assert sum(named().values()) > 40
 
 
 # ---------------------------------------------------------------------------

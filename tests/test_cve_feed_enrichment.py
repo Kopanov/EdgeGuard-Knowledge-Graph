@@ -32,7 +32,10 @@ EPSS_TEXT = (
     "CVE-2019-9999,notanumber,0.5\n"
 )
 SCORE_DATE = "2026-10-11T12:00:25Z"
-MARKER = "c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END"
+MARKER = (
+    "c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched "
+    "ELSE coalesce(c.edgeguard_enriched, true) END"
+)
 
 
 class FakeSession:

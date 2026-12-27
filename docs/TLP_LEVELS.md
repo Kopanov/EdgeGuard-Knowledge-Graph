@@ -121,7 +121,7 @@ All of this happens in the same step of the sync: it reads the current levels, r
 
 **Direct database access is internal.** Whoever can log in to Neo4j, or use the raw query endpoint `/admin/query` where it is enabled, sees the internal lists too and passes no gate. Give that access only to people who may see restricted records, or filter as shown in [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md), "Reading open data with Cypher".
 
-**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A campaign another system created is left as it is, and EdgeGuard does not serve it.
+**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A creator that gave it none counts as having given `EDGEGUARD_DEFAULT_TLP`. Once EdgeGuard has written a record of it, EdgeGuard serves it only while a sync has found one of its records open (`edgeguard_enriched` is then `true`, otherwise `false`); an open level its creator sets does not change that. A campaign another system created is left as it is, and EdgeGuard does not serve it.
 
 ## What the logs name
 
@@ -175,7 +175,8 @@ RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS node
 ## Limits
 
 - **While a sync runs, a value can be ahead of its report.** The sync writes what a record says by the record's own level, and applies the level of the report it cites at the end of the same run. When a new record is open, its report is restricted and another record keeps the node open, the values of the new record can be read until then. Later runs know the report's level and hold the values back. After a run that ended early, this holds from the end of the next run that succeeds.
-- **On a node another system created, a value can outlive its record.** EdgeGuard adds its values beside the creator's and cannot tell the two apart later. A description or score that a record gave stays on such a node after the record is made stricter or deleted, while another open record keeps the node served, until a source writes that value again. So does one from a record that is open while the report it cites is restricted. The sources, sectors, ids and links follow at once.
+- **On a node another system created, a value can outlive its record.** EdgeGuard adds its values beside the creator's and cannot tell the two apart later. A description or score that a record gave stays on such a node after the record is made stricter or deleted, while another open record keeps the node served, until a source writes that value again. So does one from a record that is open while the report it cites is restricted. The sources, sectors, ids and links follow at once. When none of its records is open, or none is left, no API or export serves the node, also when its creator gave it an open level.
+- **On such a node, a level its creator sets can be taken for EdgeGuard's.** That is so when it is the level the node already shows, `amber` on a node EdgeGuard's records made amber: when those records open, the node opens. A different level (`red`), or one given when the node is created, holds.
 - **On such a node, a source's link can lose its dates.** When one of a source's records of the node is deleted, the first and last date on the link to that source go. They come back when a sync writes the source's other record again (a full sync, or a change of that record).
 - **Public ATT&CK names and ids stay.** An actor or malware keeps its ATT&CK id and the canonical name of the public reference, also when only a restricted record led to them. They say nothing about the record.
 - **A node outlives its last record.** When the last record of a value is deleted in MISP, its node stays in the database, closed: at least amber, without the values its records gave, and no API or export serves it. A graph built from scratch does not have it.
@@ -206,6 +207,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — "Nodes of other systems": a node without a level, and when such a node is not served. Limits: a level its creator sets that the node already shows.
 - 2026-12-27 — New section "What the logs name".
 - 2026-12-27 — "What changes a level": an analyst's tag on a report record. "What the level affects": where a restricted report is still listed.
 - 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.

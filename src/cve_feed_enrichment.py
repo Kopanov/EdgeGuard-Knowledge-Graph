@@ -166,7 +166,7 @@ SET c.epss_score = r.epss,
     c.epss_score_date = $score_date,
     c.epss_model_version = $model_version,
     c.epss_updated_at = datetime(),
-    c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END
+    c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE coalesce(c.edgeguard_enriched, true) END
 RETURN count(c) AS updated
 """
 

@@ -2397,7 +2397,7 @@ def _cvss_sub_node_statement(
             MATCH (cve:CVE {{cve_id: {p("cve_id")}}})
             MERGE (n:{label} {{cve_id: {p("cve_id")}}})
             ON CREATE SET n.uuid = {cvss_uuid}, n.edgeguard_managed = true
-            ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+            ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
             WITH cve, n{carry}, {_cvss_legacy_sources_cypher("n")} AS legacy_sources
             WITH cve, n{carry}, legacy_sources, ({feed} <> 'nvd' AND EXISTS {{
                 MATCH (cve)-[x:{rel_type}]->(n) WHERE 'nvd' IN coalesce(x.sources, legacy_sources)
@@ -2605,10 +2605,11 @@ def _sourced_tlp_param(value: Any) -> Optional[str]:
 # spliced literally into each query (same convention as ``indicator_aging``); this helper is
 # the single definition the tests compare every splice against.
 def _enriched_on_match_clause(var: str) -> str:
-    """``ON MATCH`` sub-clause marking a node EdgeGuard wrote to but did not create."""
+    """``ON MATCH`` sub-clause marking a node EdgeGuard wrote to but did not create. ``false`` stays: only the node compile
+    lifts it (``node_view.unjudged_item``)."""
     return (
         f"ON MATCH SET {var}.edgeguard_enriched = CASE WHEN {var}.edgeguard_managed = true "
-        f"THEN {var}.edgeguard_enriched ELSE true END"
+        f"THEN {var}.edgeguard_enriched ELSE coalesce({var}.edgeguard_enriched, true) END"
     )
 
 
@@ -2681,7 +2682,8 @@ def _node_view_items(var: str, tlp: str) -> str:
     stays until the settle's node compile, and a node without them gets empty lists and the level *tlp*."""
     lists = ("source", "zone", "tags", "misp_event_ids", "misp_attribute_ids")
     return ", ".join(
-        [f"{var}.{prop} = coalesce({var}.{prop}, [])" for prop in lists] + [f"{var}.tlp = coalesce({var}.tlp, {tlp})"]
+        [f"{var}.{prop} = coalesce({var}.{prop}, [])" for prop in lists]
+        + [node_view.unjudged_item(var, tlp), f"{var}.tlp = {node_view.level_until_judged(var, tlp)}"]
     )
 
 
@@ -2752,7 +2754,7 @@ ON CREATE SET n.first_imported_at = datetime(),
               n.uuid = row.node_uuid,
               n.edgeguard_managed = true,
               {_create_active("n")}
-ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
 SET n.confidence_score = CASE
         WHEN row.open AND (n.confidence_score IS NULL OR row.confidence > n.confidence_score)
         THEN row.confidence
@@ -2767,7 +2769,8 @@ SET n.confidence_score = CASE
     n.misp_event_ids = {_by_records(_unless_null("row.misp_event_id", "n.misp_event_ids"), "n.misp_event_ids")},
     n.misp_attribute_ids = {_by_records(_unless_null("row.misp_attribute_id", "n.misp_attribute_ids"), "n.misp_attribute_ids")},
     {",\n    ".join(_cve_batch_node_prop_item(prop) for prop in _CVE_NODE_PROPS)},
-    n.tlp = CASE WHEN row.create_tlp IS NOT NULL THEN coalesce(n.tlp, row.create_tlp)
+    {node_view.unjudged_item("n", "row.create_tlp")},
+    n.tlp = CASE WHEN row.create_tlp IS NOT NULL THEN {node_view.level_until_judged("n", "row.create_tlp")}
         WHEN row.tlp IS NULL THEN n.tlp ELSE {_tlp_most_restrictive_clause("n.tlp", "row.tlp")} END
 {CVE_DESCRIPTIONS.set_cypher("n", "n, row", "row.description", "row.description_source", "row.description_rank", "row.description_truncated", "row.description_length")}
 """
@@ -3340,7 +3343,7 @@ UNWIND $rows AS row
 MATCH (s:Source {{source_id: row.source_id}})
 MERGE (n:ThreatReport {{record_ref: row.record_ref}})
 ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
-ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
 WITH n, row, s, {_report_keep_projection("ThreatReport")}, n.tlp AS old_tlp
 FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
 SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
@@ -3360,7 +3363,7 @@ UNWIND $rows AS row
 MATCH (s:Source {{source_id: row.source_id}})
 MERGE (n:VulnerabilityAdvisory {{record_ref: row.record_ref}})
 ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
-ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
 WITH n, row, s, {_report_keep_projection("VulnerabilityAdvisory")}, n.tlp AS old_tlp
 FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
 SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
@@ -4712,7 +4715,7 @@ class Neo4jClient:
                     ON CREATE SET s.created_at = datetime(),
                                   s.uuid = $source_uuid,
                                   s.edgeguard_managed = true
-                    ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
+                    ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE coalesce(s.edgeguard_enriched, true) END
                     SET s.name = $name,
                         s.type = $type,
                         s.reliability = $reliability,
@@ -5014,7 +5017,7 @@ class Neo4jClient:
             ON CREATE SET n.first_imported_at = datetime(),
                           n.uuid = $node_uuid,
                           n.edgeguard_managed = true{create_items}
-            ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+            ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
 
             // A write without records accumulates sources and zones (the arrays deduplicated in one step).
             SET {confidence_items}
@@ -7076,9 +7079,10 @@ class Neo4jClient:
                 ON CREATE SET n.first_imported_at = datetime(),
                               n.uuid = item.node_uuid,
                               n.edgeguard_managed = true
-                ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+                ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
                 SET {_view_items},
-                    n.tlp = CASE WHEN item.create_tlp IS NOT NULL THEN coalesce(n.tlp, item.create_tlp)
+                    {node_view.unjudged_item("n", "item.create_tlp")},
+                    n.tlp = CASE WHEN item.create_tlp IS NOT NULL THEN {node_view.level_until_judged("n", "item.create_tlp")}
                         ELSE {_tlp_most_restrictive_clause("n.tlp", "item.tlp")} END,
                     n.last_updated = datetime(),
                     n.uuid = coalesce(n.uuid, item.node_uuid)
@@ -8114,7 +8118,7 @@ class Neo4jClient:
         ON CREATE SET i.uuid = $ip_uuid,
                       i.first_imported_at = datetime(),
                       i.edgeguard_managed = true
-        ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE true END
+        ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE coalesce(i.edgeguard_enriched, true) END
         SET i.status = $status,
             i.tag = {_dedup_concat_clause("i.tag", "$tag_list")},
             i.version = $version,
@@ -8155,7 +8159,7 @@ class Neo4jClient:
         query = """
         MERGE (h:Host {hostname: $hostname})
         ON CREATE SET h.uuid = $host_uuid, h.edgeguard_managed = true
-        ON MATCH SET h.edgeguard_enriched = CASE WHEN h.edgeguard_managed = true THEN h.edgeguard_enriched ELSE true END
+        ON MATCH SET h.edgeguard_enriched = CASE WHEN h.edgeguard_managed = true THEN h.edgeguard_enriched ELSE coalesce(h.edgeguard_enriched, true) END
         SET h.first_seen = CASE WHEN h.first_seen IS NULL THEN datetime() ELSE h.first_seen END,
             h.last_updated = datetime(),
             h.uuid = coalesce(h.uuid, $host_uuid)
@@ -8187,7 +8191,7 @@ class Neo4jClient:
         query = """
         MERGE (d:Device {device_id: $device_id})
         ON CREATE SET d.uuid = $device_uuid, d.edgeguard_managed = true
-        ON MATCH SET d.edgeguard_enriched = CASE WHEN d.edgeguard_managed = true THEN d.edgeguard_enriched ELSE true END
+        ON MATCH SET d.edgeguard_enriched = CASE WHEN d.edgeguard_managed = true THEN d.edgeguard_enriched ELSE coalesce(d.edgeguard_enriched, true) END
         SET d.first_seen = CASE WHEN d.first_seen IS NULL THEN datetime() ELSE d.first_seen END,
             d.last_updated = datetime(),
             d.uuid = coalesce(d.uuid, $device_uuid)
@@ -8208,7 +8212,7 @@ class Neo4jClient:
         query = """
         MERGE (s:Subnet {range: $range})
         ON CREATE SET s.uuid = $subnet_uuid, s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
+        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE coalesce(s.edgeguard_enriched, true) END
         SET s.note = $note,
             s.version = $version,
             s.first_seen = CASE WHEN s.first_seen IS NULL THEN datetime() ELSE s.first_seen END,
@@ -8239,7 +8243,7 @@ class Neo4jClient:
         query = """
         MERGE (ns:NetworkService {port: $port, protocol: $protocol})
         ON CREATE SET ns.uuid = $ns_uuid, ns.edgeguard_managed = true
-        ON MATCH SET ns.edgeguard_enriched = CASE WHEN ns.edgeguard_managed = true THEN ns.edgeguard_enriched ELSE true END
+        ON MATCH SET ns.edgeguard_enriched = CASE WHEN ns.edgeguard_managed = true THEN ns.edgeguard_enriched ELSE coalesce(ns.edgeguard_enriched, true) END
         SET ns.service = $service,
             ns.first_seen = CASE WHEN ns.first_seen IS NULL THEN datetime() ELSE ns.first_seen END,
             ns.last_updated = datetime(),
@@ -8268,7 +8272,7 @@ class Neo4jClient:
         query = """
         MERGE (sv:SoftwareVersion {version: $version})
         ON CREATE SET sv.uuid = $sv_uuid, sv.edgeguard_managed = true
-        ON MATCH SET sv.edgeguard_enriched = CASE WHEN sv.edgeguard_managed = true THEN sv.edgeguard_enriched ELSE true END
+        ON MATCH SET sv.edgeguard_enriched = CASE WHEN sv.edgeguard_managed = true THEN sv.edgeguard_enriched ELSE coalesce(sv.edgeguard_enriched, true) END
         SET sv.cve_timestamp = $cve_timestamp,
             sv.first_seen = CASE WHEN sv.first_seen IS NULL THEN datetime() ELSE sv.first_seen END,
             sv.last_updated = datetime(),
@@ -8296,7 +8300,7 @@ class Neo4jClient:
         query = """
         MERGE (a:Application {name: $name})
         ON CREATE SET a.uuid = $app_uuid, a.edgeguard_managed = true
-        ON MATCH SET a.edgeguard_enriched = CASE WHEN a.edgeguard_managed = true THEN a.edgeguard_enriched ELSE true END
+        ON MATCH SET a.edgeguard_enriched = CASE WHEN a.edgeguard_managed = true THEN a.edgeguard_enriched ELSE coalesce(a.edgeguard_enriched, true) END
         SET a.first_seen = CASE WHEN a.first_seen IS NULL THEN datetime() ELSE a.first_seen END,
             a.last_updated = datetime(),
             a.uuid = coalesce(a.uuid, $app_uuid)
@@ -8324,7 +8328,7 @@ class Neo4jClient:
         query = """
         MERGE (r:Role {permission: $permission})
         ON CREATE SET r.uuid = $role_uuid, r.edgeguard_managed = true
-        ON MATCH SET r.edgeguard_enriched = CASE WHEN r.edgeguard_managed = true THEN r.edgeguard_enriched ELSE true END
+        ON MATCH SET r.edgeguard_enriched = CASE WHEN r.edgeguard_managed = true THEN r.edgeguard_enriched ELSE coalesce(r.edgeguard_enriched, true) END
         SET r.first_seen = CASE WHEN r.first_seen IS NULL THEN datetime() ELSE r.first_seen END,
             r.last_updated = datetime(),
             r.uuid = coalesce(r.uuid, $role_uuid)
@@ -8343,7 +8347,7 @@ class Neo4jClient:
         query = """
         MERGE (c:Component {name: $name})
         ON CREATE SET c.edgeguard_managed = true
-        ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END
+        ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE coalesce(c.edgeguard_enriched, true) END
         SET c.first_seen = CASE WHEN c.first_seen IS NULL THEN datetime() ELSE c.first_seen END,
             c.last_updated = datetime()
         """
@@ -8361,7 +8365,7 @@ class Neo4jClient:
         query = """
         MERGE (m:Mission {name: $name})
         ON CREATE SET m.edgeguard_managed = true
-        ON MATCH SET m.edgeguard_enriched = CASE WHEN m.edgeguard_managed = true THEN m.edgeguard_enriched ELSE true END
+        ON MATCH SET m.edgeguard_enriched = CASE WHEN m.edgeguard_managed = true THEN m.edgeguard_enriched ELSE coalesce(m.edgeguard_enriched, true) END
         SET m.criticality = $criticality,
             m.structure = $structure,
             m.description = $description,
@@ -8389,7 +8393,7 @@ class Neo4jClient:
         query = """
         MERGE (o:OrganizationUnit {name: $name})
         ON CREATE SET o.edgeguard_managed = true
-        ON MATCH SET o.edgeguard_enriched = CASE WHEN o.edgeguard_managed = true THEN o.edgeguard_enriched ELSE true END
+        ON MATCH SET o.edgeguard_enriched = CASE WHEN o.edgeguard_managed = true THEN o.edgeguard_enriched ELSE coalesce(o.edgeguard_enriched, true) END
         SET o.first_seen = CASE WHEN o.first_seen IS NULL THEN datetime() ELSE o.first_seen END,
             o.last_updated = datetime()
         """
@@ -8421,7 +8425,7 @@ class Neo4jClient:
         query = """
         MERGE (md:MissionDependency {dependency_id: $dependency_id})
         ON CREATE SET md.edgeguard_managed = true
-        ON MATCH SET md.edgeguard_enriched = CASE WHEN md.edgeguard_managed = true THEN md.edgeguard_enriched ELSE true END
+        ON MATCH SET md.edgeguard_enriched = CASE WHEN md.edgeguard_managed = true THEN md.edgeguard_enriched ELSE coalesce(md.edgeguard_enriched, true) END
         SET md.first_seen = CASE WHEN md.first_seen IS NULL THEN datetime() ELSE md.first_seen END,
             md.last_updated = datetime()
         """
@@ -8461,7 +8465,7 @@ class Neo4jClient:
         query = """
         MERGE (u:User {username: $username, domain: $domain})
         ON CREATE SET u.uuid = $node_uuid, u.edgeguard_managed = true
-        ON MATCH SET u.edgeguard_enriched = CASE WHEN u.edgeguard_managed = true THEN u.edgeguard_enriched ELSE true END
+        ON MATCH SET u.edgeguard_enriched = CASE WHEN u.edgeguard_managed = true THEN u.edgeguard_enriched ELSE coalesce(u.edgeguard_enriched, true) END
         SET u.first_seen = CASE WHEN u.first_seen IS NULL THEN datetime() ELSE u.first_seen END,
             u.last_updated = datetime(),
             u.uuid = coalesce(u.uuid, $node_uuid)
@@ -8505,7 +8509,7 @@ class Neo4jClient:
         query = f"""
         MERGE (c:CVE {{cve_id: $cve_id}})
         ON CREATE SET c.uuid = $cve_uuid, c.edgeguard_managed = true
-        ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END
+        ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE coalesce(c.edgeguard_enriched, true) END
         SET c.published = {_set_if_absent_clause("c.published", "$published")},
             c.last_modified = {_set_if_absent_clause("c.last_modified", "$last_modified")},
             c.cpe_type = coalesce($cpe_type, c.cpe_type),
@@ -8557,7 +8561,7 @@ class Neo4jClient:
         query = """
         MERGE (n:Node {node_id: $node_id})
         ON CREATE SET n.edgeguard_managed = true
-        ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+        ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
         SET n.degree_centrality = $degree_centrality,
             n.pagerank_centrality = $pagerank_centrality,
             n.first_seen = CASE WHEN n.first_seen IS NULL THEN datetime() ELSE n.first_seen END,
@@ -9345,7 +9349,7 @@ class Neo4jClient:
             query = """
             MERGE (a:Alert {alert_id: $alert_id})
             ON CREATE SET a.uuid = $node_uuid, a.edgeguard_managed = true
-            ON MATCH SET a.edgeguard_enriched = CASE WHEN a.edgeguard_managed = true THEN a.edgeguard_enriched ELSE true END
+            ON MATCH SET a.edgeguard_enriched = CASE WHEN a.edgeguard_managed = true THEN a.edgeguard_enriched ELSE coalesce(a.edgeguard_enriched, true) END
             SET a.source = $source,
                 a.zone = $zone,
                 a.timestamp = $timestamp,
@@ -9537,7 +9541,7 @@ class Neo4jClient:
         merge = f"""
         MERGE (i:Indicator {{indicator_type: $indicator_type, value: $value}})
         ON CREATE SET i.first_imported_at = datetime(), i.edgeguard_managed = true
-        ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE true END
+        ON MATCH SET i.edgeguard_enriched = CASE WHEN i.edgeguard_managed = true THEN i.edgeguard_enriched ELSE coalesce(i.edgeguard_enriched, true) END
         SET i.last_updated = datetime(), i.tlp = coalesce(i.tlp, $tlp), i.uuid = coalesce(i.uuid, $node_uuid)
         WITH i, {judged} AS _has_records
         FOREACH (_open IN CASE WHEN NOT _has_records OR {link_tlp.node_open("i")} THEN [1] ELSE [] END |
