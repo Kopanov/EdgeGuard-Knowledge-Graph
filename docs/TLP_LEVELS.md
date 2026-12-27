@@ -115,7 +115,7 @@ All of this happens in the same step of the sync: it reads the current levels, r
 | Link | Listed by source and report id | Only in `restricted_refs` / `restricted_event_ids` |
 | REST, GraphQL, Wazuh lists, alert enrichment | Nodes, links and campaigns are served and counted | Neither served nor counted |
 | STIX export | Exported with the matching TLP marking | Nodes are not exported. Exported with their marking: campaigns, and links between two open nodes that only restricted records state, without naming a source or report |
-| Reports | Title, a summary of at most 500 characters and the names the report states | Only ids, source URL, dates and counts. In the graph the node also keeps the ids of the techniques it names, and its links to what it names, marked with its level. The STIX report has its marking, no text, and the open objects it names |
+| Reports | Title, a summary of at most 500 characters and the names the report states | Only ids, source URL, dates and counts. In the graph the node also keeps the ids of the techniques it names, and its links to what it names, marked with its level. The STIX report has its marking, no text, and the open objects it names. `POST /search/indicator` lists a restricted report beside an open indicator it names, with these fields only |
 | Which malware counts as shared by many actors (campaigns) | Counted | Not counted |
 | VirusTotal lookups | Hashes are looked up | Not sent: neither a hash with a restricted tag, nor one whose OTX pulse is restricted now |
 
@@ -192,7 +192,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
-- 2026-12-27 — "What changes a level": an analyst's tag on a report record.
+- 2026-12-27 — "What changes a level": an analyst's tag on a report record. "What the level affects": where a restricted report is still listed.
 - 2026-12-26 — When a record beside an open one is made stricter or deleted, its values and its merged name leave the node at the same sync, and come back when its report opens; the limits "A value can outlive its record" and "A merged name can come back late" are gone.
 - 2026-12-25 — Limits: a node outlives its last record.
 - 2026-12-24 — First version.
