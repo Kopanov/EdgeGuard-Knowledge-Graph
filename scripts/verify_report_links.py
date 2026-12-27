@@ -76,11 +76,15 @@ _REFS_PER_READ = 200
 _KEYS_PER_READ = 5000
 
 
-def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+# How long one read may take (``--query-timeout``); ``main`` sets it on every call.
+_query_timeout = neo4j_http_endpoint.QUERY_TIMEOUT_SECONDS
+
+
+def _post(statement: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """One read-only statement over the HTTP Query API (``neo4j_http_endpoint``)."""
     body = json.dumps({"statement": statement, "parameters": params or {}, "accessMode": "Read"}).encode()
     req = neo4j_http_endpoint.query_request(body)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — the configured Neo4j
+    with urllib.request.urlopen(req, timeout=_query_timeout) as resp:  # noqa: S310 — the configured Neo4j
         payload = json.loads(resp.read().decode())
     if payload.get("errors"):
         raise RuntimeError(f"Neo4j answered an error ({len(payload['errors'])})")
@@ -310,8 +314,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metavar="PATH",
         help="the checkpoint JSON: leave out the records on report_pending and report_not_in_misp",
     )
+    neo4j_http_endpoint.add_query_timeout_argument(ap)
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = ap.parse_args(argv)
+    global _query_timeout
+    _query_timeout = args.query_timeout
     if args.sample is not None and args.sample < 0:
         ap.error("--sample must be 0 or more")
     try:
@@ -336,7 +343,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
-        print(f"ERROR: cannot query Neo4j: {type(exc).__name__}", file=sys.stderr)
+        timed_out = neo4j_http_endpoint.is_timeout(exc)
+        reason = neo4j_http_endpoint.timeout_note(_query_timeout) if timed_out else type(exc).__name__
+        print(f"ERROR: cannot query Neo4j: {reason}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, indent=2, default=str))

@@ -653,6 +653,12 @@ python scripts/verify_report_links.py --report-state checkpoints/baseline_checkp
 python scripts/verify_report_links.py --sample 200 --json                                   # 200 of them
 ```
 
+Both scripts wait 180 seconds for the answer of one Neo4j read, `links_match_their_records` 600 seconds. A read of every
+link of a 730-day graph takes longer when Neo4j's page cache is much smaller than the store (on a disk with a cold cache,
+or on a host below the memory profile above). The script then stops with exit code 2 and `no answer within 180 s`: that is
+no result, not a failed check. Give it more time with `--query-timeout <seconds>`, for example 3600. Neo4j may go on with
+the read of the stopped script; `SHOW TRANSACTIONS` lists it.
+
 Run it when no sync, no `build_relationships` run and no enrichment run is in progress. A sync writes nodes and the
 claims on them whose links the `build_relationships` run after it builds (in the baseline DAG and in
 `edgeguard_neo4j_sync`), so between the two the checks of those links fail by design: `uses_technique_complete`,
@@ -804,10 +810,11 @@ live graph via [`scripts/run_cypher_catalog_http.py`](../scripts/run_cypher_cata
 
 ---
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The two acceptance scripts take `--query-timeout` for a graph whose reads take longer than 180 seconds.
 - 2026-12-26 — New check 8c `node_uuids_are_unique`: every node EdgeGuard created has a `uuid` of its own.
 - 2026-12-26 — A closed record is no defect: the checks that expect a source's values or claims on a node judge the nodes with an open record of that source, `in_tactic_complete` tells a closed tactic from a lost one, and 18c takes the level of a record stricter than its report.
 - 2026-12-26 — 18g `nodes_show_open_records_only` also fails on an open node that names a feed or a record none of its open records is, or whose `values_left_out` does not match its records.

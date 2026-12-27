@@ -4166,6 +4166,45 @@ class TestTheCommand:
         assert "Neo.ClientError.Statement.SyntaxError" in capsys.readouterr().err
         assert [body["accessMode"] for body in sent] == ["Read"]
 
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_a_read_waits_as_long_as_the_option_says(self, vfb, monkeypatch, capsys, wrapped):
+        """A read of every link of a large graph takes minutes when the page cache is small. Without an answer in time
+        the script exits 2 and names the option, whether ``urllib`` raises the timeout as it is or in a ``URLError``."""
+        waited = []
+
+        def silent(request, timeout=None):
+            waited.append(timeout)
+            raise vfb.urllib.error.URLError(TimeoutError("timed out")) if wrapped else TimeoutError("timed out")
+
+        monkeypatch.setattr(vfb.urllib.request, "urlopen", silent)
+        for argv, seconds in (([], 180), (["--query-timeout", "900"], 900), ([], 180)):
+            monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", *argv])
+            assert vfb.main() == 2
+            err = capsys.readouterr().err
+            assert waited[-1] == seconds
+            assert f"no answer within {seconds} s" in err and "--query-timeout" in err
+
+    @pytest.mark.parametrize(("option", "seconds"), [(None, 600), ("60", 600), ("900", 900)])
+    def test_the_link_reads_never_wait_shorter_than_their_own_limit(self, vfb, monkeypatch, option, seconds):
+        """18e reads one kind of link per statement and has a limit of its own; a higher option raises it."""
+        waited = []
+
+        def answer(request, timeout=None):
+            waited.append(timeout)
+            return io.BytesIO(json.dumps({"data": {"fields": ["c"], "values": [[1]]}}).encode())
+
+        monkeypatch.setattr(vfb.urllib.request, "urlopen", answer)
+        monkeypatch.setattr(vfb, "_query_timeout", int(option) if option else vfb._query_timeout)
+        assert vfb._HttpLinkClient().run_strict("RETURN 1 AS c") == [{"c": 1}]
+        assert waited == [seconds]
+
+    @pytest.mark.parametrize("value", ["0", "-5", "soon"])
+    def test_a_time_that_is_no_time_is_refused(self, vfb, monkeypatch, capsys, value):
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--query-timeout", value])
+        with pytest.raises(SystemExit) as stopped:
+            vfb.main()
+        assert stopped.value.code == 2 and "--query-timeout" in capsys.readouterr().err
+
 
 class TestIndicatorCveReportLinks:
     """Check 10a6 (2026-10-18): ``(Indicator)-[:INDICATES]->(CVE)`` says "named in the same OTX report"
