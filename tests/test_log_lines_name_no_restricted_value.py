@@ -8,9 +8,11 @@ the path was taken (its line is in the log) and that no line holds ``MARK``. A r
 where the line names it.
 """
 
+import ast
 import contextlib
 import json
 import logging
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -87,6 +89,14 @@ PARSED = {
         _attribute("threat-actor", f"{MARK} team", "MITRE_USES_TECHNIQUES:{" + MARK, "source:AlienVault-OTX"),
         "Unreadable MITRE_USES_TECHNIQUES",
     ),
+    "an unreadable phase block": (
+        _attribute("text", f"T1059 - {MARK}", "MITRE_TACTIC_PHASES:{" + MARK, "source:MITRE-ATT&CK"),
+        "Unreadable MITRE_TACTIC_PHASES",
+    ),
+    "an unreadable tool block": (
+        _attribute("text", f"S0002 - {MARK}", "MITRE_USES_TECHNIQUES:{" + MARK, "source:MITRE-ATT&CK"),
+        "Unreadable MITRE_USES_TECHNIQUES",
+    ),
     "an unreadable malware block": (
         _attribute("malware-type", f"{MARK}bot", "MITRE_USES_TECHNIQUES:{" + MARK, "source:AlienVault-OTX"),
         "Failed to parse MITRE_USES_TECHNIQUES",
@@ -113,6 +123,7 @@ def test_a_restricted_attribute_is_named_by_its_uuid(sync, caplog, attribute, li
     messages = [m for r in caplog.records if line in (m := r.getMessage())]
     assert any(UUID in m or "<restricted>" in m for m in messages), messages
     _assert_not_named(caplog.text)
+    assert not any(attribute["value"].split()[0] in m for m in messages), "an ATT&CK id is what the record states too"
 
 
 def test_a_property_left_out_is_counted_under_the_attribute(sync):
@@ -245,6 +256,7 @@ def _client_that_fails() -> nc.Neo4jClient:
     return client
 
 
+BATCH = {"label": "CVE", "source_id": "nvd", "batch_len": 1, "query_kwargs": {}}
 CLIENT_CALLS = {
     "constraints": lambda c: c.create_constraints.__wrapped__(c),
     "CVE score": lambda c: c._set_cve_score_from_cvss(CVE),
@@ -252,6 +264,9 @@ CLIENT_CALLS = {
     "node": lambda c: c.merge_node_with_source("CVE", {"cve_id": CVE}, {"tlp": "amber"}, "alienvault_otx"),
     "technique": lambda c: c.merge_node_with_source("Malware", {"name": MARK}, {"tlp": "amber"}, "alienvault_otx"),
     "read": lambda c: c.run("RETURN 1"),
+    "source link": lambda c: c._upsert_sourced_relationship("CVE", {"cve_id": CVE}, "alienvault_otx", None, 0.5),
+    "batch": lambda c: nc._execute_batch_with_retry(c.driver, "RETURN 1", **BATCH),
+    "batch with an answer": lambda c: nc._execute_batch_with_retry_rows(c.driver, "RETURN 1", **BATCH),
 }
 
 
@@ -319,6 +334,14 @@ def test_at_debug_the_servers_text_is_complete(caplog):
     assert MARK in caplog.text
 
 
+@pytest.mark.parametrize("call", CLIENT_CALLS.values(), ids=CLIENT_CALLS.keys())
+def test_the_switch_reaches_every_failure_line_of_the_client(caplog, monkeypatch, call):
+    monkeypatch.setenv("EDGEGUARD_LOG_FULL_ERRORS", "true")
+    with caplog.at_level(logging.INFO, logger="neo4j_client"), contextlib.suppress(nc.neo4j_exceptions.Neo4jError):
+        call(_client_that_fails())
+    assert MARK in caplog.text
+
+
 @pytest.mark.parametrize("value, shown", [("true", True), ("1", True), ("false", False), ("", False)])
 def test_the_operator_can_ask_for_the_texts(monkeypatch, value, shown):
     """``EDGEGUARD_LOG_FULL_ERRORS``: read when a line is written, and by a child process too (the environment)."""
@@ -343,6 +366,59 @@ def test_a_fault_of_our_code_is_named_by_its_place():
     assert nc.error_for_log(transient).endswith(
         "[Neo.TransientError.Transaction.DeadlockDetected]: " + transient.message
     )
+
+
+def test_an_error_of_the_driver_is_named_by_the_statement_that_met_it():
+    """The driver raises inside the function every statement goes through, whose line says nothing."""
+    client = _client_that_fails()
+
+    def refuse(*_args, **_kwargs):
+        raise nc.neo4j_exceptions.ResultError(None, "x")
+
+    client.driver.session.return_value.__enter__.return_value.run.side_effect = refuse
+    client.driver = nc._TimeoutDriver(client.driver)
+    places = []
+    for statement in (client.read_link_tlp_changed, lambda: client.stamp_link_tlp_settled(["r"])):
+        with pytest.raises(nc.neo4j_exceptions.ResultError) as raised:
+            statement()
+        places.append(nc.error_for_log(raised.value).split(" at ")[1])
+    lines = (_SRC / "neo4j_client.py").read_text(encoding="utf-8").splitlines()
+    assert "CHANGED_QUERY" in lines[int(places[0].split(":")[1]) - 1], places
+    assert places[0] != places[1]
+
+
+def _logged_type_names(path: Path) -> list:
+    """The lines of *path* where a logging call at INFO or above is given ``type(x).__name__`` without the text of x."""
+    found = []
+    for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+            continue
+        if call.func.attr not in ("info", "warning", "error", "critical") or ast.unparse(call.func.value) != "logger":
+            continue
+        given = [ast.unparse(a) for a in call.args]
+        for argument in given:
+            named = re.fullmatch(r"type\((e|exc|err|error|last|last_exc)\)\.__name__", argument)
+            if named and named.group(1) not in given:
+                found.append(call.lineno)
+    return found
+
+
+@pytest.mark.parametrize("module", ["neo4j_client", "run_misp_to_neo4j", "link_compiler", "node_view", "graphql_api"])
+def test_a_failure_line_gives_more_than_the_class(module):
+    """``error_for_log`` adds the server's code or the place, and the text when the operator asks for it; a class
+    written by hand leaves all three out."""
+    assert _logged_type_names(_SRC / f"{module}.py") == []
+
+
+def test_the_raw_query_endpoint_logs_its_error_by_the_same_rule(caplog, monkeypatch):
+    query_api = pytest.importorskip("query_api")
+    for asked, shown in (("", False), ("true", True)):
+        monkeypatch.setenv("EDGEGUARD_LOG_FULL_ERRORS", asked)
+        caplog.clear()
+        with pytest.raises(Exception) as raised:
+            query_api._raise_api_error(_server_error(), "Admin query failed", log_text=False)
+        assert raised.value.status_code == 500 and TYPE_ERROR in caplog.text
+        assert (MARK in caplog.text) is shown
 
 
 def test_a_missing_apoc_function_is_recognised_behind_the_shortened_text():

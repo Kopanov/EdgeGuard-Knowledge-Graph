@@ -72,6 +72,7 @@ from graphql_schema import (
 from ioc_normalize import indicator_type_filter, normalize_cve_id
 from neo4j_client import NEO4J_READ_TIMEOUT, Neo4jClient
 from neo4j_connection import ApiNeo4jConnection
+from neo4j_error_text import error_for_log
 from package_meta import deployed_git_sha, package_version
 
 logger = logging.getLogger(__name__)
@@ -886,7 +887,7 @@ def _resolve_reports(client: Neo4jClient, label: str, query: Any, limit: int, of
         with client.driver.session(default_access_mode="READ") as session:
             rows = list(session.run(statement, **params, timeout=NEO4J_READ_TIMEOUT))
     except Exception as exc:
-        logger.error("GraphQL %s failed (%s)", what, type(exc).__name__)
+        logger.error("GraphQL %s failed (%s)", what, error_for_log(exc))
         raise ReportQueryFailed(_REPORT_QUERY_FAILED) from None
     counts = {"other_label": 0, "capped": 0, "dropped_links": 0}
     results = [obj for obj in (_report_object(label, row, counts) for row in rows) if obj is not None]

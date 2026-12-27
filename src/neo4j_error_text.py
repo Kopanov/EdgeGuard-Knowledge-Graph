@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 FULL_ERRORS_ENV = "EDGEGUARD_LOG_FULL_ERRORS"
 NOT_SHOWN = f"not shown, it may quote a value of the graph ({FULL_ERRORS_ENV}=true shows it)"
 _SRC = os.path.dirname(os.path.abspath(__file__))
+# The functions many statements go through, by file: where the driver raises, not what went wrong.
+_SHARED_FUNCTIONS = {
+    "neo4j_client.py": frozenset({"_send", "_call", "__iter__", "run", "wrapper", "_strict_rows"}),
+    "node_view.py": frozenset({"_rows"}),
+}
 
 # Codes, by prefix, whose message holds no value of the graph (https://neo4j.com/docs/status-codes/current/errors/).
 _CODES_WITHOUT_DATA = (
@@ -85,9 +90,11 @@ def error_for_log(exc: Any) -> str:
 
 
 def _place(exc: Any) -> str:
-    """`` at <file>:<line>``, the last line of EdgeGuard's own code in the traceback of *exc*, or nothing."""
+    """`` at <file>:<line>``, the last line of EdgeGuard's own code in the traceback of *exc* outside
+    ``_SHARED_FUNCTIONS``, or nothing."""
     frames = traceback.extract_tb(getattr(exc, "__traceback__", None))
     ours = [f for f in frames if os.path.abspath(f.filename).startswith(_SRC + os.sep)]
+    ours = [f for f in ours if f.name not in _SHARED_FUNCTIONS.get(os.path.basename(f.filename), ())] or ours
     return f" at {os.path.basename(ours[-1].filename)}:{ours[-1].lineno}" if ours else ""
 
 

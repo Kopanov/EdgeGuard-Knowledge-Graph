@@ -5,6 +5,7 @@ Universal feeds that apply to all zones
 Sources: ThreatFox, URLhaus, MalwareBazaar
 """
 
+import gc
 import os
 import sys
 
@@ -82,14 +83,14 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
     """
     install_export_key_log_filter()  # idempotent; already installed when collector_utils was imported
 
-    def ask(**extra: Any) -> requests.Response:
+    def ask(retries: int = 3, **extra: Any) -> requests.Response:
         return request_with_rate_limit_retries(
             "GET",
             url,
             session=None,
             timeout=timeout,
             verify=SSL_VERIFY,
-            max_rate_limit_retries=3,
+            max_rate_limit_retries=retries,
             fallback_delay_sec=30.0,
             retry_on_403=False,
             context=context,
@@ -103,6 +104,7 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
     except Exception as exc:
         raise scrub_export_key_error(exc, key)
     scrub_export_key_response(response, key)
+    gc.collect()  # a break leaves a reference cycle in the HTTP library that holds two copies of the file (2026-12-27)
     return response
 
 
@@ -122,62 +124,74 @@ def _read_whole_export(
     On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended each of a run's 8 downloads after about
     a minute, with 14 to 33 MB sent, so that starting over could not finish. The rest is asked with ``Range`` and the
     file's ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two
-    versions are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought nothing.
-    Without ``ETag`` or ranges, past the limits above, or when an answer is not the rest that was asked for, the
-    break is raised as it was before.
+    versions are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought
+    nothing, and so does a part that ends early without an error: the file is complete at its ``Content-Length`` only.
+    Without a strong ``ETag``, ranges or a length the break is raised as it was before; past the limits above, or when
+    an answer is not the rest that was asked for, ``ChunkedEncodingError`` says how far the download came.
     """
     if response.status_code != 200 or getattr(response, "raw", None) is None:
         if getattr(response, "raw", None) is not None:
             _ = response.content  # an error answer is short: read it, so that the connection is released
         return response
-    started, empty, whole = time.monotonic(), 0, response
+    started, empty, whole, etag = time.monotonic(), 0, response, _resumable_etag(response)
     part: Optional[requests.Response] = response
-    broken: Optional[Exception] = None
     body = bytearray()
     while True:
         before = len(body)
-        if part is not None:
-            try:
+        try:
+            if part is not None:
                 for chunk in part.iter_content(chunk_size=_EXPORT_CHUNK):
                     body += chunk
-                break
-            except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError) as error:
-                broken = error
-                part.close()
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError):
+            if not etag:
+                raise
+        size = int(whole.headers["Content-Length"]) if etag else len(body)
+        if len(body) == size:
+            break
+        if part is not None:
+            part.close()
+        came = f"the server ended the download at {len(body)} of {size} bytes"
         empty = 0 if len(body) - before >= _EXPORT_CHUNK else empty + 1
-        etag, size = whole.headers.get("ETag", ""), whole.headers.get("Content-Length", "?")
-        resumable = (
-            etag.startswith('"')
-            and whole.headers.get("Accept-Ranges", "").lower() == "bytes"
-            and whole.headers.get("Content-Encoding", "identity").lower() == "identity"
-        )
-        spent = empty >= EXPORT_RESUME_MAX_EMPTY or time.monotonic() - started > EXPORT_RESUME_MAX_SECONDS
-        if broken is not None and (spent or not resumable):
-            raise broken
-        logger.info(f"{context}: the server ended the download at {len(body)} of {size} bytes; asking for the rest")
+        left = EXPORT_RESUME_MAX_SECONDS - (time.monotonic() - started)
+        if empty >= EXPORT_RESUME_MAX_EMPTY or left <= 0 or len(body) >= size:
+            raise requests.exceptions.ChunkedEncodingError(came)
+        logger.info(f"{context}: {came}; asking for the rest")
         time.sleep(EXPORT_RESUME_PAUSE_SECONDS * (1 + 4 * empty))
+        rest = {"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"}
         try:
-            part = ask(headers={"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"})
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
-            part, broken = None, error
+            part = ask(retries=0, headers=rest)  # this loop counts and waits, not the helper
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            part = None
             continue
         if part.status_code == 200:  # another version of the file: from its start
-            whole = part
+            whole, etag = part, _resumable_etag(part)
             body.clear()
         elif part.status_code == 429 or part.status_code >= 500:
             part.close()
             part = None
-        elif part.status_code != 206 or part.headers.get("Content-Range") != f"bytes {len(body)}-{_last(size)}/{size}":
+        elif (
+            part.status_code != 206
+            or part.headers.get("Content-Range") != f"bytes {len(body)}-{size - 1}/{size}"
+            or part.headers.get("ETag", etag) != etag
+        ):
             part.close()
-            raise broken or requests.exceptions.ChunkedEncodingError("the answer is not the rest of the file")
+            raise requests.exceptions.ChunkedEncodingError(
+                f"{came}; the answer (HTTP {part.status_code}) is not the rest of that file"
+            )
     whole._content = bytes(body)  # what ``Response.content`` keeps after its own read
     whole._content_consumed = True  # type: ignore[attr-defined]
     return whole
 
 
-def _last(size: str) -> str:
-    """The number of the last byte of a file of *size* bytes, as ``Content-Range`` writes it."""
-    return str(int(size) - 1) if size.isdigit() else "?"
+def _resumable_etag(response: requests.Response) -> str:
+    """The ``ETag`` of a file whose rest can be asked for: a strong one, of a file sent as it is, with its length, by
+    a server that takes ranges. Else nothing."""
+    headers = response.headers
+    takes_ranges = headers.get("Accept-Ranges", "").lower() == "bytes"
+    as_it_is = headers.get("Content-Encoding", "identity").lower() == "identity"
+    etag = headers.get("ETag", "")
+    known = etag.startswith('"') and headers.get("Content-Length", "").isdigit()
+    return etag if known and takes_ranges and as_it_is else ""
 
 
 def get_zones_from_malware(malware_name: str) -> List[str]:

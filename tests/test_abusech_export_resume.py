@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import logging
 import os
 import sys
 import threading
+import types
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
@@ -27,6 +29,9 @@ SECOND = FIRST.replace(b"198.51.100.7", b"203.0.113.90")
 pytestmark = pytest.mark.network  # the local server below; nothing leaves the machine
 
 
+stopped = threading.Event()  # never set: ``wait`` is a pause that does not use the patched ``time.sleep``
+
+
 class _Server(http.server.BaseHTTPRequestHandler):
     """Serves ``plan``: one entry per request, (file, how many bytes of the answer it sends before it hangs up)."""
 
@@ -36,6 +41,12 @@ class _Server(http.server.BaseHTTPRequestHandler):
     etag = True
     status: Dict[int, int] = {}  # answers this status to the request of that number
     shift = 0  # by how many bytes the partial answer is off
+    if_range = True  # False: a server that takes Range and ignores If-Range
+    weak = False  # a weak ETag, which does not promise the same bytes
+    encoding = ""  # the Content-Encoding it names
+    clean_end: Dict[int, str] = {}  # how the short answer of that number ends without an error
+    total = 0  # what the partial answer adds to the file's size
+    stall: Dict[int, float] = {}  # seconds the answer of that number pauses after its bytes
 
     def do_GET(self) -> None:  # noqa: N802 - name required by http.server
         cls = type(self)
@@ -44,20 +55,31 @@ class _Server(http.server.BaseHTTPRequestHandler):
         if len(cls.asked) in cls.status:
             self.send_error(cls.status[len(cls.asked)])
             return
-        tag, start, code = f'"{hash(body)}"', 0, 200
-        if cls.ranges and self.headers.get("Range") and self.headers.get("If-Range") == tag:
+        tag, start, code = f'{"W/" if cls.weak else ""}"{hash(body)}"', 0, 200
+        if cls.ranges and self.headers.get("Range") and (self.headers.get("If-Range") == tag or not cls.if_range):
             start, code = int(self.headers["Range"][len("bytes=") : -1]) + cls.shift, 206
         self.send_response(code)
-        self.send_header("Content-Length", str(len(body) - start))
+        ending = cls.clean_end.get(len(cls.asked), "")
+        if ending == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+        elif ending != "no length":
+            self.send_header("Content-Length", str(cut if ending else len(body) - start))
+        if cls.encoding:
+            self.send_header("Content-Encoding", cls.encoding)
         if cls.ranges:
             self.send_header("Accept-Ranges", "bytes")
         if cls.etag:
             self.send_header("ETag", tag)
         if code == 206:
-            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body) + cls.total}")
         self.end_headers()
-        with contextlib.suppress(BrokenPipeError):  # the collector refuses a wrong part and hangs up first
-            self.wfile.write(body[start : start + cut])
+        with contextlib.suppress(
+            BrokenPipeError, ConnectionResetError
+        ):  # the collector refuses a wrong part and hangs up first
+            piece = body[start : start + cut]
+            self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(piece), piece) if ending == "chunked" else piece)
+            self.wfile.flush()
+            stopped.wait(cls.stall.get(len(cls.asked), 0))
         self.close_connection = True
 
     def log_message(self, *_args: object) -> None:
@@ -68,8 +90,10 @@ class _Server(http.server.BaseHTTPRequestHandler):
 def server(monkeypatch) -> Iterator[Any]:
     pauses: List[float] = []
     monkeypatch.setattr(gfc.time, "sleep", pauses.append)
-    kind = type("Server", (_Server,), {"plan": [], "asked": [], "status": {}, "pauses": pauses})
-    listening = http.server.HTTPServer(("127.0.0.1", 0), kind)
+    kind = type(
+        "Server", (_Server,), {"plan": [], "asked": [], "status": {}, "clean_end": {}, "stall": {}, "pauses": pauses}
+    )
+    listening = http.server.ThreadingHTTPServer(("127.0.0.1", 0), kind)
     thread = threading.Thread(target=listening.serve_forever, daemon=True)
     thread.start()
     kind.url = f"http://127.0.0.1:{listening.server_address[1]}/v2/files/exports/{KEY}/recent.csv"  # type: ignore[attr-defined]
@@ -81,8 +105,8 @@ def server(monkeypatch) -> Iterator[Any]:
         thread.join(timeout=5)
 
 
-def _download(server: Any) -> requests.Response:
-    return gfc.download_abusech_export(server.url, KEY, context="URLhaus", timeout=(5, 5))
+def _download(server: Any, read_timeout: float = 5) -> requests.Response:
+    return gfc.download_abusech_export(server.url, KEY, context="URLhaus", timeout=(5, read_timeout))
 
 
 ALL = len(FIRST) + 1
@@ -106,6 +130,96 @@ def test_a_file_that_changed_in_between_is_read_from_its_start(server) -> None:
     server.plan = [(FIRST, 300_000), (SECOND, 250_000), (SECOND, ALL)]
     assert _download(server).content == SECOND, "two versions of the file are never joined"
     assert len(server.asked) == 3
+    assert server.asked[1]["If-Range"] == f'"{hash(FIRST)}"' and server.asked[2]["If-Range"] == f'"{hash(SECOND)}"'
+    assert all(asked["Accept-Encoding"] == "identity" for asked in server.asked[1:]), "byte places of the file itself"
+
+
+@pytest.mark.parametrize("ending", ["no length", "chunked", "shorter length"])
+def test_a_part_that_ends_early_without_an_error_is_not_the_whole_file(server, ending) -> None:
+    """HTTP sees nothing wrong with such an answer: only the size of the file shows that bytes are missing."""
+    server.plan = [(FIRST, 300_000), (FIRST, 100_000), (FIRST, ALL)]
+    server.clean_end = {2: ending}
+    assert _download(server).content == FIRST
+    assert len(server.asked) == 3
+
+
+def test_a_server_that_ignores_if_range_gets_no_two_versions_joined(server) -> None:
+    other = FIRST[::-1]
+    server.plan, server.if_range = [(FIRST, 300_000), (other, ALL)], False
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        _download(server)
+    assert len(server.asked) == 2
+
+
+def test_a_part_of_a_file_of_another_size_is_not_joined(server) -> None:
+    server.plan, server.total = [(FIRST, 300_000), (FIRST, ALL)], 1
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        _download(server)
+    assert len(server.asked) == 2
+
+
+@pytest.mark.parametrize("setting, value", [("weak", True), ("encoding", "x-unknown")])
+def test_a_file_whose_bytes_are_not_certain_is_not_resumed(server, setting, value) -> None:
+    setattr(server, setting, value)
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        _download(server)
+    assert len(server.asked) == 1
+
+
+def test_a_server_that_stops_sending_is_asked_again(server) -> None:
+    """A read timeout inside the first answer, and one of the next request before its answer has begun."""
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    server.stall = {1: 3.0}
+    assert _download(server, read_timeout=0.5).content == FIRST
+    assert len(server.asked) == 2
+
+
+def test_a_request_that_times_out_loses_nothing(server, monkeypatch) -> None:
+    real, asked = gfc.request_with_rate_limit_retries, []
+
+    def slow_once(*args: Any, **kwargs: Any) -> requests.Response:
+        asked.append(kwargs["max_rate_limit_retries"])
+        if len(asked) == 2:
+            raise requests.exceptions.ReadTimeout("no answer")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gfc, "request_with_rate_limit_retries", slow_once)
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    assert _download(server).content == FIRST
+    assert asked == [3, 0, 0], "the loop waits between the requests for the rest, not the helper as well"
+
+
+def test_the_file_is_not_kept_twice_after_a_break(server) -> None:
+    """The cycle a break leaves in the HTTP library held the read's frame, and with it two more copies of the file."""
+    import gc
+
+    server.plan = [(FIRST, 300_000), (FIRST, 200_000), (FIRST, ALL)]
+    gc.collect()
+    gc.disable()
+    try:
+        response = _download(server)
+        kept = [o for o in gc.get_objects() if isinstance(o, types.FrameType) and "_read_whole" in o.f_code.co_name]
+    finally:
+        gc.enable()
+    assert response.content == FIRST and not kept
+
+
+def test_a_malformed_header_line_does_not_log_the_key(caplog) -> None:
+    """urllib3 logs the URL at WARNING then, from a logger of its own."""
+    gfc.install_export_key_log_filter()
+    with caplog.at_level("WARNING"):
+        logging.getLogger("urllib3.connection").warning(
+            "Failed to parse headers (url=%s): bad", f"https://feed.example/v2/files/exports/{KEY}/recent.csv"
+        )
+    assert "Failed to parse headers" in caplog.text and KEY not in caplog.text
+
+
+def test_a_broken_body_is_no_refused_key() -> None:
+    from collectors.collector_utils import is_auth_or_access_denied
+
+    broken = requests.exceptions.ChunkedEncodingError("IncompleteRead(46677 bytes read, 403 more expected)")
+    assert is_auth_or_access_denied(broken) is False
 
 
 @pytest.mark.parametrize("missing", ["ranges", "etag"])
@@ -155,11 +269,12 @@ def test_a_connection_refused_once_loses_nothing(server, monkeypatch) -> None:
     assert len(asked) == 3 and asked[1] == asked[2], "the same rest is asked again"
 
 
-def test_an_error_status_in_between_loses_nothing(server) -> None:
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_an_error_status_in_between_loses_nothing(server, status) -> None:
     server.plan = [(FIRST, 300_000), (FIRST, ALL)]
-    server.status = {number: 503 for number in (2, 3, 4, 5)}  # the request helper asks four times
+    server.status = {2: status, 3: status}
     assert _download(server).content == FIRST
-    assert len(server.asked) == 6
+    assert len(server.asked) == 4
 
 
 def test_a_refused_key_in_between_ends_the_download(server) -> None:
@@ -171,11 +286,14 @@ def test_a_refused_key_in_between_ends_the_download(server) -> None:
 
 
 def test_the_time_limit_ends_the_download(server, monkeypatch) -> None:
-    monkeypatch.setattr(gfc, "EXPORT_RESUME_MAX_SECONDS", -1.0)
-    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
-    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+    """Each answer brings something, so only the clock ends it: 400 seconds pass with every pause."""
+    clock = [0.0]
+    monkeypatch.setattr(gfc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gfc.time, "sleep", lambda _seconds: clock.__setitem__(0, clock[0] + 400.0))
+    server.plan = [(FIRST, 70_000)]
+    with pytest.raises(requests.exceptions.ChunkedEncodingError, match="ended the download at"):
         _download(server)
-    assert len(server.asked) == 1
+    assert len(server.asked) == 1 + 3, "after 0, 400 and 800 seconds, not after 1,200"
 
 
 def test_an_error_answer_keeps_its_text(server, monkeypatch) -> None:

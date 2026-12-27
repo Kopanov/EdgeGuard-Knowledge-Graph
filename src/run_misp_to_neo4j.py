@@ -1724,7 +1724,7 @@ def normalize_misp_event_index_payload(raw: Any) -> List[Dict[str, Any]]:
             )
             return []
     if not isinstance(raw, (list, tuple)):
-        logger.warning("MISP events payload type %s — expected list", type(raw).__name__)
+        logger.warning("MISP events payload type %s — expected list", error_for_log(raw))
         return []
     out: List[Dict[str, Any]] = []
     for i, item in enumerate(raw):
@@ -1735,7 +1735,7 @@ def normalize_misp_event_index_payload(raw: Any) -> List[Dict[str, Any]]:
             logger.warning(
                 "Skipping unparseable MISP event row #%s (type=%s)",
                 i,
-                type(item).__name__,
+                error_for_log(item),
             )
     return out
 
@@ -1821,7 +1821,7 @@ def _meta_object(parsed: Any, prefix: str, ref: str = "") -> Dict[str, Any]:
         "[META] %s comment of attribute %s holds a JSON %s, not an object — the metadata is ignored",
         prefix,
         ref or "?",
-        type(parsed).__name__,
+        error_for_log(parsed),
     )
     return {}
 
@@ -1929,7 +1929,7 @@ def _meta_cvss_payload(meta: Dict[str, Any], key: str, attr_uuid: str) -> Option
             "[META] NVD_META.%s of attribute %s is a JSON %s, not an object — the CVE is read without it",
             key,
             attr_uuid,
-            type(value).__name__,
+            error_for_log(value),
         )
         return None
     payload: Dict[str, Any] = {}
@@ -2827,7 +2827,7 @@ class MISPToNeo4jSync:
                             "[MISP-FETCH-FALLBACK] PyMISP page %d returned "
                             "unexpected payload type %s — aborting fallback.",
                             page,
-                            type(page_result).__name__,
+                            error_for_log(page_result),
                         )
                         raise _MispFallbackHardError(
                             f"MISP fallback PyMISP unexpected payload type on page {page}: {type(page_result).__name__}"
@@ -2991,7 +2991,7 @@ class MISPToNeo4jSync:
                                 "[MISP-FETCH-FALLBACK] restSearch page %d returned "
                                 "unexpected payload type %s — aborting fallback.",
                                 page,
-                                type(page_data).__name__,
+                                error_for_log(page_data),
                             )
                             raise _MispFallbackHardError(
                                 f"MISP fallback restSearch unexpected payload type on page {page}: {type(page_data).__name__}"
@@ -3200,7 +3200,7 @@ class MISPToNeo4jSync:
                     logger.warning(
                         "PyMISP get_event(%r) returned unparsed type %s — falling back to REST /events/view",
                         event_id,
-                        type(event).__name__,
+                        error_for_log(event),
                     )
                 else:
                     logger.warning(f"Event {event_id} not returned by PyMISP — trying REST /events/view")
@@ -3225,7 +3225,7 @@ class MISPToNeo4jSync:
                 logger.warning(
                     "REST /events/%s JSON shape unexpected (keys=%s)",
                     event_id,
-                    list(body.keys())[:12] if isinstance(body, dict) else type(body).__name__,
+                    list(body.keys())[:12] if isinstance(body, dict) else error_for_log(body),
                 )
                 return None
 
@@ -4729,7 +4729,10 @@ class MISPToNeo4jSync:
                     else:
                         tactic_phases = _meta_list(_meta_object(parsed, "MITRE_TACTIC_PHASES", attr_misp_uuid), "p")
                 except (ValueError, IndexError):
-                    logger.warning("Unreadable MITRE_TACTIC_PHASES block for technique %s — no tactics taken", mitre_id)
+                    logger.warning(
+                        "Unreadable MITRE_TACTIC_PHASES block of technique attribute %s — no tactics taken",
+                        attr_misp_uuid,
+                    )
 
             # PR (S5): source-truthful timestamps. Once the MITRE collector
             # commit (8/10) extracts STIX created/modified, these become
@@ -4826,7 +4829,10 @@ class MISPToNeo4jSync:
                     elif isinstance(parsed, list):
                         uses_techniques = _scalar_strings(parsed)
                 except (ValueError, IndexError):
-                    logger.warning("Unreadable MITRE_USES_TECHNIQUES block for tool %s — no techniques taken", mitre_id)
+                    logger.warning(
+                        "Unreadable MITRE_USES_TECHNIQUES block of tool attribute %s — no techniques taken",
+                        attr_misp_uuid,
+                    )
 
             tool_types = []
             for tag in tags:
@@ -5278,7 +5284,7 @@ class MISPToNeo4jSync:
                         "[WARN] Error syncing %s (attribute=%s): %s",
                         item_type,
                         item.get("misp_attribute_id") or "N/A",
-                        type(e).__name__,
+                        error_for_log(e),
                     )
                     errors += 1
 
@@ -5921,7 +5927,7 @@ class MISPToNeo4jSync:
         try:
             found = link_kinds.read_curated_claims(self.neo4j, CURATED_MISSING_SAMPLE)
         except Exception as exc:  # noqa: BLE001 — named by its type only
-            logger.warning("[CURATED] the curated claims could not be counted (%s)", type(exc).__name__)
+            logger.warning("[CURATED] the curated claims could not be counted (%s)", error_for_log(exc))
             return
         linked = int(found["linked"])
         without_subject = int(self.stats.get("curated_claims_subject_missing", 0) or 0)
@@ -6006,7 +6012,7 @@ class MISPToNeo4jSync:
             kept = tuple(r._replace(content=None) for r in rows)
             inbox[key] = EventReports(key, info, orgc, event_tags, path, tags_known, True, kept, reads, skipped)
         except Exception as exc:  # noqa: BLE001 — the reports never stop the event's attributes
-            logger.error("[REPORT-SYNC-FAILED] event=%s stage=%s %s", key, stage, type(exc).__name__)
+            logger.error("[REPORT-SYNC-FAILED] event=%s stage=%s %s", key, stage, error_for_log(exc))
             inbox[key] = EventReports(key, info, orgc, event_tags, "", False, False, (), (), 0)
 
     def _read_run_start(self) -> Any:
@@ -6029,7 +6035,7 @@ class MISPToNeo4jSync:
             try:
                 return link_compiler.read_run_start(neo4j)
             except Exception as exc:  # noqa: BLE001 — named by its type only
-                logger.warning("[LINK-TLP] the run start could not be read from Neo4j: %s", type(exc).__name__)
+                logger.warning("[LINK-TLP] the run start could not be read from Neo4j: %s", error_for_log(exc))
                 return None
         for attempt in (1, 2):
             try:
@@ -6039,10 +6045,10 @@ class MISPToNeo4jSync:
                 return start
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
-                    raise RunStartUnreadable(type(exc).__name__) from None
+                    raise RunStartUnreadable(error_for_log(exc)) from None
                 logger.warning(
                     "[LINK-TLP] the run start could not be read from Neo4j: %s; reading it once more",
-                    type(exc).__name__,
+                    error_for_log(exc),
                 )
         return None
 
@@ -6083,11 +6089,11 @@ class MISPToNeo4jSync:
                 return neo4j.read_link_tlp_changed()
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
-                    self._link_tlp_failed("levels", type(exc).__name__)
+                    self._link_tlp_failed("levels", error_for_log(exc))
                     break
                 logger.warning(
                     "[LINK-TLP] the unsettled report nodes could not be read: %s; reading them once more",
-                    type(exc).__name__,
+                    error_for_log(exc),
                 )
         return _CHANGED_REFS_UNREAD
 
@@ -6107,7 +6113,7 @@ class MISPToNeo4jSync:
         try:
             read = reader()
         except Exception as exc:  # noqa: BLE001 — named by its type only
-            self._link_tlp_failed("levels", type(exc).__name__)
+            self._link_tlp_failed("levels", error_for_log(exc))
             reads_ok = False
         else:
             if not isinstance(read, link_tlp.LinkLevels):
@@ -6130,7 +6136,7 @@ class MISPToNeo4jSync:
                 self._note_report_nodes_changed(str(row["record_ref"]) for row in due if row["node"])
                 self._note_report_refs_relinked(str(row["record_ref"]) for row in due if not row["node"])
             except Exception as exc:  # noqa: BLE001 — named by its type only
-                self._link_tlp_failed("levels", type(exc).__name__)
+                self._link_tlp_failed("levels", error_for_log(exc))
                 reads_ok = False
         without_nodes: List[str] = []
         if levels is not None:
@@ -6139,7 +6145,7 @@ class MISPToNeo4jSync:
                     feed for feed in levels.feeds_without_nodes if neo4j.report_feed_has_refs(feed) is True
                 ]
             except Exception as exc:  # noqa: BLE001 — named by its type only
-                self._link_tlp_failed("levels", type(exc).__name__)
+                self._link_tlp_failed("levels", error_for_log(exc))
                 reads_ok = False
         return levels, changed, without_nodes, reads_ok
 
@@ -6228,7 +6234,7 @@ class MISPToNeo4jSync:
         try:
             result = settle(levels, visit)
         except Exception as exc:  # noqa: BLE001 — named by its type only
-            self._link_tlp_failed("visit", type(exc).__name__)
+            self._link_tlp_failed("visit", error_for_log(exc))
             result, l1_ok = None, False
         if isinstance(result, LinkTlpSettleResult):
             settled.update({str(k): int(v or 0) for k, v in result.settled.items()})
@@ -6267,7 +6273,7 @@ class MISPToNeo4jSync:
             if isinstance(neo4j, neo4j_client_module.Neo4jClient):
                 link_compiler.close_settle(neo4j)
         except Exception as exc:  # noqa: BLE001 — named by its type only
-            self._link_tlp_failed("stamp", type(exc).__name__)
+            self._link_tlp_failed("stamp", error_for_log(exc))
 
     def _keep_settled(self, settled: Dict[str, int], compiled: Dict[str, int], t0: float) -> None:
         """Keep the settled links per type and the compiled kinds' (``_settle_compiled_kinds``), under each kind's own
@@ -6306,7 +6312,7 @@ class MISPToNeo4jSync:
             logger.warning(
                 "[LINK-TLP] this run's report phase result could not be read (%s): the compiled kinds' input health "
                 "reads the stored one",
-                type(exc).__name__,
+                error_for_log(exc),
             )
             phase_failed = None
         result = link_compiler.settle_kinds(
@@ -6366,10 +6372,10 @@ class MISPToNeo4jSync:
                 return
             except Exception as exc:  # noqa: BLE001 - named by its type only
                 if attempt == 2:
-                    raise RunStartUnreadable(type(exc).__name__) from None
+                    raise RunStartUnreadable(error_for_log(exc)) from None
                 logger.warning(
                     "[OPEN-VALUES] the records a node leaves out could not be read: %s; reading them once more",
-                    type(exc).__name__,
+                    error_for_log(exc),
                 )
 
     def _hold_values(self, item: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -6415,9 +6421,9 @@ class MISPToNeo4jSync:
                     return list(neo4j.run_strict(statement, params))
                 except Exception as exc:  # noqa: BLE001 - named by its type only
                     if attempt == 1:
-                        logger.warning("[OPEN-VALUES] %s: %s; trying once more", label, type(exc).__name__)
+                        logger.warning("[OPEN-VALUES] %s: %s; trying once more", label, error_for_log(exc))
                         continue
-                    self._link_tlp_failed("values", type(exc).__name__, label)
+                    self._link_tlp_failed("values", error_for_log(exc), label)
             if close:
                 closed.setdefault(label, set()).update(close)
                 strict(label, node_view.close_statement(label, stale=True), {"nv_ids": list(close)})
@@ -6455,7 +6461,7 @@ class MISPToNeo4jSync:
                     ]
                     neo4j.run_strict(node_view.rebuilt_statement(label), {"nv_rows": given})
                 except Exception as exc:  # noqa: BLE001 - named by its type only; the values stay off
-                    self._link_tlp_failed("values", type(exc).__name__, label)
+                    self._link_tlp_failed("values", error_for_log(exc), label)
                     ok = False
         stats["open_values_seconds"] = round(time.monotonic() - t0, 3)
         if stats["open_values_nodes"] or not ok:
@@ -6934,7 +6940,7 @@ class MISPToNeo4jSync:
             closed = self._write_retraction(neo4j, by_edge, plan.close, close=True)
         except Exception as exc:  # noqa: BLE001 - counted, and the run fails; the type only, never a value
             stats["record_retraction_errors"] = int(stats.get("record_retraction_errors", 0) or 0) + 1
-            logger.error("[RECORD-RETRACT-FAILED] %s: what is left is retracted by the next run", type(exc).__name__)
+            logger.error("[RECORD-RETRACT-FAILED] %s: what is left is retracted by the next run", error_for_log(exc))
             return
         stats["records_retracted"] = removed["records"]
         stats["facts_retracted"] = removed["facts"]
@@ -7532,7 +7538,7 @@ class MISPToNeo4jSync:
                 )
             except Exception as exc:  # noqa: BLE001 — a defect of one record's plan; counted, never its text
                 out["errors"] += 1
-                logger.error("[REPORT-SYNC-FAILED] stage=links %s: %s", a.record_ref, type(exc).__name__)
+                logger.error("[REPORT-SYNC-FAILED] stage=links %s: %s", a.record_ref, error_for_log(exc))
                 continue
             state = a.state
             pending = (state or {}).get("links_pending") is True or (
@@ -7550,12 +7556,12 @@ class MISPToNeo4jSync:
         self._note_report_refs_relinked(p.record_ref for p in plans)
         try:
             result = neo4j.write_report_links(plans, rebuild=rebuild)  # type: ignore[union-attr]
-        except Exception as exc:  # noqa: BLE001 — every plan counts as failed; never logs the message
+        except Exception as exc:  # noqa: BLE001 — every plan counts as failed; its text by ``error_for_log``'s rule
             out["errors"] += len(plans)
             logger.error(
                 "[REPORT-SYNC-FAILED] stage=links the link write of %d record(s) failed: %s",
                 len(plans),
-                type(exc).__name__,
+                error_for_log(exc),
             )
             return set()
         out["errors"] += int(result.errors)
@@ -7673,8 +7679,8 @@ class MISPToNeo4jSync:
         self._report_feed_errors = dict.fromkeys(link_tlp.REPORT_FEEDS, 0)
         try:
             self._report_phase(mode)
-        except Exception as exc:  # noqa: BLE001 — counted; never logs the message
-            self._report_error("phase", f"{type(exc).__name__}: the report phase stopped")
+        except Exception as exc:  # noqa: BLE001 — counted; its text by ``error_for_log``'s rule
+            self._report_error("phase", f"{error_for_log(exc)}: the report phase stopped")
         self._record_report_phase_result(errors_before)
 
     def _count_report_feed_error(self, source: Any, n: int = 1) -> None:
@@ -7712,8 +7718,8 @@ class MISPToNeo4jSync:
             return
         try:
             writer(sorted(failed))
-        except Exception as exc:  # noqa: BLE001 — counted; never logs the message
-            self._report_error("result", f"{type(exc).__name__}: the report phase result was not stored")
+        except Exception as exc:  # noqa: BLE001 — counted; its text by ``error_for_log``'s rule
+            self._report_error("result", f"{error_for_log(exc)}: the report phase result was not stored")
 
     def report_phase_failed_feeds(self) -> Optional[Dict[str, bool]]:
         """This run's report phase result per report feed (2026-12-19, S2a, build spec S2-15): True when the phase
@@ -8053,7 +8059,7 @@ class MISPToNeo4jSync:
                 )
             except Exception as exc:  # noqa: BLE001 — a defect of one record's row; counted, never its text
                 records[source]["failed"] += 1
-                self._report_error("node_row", f"{ref}: {type(exc).__name__}")
+                self._report_error("node_row", f"{ref}: {error_for_log(exc)}")
                 continue
             unmapped_countries.extend(node.unmapped.get("countries", ()))
             unknown_sectors.extend((ref, value) for value in node.unmapped.get("ics_sectors", ()))
@@ -8101,7 +8107,7 @@ class MISPToNeo4jSync:
                 result = neo4j.merge_reports_batch(label, rows, states=by_ref)  # type: ignore[union-attr]
                 written |= set(result.written)
             except Exception as exc:  # noqa: BLE001 — every row of the label counts as failed below
-                logger.error("[REPORT-SYNC-FAILED] stage=node_write %s: %s", label, type(exc).__name__)
+                logger.error("[REPORT-SYNC-FAILED] stage=node_write %s: %s", label, error_for_log(exc))
         accepted: List[AcceptedReport] = []
         failed = 0
         for source, record, node, event_id, state, selected in prepared:
@@ -8231,9 +8237,9 @@ class MISPToNeo4jSync:
             try:
                 result = neo4j.restrict_report_nodes(label, list(rows.values()))  # type: ignore[union-attr]
                 written, failed = set(result.written), len(rows) - len(set(result.written) & set(rows))
-            except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+            except Exception as exc:  # noqa: BLE001 — counted; its text by ``error_for_log``'s rule
                 written, failed = set(), len(rows)
-                logger.error("[REPORT-SYNC-FAILED] stage=restrict %s: %s", label, type(exc).__name__)
+                logger.error("[REPORT-SYNC-FAILED] stage=restrict %s: %s", label, error_for_log(exc))
             for ref in sorted(set(rows) & written):
                 event_id, uuid = plan_events[ref]
                 tightened.setdefault(event_id, []).append(f"{uuid}={ref} ({rows[ref]['tlp']})")
@@ -8266,9 +8272,9 @@ class MISPToNeo4jSync:
             try:
                 result = neo4j.hold_report_relinks(label, refs)  # type: ignore[union-attr]
                 written = set(result.written) & set(refs)
-            except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+            except Exception as exc:  # noqa: BLE001 — counted; its text by ``error_for_log``'s rule
                 written = set()
-                logger.error("[REPORT-SYNC-FAILED] stage=relink_hold %s: %s", label, type(exc).__name__)
+                logger.error("[REPORT-SYNC-FAILED] stage=relink_hold %s: %s", label, error_for_log(exc))
             self.stats["report_relink_held"] = int(self.stats.get("report_relink_held", 0) or 0) + len(written)
             if len(written) < len(refs):
                 self._report_error(
@@ -8667,7 +8673,7 @@ class MISPToNeo4jSync:
             try:
                 self.neo4j.connect()
             except Exception as exc:  # noqa: BLE001 - the event's writes meet it and answer for it
-                logger.error("Neo4j reconnect failed: %s", type(exc).__name__)
+                logger.error("Neo4j reconnect failed: %s", error_for_log(exc))
 
     def _curated_events_not_listed(self, listed: List[Dict]) -> List[Dict]:
         """The curated package events a windowed listing did not hold (2026-12-19, S1b, build spec S1-4.7): read from
@@ -8685,7 +8691,7 @@ class MISPToNeo4jSync:
             self.stats["curated_reread_incomplete"] = int(self.stats.get("curated_reread_incomplete", 0) or 0) + 1
             logger.warning(
                 "[CURATED-REREAD] the listing without a window failed (%s): no curated event re-read in this run",
-                type(e).__name__,
+                error_for_log(e),
             )
             return []
         if self.stats.get("events_index_truncated") and not window_truncated:
@@ -8788,10 +8794,9 @@ class MISPToNeo4jSync:
                 self._connection_held()
             except Exception as exc:
                 logger.error(
-                    "Event %s failed on first pass (%s: %s) — deferring for retry",
+                    "Event %s failed on first pass (%s) — deferring for retry",
                     event_id,
-                    type(exc).__name__,
-                    str(exc)[:200],
+                    error_for_log(exc),
                 )
 
                 # Queue for retry pass unconditionally. Accounting (total_errors
@@ -8905,10 +8910,9 @@ class MISPToNeo4jSync:
                     # give it the same cooldown+retry as exception-failed
                     # events, subject to the same cap.
                     logger.warning(
-                        "Deferred event %s failed on first retry (%s: %s) — re-queueing with cooldown",
+                        "Deferred event %s failed on first retry (%s) — re-queueing with cooldown",
                         event_id,
-                        type(exc).__name__,
-                        str(exc)[:200],
+                        error_for_log(exc),
                     )
                     if len(failed_events) < _MAX_RETRY_FAILED_EVENTS:
                         failed_events.append(event)
@@ -9001,10 +9005,9 @@ class MISPToNeo4jSync:
                     logger.info("Event %s recovered on retry", event_id)
                 except Exception as exc:
                     logger.error(
-                        "Event %s still failed on retry (%s: %s) — skipping until next sync run",
+                        "Event %s still failed on retry (%s) — skipping until next sync run",
                         event_id,
-                        type(exc).__name__,
-                        str(exc)[:200],
+                        error_for_log(exc),
                     )
                     total_errors += 1
                     self.stats["events_failed"] += 1

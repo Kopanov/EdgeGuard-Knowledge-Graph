@@ -61,6 +61,7 @@ from link_records import (
     SOURCED_REMOVED_AT,
     cypher_skipped_entries,
 )
+from neo4j_error_text import error_for_log
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -995,7 +996,7 @@ def compile_kind(
         result.plan_seconds = time.monotonic() - t0
         result.ok = False
         result.failed.append("plan")
-        logger.error("[LINK-COMPILE-FAILED] %s stage=plan %s %d nodes", spec.label, type(e).__name__, len(ids))
+        logger.error("[LINK-COMPILE-FAILED] %s stage=plan %s %d nodes", spec.label, error_for_log(e), len(ids))
         if visit is not None and ids:
             _close(client, spec, ids, result)
         return _finish(spec, result, t0)
@@ -1085,7 +1086,7 @@ def _attempt(
                     "[LINK-COMPILE-RETRY] %s %s: %s %d nodes; retrying the batch once",
                     spec.label,
                     pass_name,
-                    type(e).__name__,
+                    error_for_log(e),
                     n,
                 )
             elif raise_failure:
@@ -1095,7 +1096,7 @@ def _attempt(
                 result.ok = False
                 if "batch" not in result.failed:
                     result.failed.append("batch")
-                logger.error("[LINK-COMPILE-FAILED] %s stage=batch %s %d nodes", spec.label, type(e).__name__, n)
+                logger.error("[LINK-COMPILE-FAILED] %s stage=batch %s %d nodes", spec.label, error_for_log(e), n)
     return None
 
 
@@ -1113,7 +1114,7 @@ def _close(client: Any, spec: LinkKind, ids: Sequence[str], result: CompileResul
             result.ok = False
             if "close" not in result.failed:
                 result.failed.append("close")
-            logger.error("[LINK-COMPILE-FAILED] %s stage=close %s %d nodes", spec.label, type(e).__name__, len(batch))
+            logger.error("[LINK-COMPILE-FAILED] %s stage=close %s %d nodes", spec.label, error_for_log(e), len(batch))
 
 
 def _log_decision(
@@ -1203,7 +1204,7 @@ def fail_kind(
     result = CompileResult(kind=spec.label, pass_name=pass_name, ok=False, failed=["plan"])
     ids = sorted({str(x) for x in visit if x})
     result.stats["nodes"] = len(ids)
-    logger.error("[LINK-COMPILE-FAILED] %s stage=plan %s %d nodes", spec.label, type(error).__name__, len(ids))
+    logger.error("[LINK-COMPILE-FAILED] %s stage=plan %s %d nodes", spec.label, error_for_log(error), len(ids))
     if ids:
         _close(client, spec, ids, result)
     result.plan_seconds = time.monotonic() - t0
@@ -1637,9 +1638,9 @@ def settle_kinds(
             break
         except Exception as e:  # noqa: BLE001 - named by its type
             if attempt == 1:
-                logger.warning("[LINK-COMPILE-RETRY] touched nodes: %s; retrying the read once", type(e).__name__)
+                logger.warning("[LINK-COMPILE-RETRY] touched nodes: %s; retrying the read once", error_for_log(e))
             else:
-                logger.error("[LINK-TLP-FAILED] stage=touched %s", type(e).__name__)
+                logger.error("[LINK-TLP-FAILED] stage=touched %s", error_for_log(e))
                 out.touched_failed = True
                 out.touched_seconds = out.seconds = time.monotonic() - t0
                 return out
@@ -1652,7 +1653,7 @@ def settle_kinds(
             logger.warning(
                 "[LINK-COMPILE] the refs no longer read red could not be read: %s; their links stay red until the next "
                 "settle or build",
-                type(e).__name__,
+                error_for_log(e),
             )
     out.touched_seconds = time.monotonic() - t0
     left_out: Mapping[str, Iterable[str]] = {}

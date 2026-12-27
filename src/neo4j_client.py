@@ -433,16 +433,14 @@ def _execute_batch_with_retry(
             if attempt >= max_retries:
                 break
             delay = base_delay * (2**attempt)
-            code = getattr(e, "code", "")
             logger.warning(
-                "[BATCH-RETRY] label=%s source=%s batch_len=%d attempt=%d/%d: %s%s — retrying in %.1fs",
+                "[BATCH-RETRY] label=%s source=%s batch_len=%d attempt=%d/%d: %s — retrying in %.1fs",
                 label,
                 source_id,
                 batch_len,
                 attempt + 1,
                 max_retries + 1,
-                type(e).__name__,
-                f" [{code}]" if code else "",
+                error_for_log(e),
                 delay,
             )
             time.sleep(delay)
@@ -529,9 +527,8 @@ def _execute_batch_with_retry_rows(
     returns the list in the result column *column* (``RETURN collect(...) AS refs``), so the caller can tell a row
     that was sent but not written.
 
-    Unlike ``_execute_batch_with_retry`` it never logs an exception's message, only its type and Neo4j code: a
-    report statement's error can quote a property value, and report text must not reach the logs (build spec
-    PR4-14)."""
+    An error is logged by ``error_for_log``: a report statement's error can quote a property value, and the text of a
+    report must not reach the logs (build spec PR4-14) unless the operator asks for it (2026-12-27)."""
     last_exc: Optional[BaseException] = None
     for attempt in range(max_retries + 1):
         try:
@@ -545,15 +542,13 @@ def _execute_batch_with_retry_rows(
             return BatchRowsOutcome(True, list(values) if isinstance(values, (list, tuple)) else [])
         except Exception as e:  # noqa: BLE001 — retry classifier below
             last_exc = e
-            code = getattr(e, "code", "") or ""
             if not _is_retryable_neo4j_error(e):
                 logger.error(
-                    "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — non-retryable error %s%s",
+                    "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — non-retryable error %s",
                     label,
                     source_id,
                     batch_len,
-                    type(e).__name__,
-                    f" [{code}]" if code else "",
+                    error_for_log(e),
                 )
                 _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
                 return BatchRowsOutcome(False, [], f"non_retryable {type(e).__name__}")
@@ -561,14 +556,13 @@ def _execute_batch_with_retry_rows(
                 break
             delay = base_delay * (2**attempt)
             logger.warning(
-                "[BATCH-RETRY] label=%s source=%s batch_len=%d attempt=%d/%d: %s%s — retrying in %.1fs",
+                "[BATCH-RETRY] label=%s source=%s batch_len=%d attempt=%d/%d: %s — retrying in %.1fs",
                 label,
                 source_id,
                 batch_len,
                 attempt + 1,
                 max_retries + 1,
-                type(e).__name__,
-                f" [{code}]" if code else "",
+                error_for_log(e),
                 delay,
             )
             time.sleep(delay)
@@ -579,7 +573,7 @@ def _execute_batch_with_retry_rows(
         source_id,
         batch_len,
         max_retries,
-        name,
+        error_for_log(last_exc),
     )
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
     return BatchRowsOutcome(False, [], f"retries_exhausted {name}", _neo4j_unreachable(last_exc))
@@ -4792,7 +4786,7 @@ class Neo4jClient:
         except _RETRIED_ERRORS:
             raise  # let @retry_with_backoff handle transient errors
         except Exception as e:
-            logger.error(f"Error ensuring sectors: {type(e).__name__}")
+            logger.error(f"Error ensuring sectors: {error_for_log(e)}")
             return False
 
     @retry_with_backoff(max_retries=3)
@@ -5410,11 +5404,9 @@ class Neo4jClient:
             # still log + return False so one bad row doesn't crash
             # the whole sync.
             if _is_retryable_neo4j_error(e):
-                code = getattr(e, "code", "")
                 logger.warning(
-                    "merge_node_with_source: retryable %s%s for %s — re-raising for decorator retry",
-                    type(e).__name__,
-                    f" [{code}]" if code else "",
+                    "merge_node_with_source: retryable %s for %s — re-raising for decorator retry",
+                    error_for_log(e),
                     label,
                 )
                 raise
@@ -5430,14 +5422,12 @@ class Neo4jClient:
             # batch context can surface the failure rather than treat
             # it as a silent skip.
             # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
-            code = getattr(e, "code", "")
             logger.error(
-                "merge_node_with_source FAILED for %s(%s) source=%s: %s%s",
+                "merge_node_with_source FAILED for %s(%s) source=%s: %s",
                 label,
                 _log_node_key(label, key_props),
                 source_id,
-                type(e).__name__,
-                f" [{code}]" if code else "",
+                error_for_log(e),
             )
             return False
 
@@ -5628,11 +5618,9 @@ class Neo4jClient:
             # errors (schema / syntax / constraint) still log + return
             # False so one bad row doesn't crash the calling sync.
             if _is_retryable_neo4j_error(e):
-                code = getattr(e, "code", "")
                 logger.warning(
-                    "_upsert_sourced_relationship: retryable %s%s for %s — re-raising for outer decorator retry",
-                    type(e).__name__,
-                    f" [{code}]" if code else "",
+                    "_upsert_sourced_relationship: retryable %s for %s — re-raising for outer decorator retry",
+                    error_for_log(e),
                     label,
                 )
                 raise
@@ -5641,14 +5629,12 @@ class Neo4jClient:
             # the server cannot convert, for one) reaches this line, and merge_node_with_source
             # returns this False without a line of its own.
             # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
-            code = getattr(e, "code", "")
             logger.warning(
-                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s%s",
+                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s",
                 label,
                 _log_node_key(label, key_props),
                 source_id,
-                type(e).__name__,
-                f" [{code}]" if code else "",
+                error_for_log(e),
             )
             return False
 
@@ -5802,7 +5788,7 @@ class Neo4jClient:
             missing = set(values) - {row["name"] for row in self.run_strict(by_name, {"names": list(values)})}
             folded = self.run_strict(*reads[label]) if missing else []
         except Exception as e:  # noqa: BLE001 — named by its type only
-            logger.error("[CURATED-FACTS] the %s subjects could not be read: %s", label, type(e).__name__)
+            logger.error("[CURATED-FACTS] the %s subjects could not be read: %s", label, error_for_log(e))
             if _neo4j_unreachable(e):
                 raise
             return None
@@ -7453,21 +7439,17 @@ class Neo4jClient:
                 with self.driver.session(default_access_mode=READ_ACCESS) as session:
                     result = session.run(REPORT_NODE_STATES_QUERY, timeout=NEO4J_READ_TIMEOUT)
                     return [{key: _native_value(record[key]) for key in REPORT_NODE_STATE_KEYS} for record in result]
-            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
-                code = getattr(e, "code", "") or ""
+            except Exception as e:  # noqa: BLE001 — classified below; its text by ``error_for_log``'s rule
                 if _is_retryable_neo4j_error(e) and attempt + 1 < attempts:
                     logger.warning(
-                        "[REPORT-SYNC] node state read attempt %d/%d: %s%s — retrying",
+                        "[REPORT-SYNC] node state read attempt %d/%d: %s — retrying",
                         attempt + 1,
                         attempts,
-                        type(e).__name__,
-                        f" [{code}]" if code else "",
+                        error_for_log(e),
                     )
                     time.sleep(RETRY_DELAY_BASE * (2**attempt))
                     continue
-                logger.error(
-                    "[REPORT-SYNC-FAILED] stage=node_states: %s%s", type(e).__name__, f" [{code}]" if code else ""
-                )
+                logger.error("[REPORT-SYNC-FAILED] stage=node_states: %s", error_for_log(e))
                 return None
         return None  # pragma: no cover - the loop returns
 
@@ -7496,19 +7478,17 @@ class Neo4jClient:
                     actors = session.run(report_links.CYPHER_LINK_ACTORS_READ, timeout=NEO4J_READ_TIMEOUT)
                     actor_rows = [{"name": r["name"], "merged_from": r["merged_from"]} for r in actors]
                     return malware_rows, actor_rows
-            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
-                code = getattr(e, "code", "") or ""
+            except Exception as e:  # noqa: BLE001 — classified below; its text by ``error_for_log``'s rule
                 if _is_retryable_neo4j_error(e) and attempt + 1 < attempts:
                     logger.warning(
-                        "[REPORT-LINK] context read attempt %d/%d: %s%s — retrying",
+                        "[REPORT-LINK] context read attempt %d/%d: %s — retrying",
                         attempt + 1,
                         attempts,
-                        type(e).__name__,
-                        f" [{code}]" if code else "",
+                        error_for_log(e),
                     )
                     time.sleep(RETRY_DELAY_BASE * (2**attempt))
                     continue
-                logger.error("[REPORT-LINK-FAILED] stage=context: %s%s", type(e).__name__, f" [{code}]" if code else "")
+                logger.error("[REPORT-LINK-FAILED] stage=context: %s", error_for_log(e))
                 return None
         return None  # pragma: no cover - the loop returns
 
@@ -7547,14 +7527,12 @@ class Neo4jClient:
                     )
                     record = result.single()
                     deleted.extend(str(ref) for ref in ((record["deleted"] if record is not None else None) or []))
-        except Exception as e:  # noqa: BLE001 — counted by the caller; never logs the message
+        except Exception as e:  # noqa: BLE001 — counted by the caller; its text by ``error_for_log``'s rule
             ok = False
-            code = getattr(e, "code", "") or ""
             logger.error(
-                "[REPORT-SYNC-FAILED] stage=delete %s: %s%s (%d of %d nodes deleted before it)",
+                "[REPORT-SYNC-FAILED] stage=delete %s: %s (%d of %d nodes deleted before it)",
                 label,
-                type(e).__name__,
-                f" [{code}]" if code else "",
+                error_for_log(e),
                 len(deleted),
                 len(refs),
             )
@@ -7752,7 +7730,7 @@ class Neo4jClient:
             stage[0] = ""
             try:
                 return self._report_link_transaction(batch, write_id, stage), "", False
-            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+            except Exception as e:  # noqa: BLE001 — classified below; its text by ``error_for_log``'s rule
                 last = e
                 _log_if_timed_out(
                     e,
@@ -7767,13 +7745,12 @@ class Neo4jClient:
                     break
                 code = getattr(e, "code", "") or ""
                 logger.warning(
-                    "[REPORT-LINK] link transaction of %d reports, attempt %d/%d at %s: %s%s — retrying",
+                    "[REPORT-LINK] link transaction of %d reports, attempt %d/%d at %s: %s — retrying",
                     len(batch),
                     attempt + 1,
                     REPORT_LINK_MAX_RETRIES + 1,
                     stage[0] or "start",
-                    type(e).__name__,
-                    f" [{code}]" if code else "",
+                    error_for_log(e),
                 )
                 time.sleep(RETRY_DELAY_BASE * (2**attempt))
         name = type(last).__name__ if last is not None else "UNKNOWN"
@@ -7922,7 +7899,7 @@ class Neo4jClient:
                         ", ".join(reports[:10]),
                     )
                 return CappedJoinResult(True, created, reports)
-            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+            except Exception as e:  # noqa: BLE001 — classified below; its text by ``error_for_log``'s rule
                 last = e
                 if not _is_retryable_neo4j_error(e):
                     metric_reason = "non_retryable"
@@ -7931,18 +7908,17 @@ class Neo4jClient:
                     break
                 code = getattr(e, "code", "") or ""
                 logger.warning(
-                    "[REPORT-LINK] capped join attempt %d/%d: %s%s — retrying",
+                    "[REPORT-LINK] capped join attempt %d/%d: %s — retrying",
                     attempt + 1,
                     REPORT_LINK_MAX_RETRIES + 1,
-                    type(e).__name__,
-                    f" [{code}]" if code else "",
+                    error_for_log(e),
                 )
                 time.sleep(RETRY_DELAY_BASE * (2**attempt))
         code = getattr(last, "code", "") or ""
         logger.error(
             "[REPORT-LINK-FAILED] stage=capped_join: %s %s%s",
             metric_reason,
-            type(last).__name__ if last is not None else "UNKNOWN",
+            error_for_log(last) if last is not None else "UNKNOWN",
             f" [{code}]" if code else "",
         )
         _emit_batch_permanent_failure(
@@ -9672,7 +9648,7 @@ def connected(client: Any) -> bool:
     try:
         return bool(client.connect())
     except _RETRIED_ERRORS as exc:
-        logger.error("Neo4j connection failed after the retries: %s", type(exc).__name__)
+        logger.error("Neo4j connection failed after the retries: %s", error_for_log(exc))
         return False
 
 

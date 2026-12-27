@@ -253,8 +253,10 @@ Each entry: symptom → detection signal → remediation.
     with the node's uuid and the source: `merge_node_with_source FAILED` when the node MERGE failed or the
     writer refused the node's record inputs, `SOURCED_FROM relationship error (terminal)` when its source
     link failed (a source timestamp the server cannot convert; a stored record or fact entry not of the
-    entry form fails no write: the write skips it, "Link inputs on `SOURCED_FROM`" below). No failure line prints
-    the server's message, which can quote a restricted value; look the node up by its uuid.
+    entry form fails no write: the write skips it, "Link inputs on `SOURCED_FROM`" below). A failure line
+    prints the server's message only for the errors that cannot quote a value (a syntax error, a deadlock, a memory
+    limit); for the others look the node up by its uuid, or set `EDGEGUARD_LOG_FULL_ERRORS=true` for one run
+    ([TLP_LEVELS.md](TLP_LEVELS.md#what-the-logs-name)).
   - `merge_node_with_source failed after 4 attempts`: a retryable error (a deadlock, a lost
     connection) that persisted through the retries; the sync then logs an `Error syncing ...` WARNING
     and counts the entity as an error.
@@ -302,7 +304,8 @@ Each entry: symptom → detection signal → remediation.
      heap (`NEO4J_HEAP_MAX` in `.env`, which compose passes as
      `NEO4J_server_memory_heap_max__size`; recreate the neo4j service) and
      `innodb_buffer_pool_size` on MISP's MySQL.
-  2. If `non_retryable`: check Neo4j logs for the actual error:
+  2. If `non_retryable`: the line gives the error's class and code. For its text set
+     `EDGEGUARD_LOG_FULL_ERRORS=true` for one run, or check the Neo4j logs:
      `docker logs edgeguard_neo4j --tail=200 | grep -iE "error|exception"`.
      This is a code bug: file an issue and ship a hotfix.
   3. If CVE batches fall back on more than an occasional run (the run summary's count above 0, or

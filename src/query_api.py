@@ -47,6 +47,7 @@ from ioc_normalize import (
 )
 from neo4j_client import Neo4jClient
 from neo4j_connection import ApiNeo4jConnection
+from neo4j_error_text import error_for_log
 from package_meta import deployed_git_sha, package_version
 from report_nodes import API_FIELDS, API_ONLY_KEYS, api_projection, is_report_node
 from report_records import tlp_level
@@ -233,7 +234,7 @@ def _raise_api_error(exc: BaseException, what: str, *, log_text: bool = True) ->
     if log_text:
         logger.error("%s", what, exc_info=True)
     else:
-        logger.error("%s: %s [%s]", what, type(exc).__name__, getattr(exc, "code", None) or "no code")
+        logger.error("%s: %s", what, error_for_log(exc))
     raise HTTPException(status_code=500, detail="Internal error — see server logs") from exc
 
 

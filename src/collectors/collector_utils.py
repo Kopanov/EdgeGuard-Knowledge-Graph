@@ -343,8 +343,9 @@ class ExportKeyLogFilter(logging.Filter):
 
 
 # ``urllib3.connectionpool`` writes the request line; ``urllib3.util.retry`` writes the URL when a
-# retry is counted. A logger filter applies only to records of that exact logger.
-EXPORT_KEY_LOGGERS = ("urllib3.connectionpool", "urllib3.util.retry")
+# retry is counted; ``urllib3.connection`` writes it, at WARNING, for an answer with a malformed header line
+# (2026-12-27). A logger filter applies only to records of that exact logger.
+EXPORT_KEY_LOGGERS = ("urllib3.connectionpool", "urllib3.util.retry", "urllib3.connection")
 
 
 def install_export_key_log_filter() -> None:
@@ -667,6 +668,9 @@ def is_auth_or_access_denied(exc: BaseException) -> bool:
     """True if *exc* is HTTP 401/403 or a typical invalid/missing API key rejection."""
     if isinstance(exc, ValueError) and hasattr(exc, "lineno") and hasattr(exc, "colno"):
         # A body JSON cannot read: the text holds only positions ("line 1 column 401 (char 400)").
+        return False
+    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+        # A body that broke off (2026-12-27): the text holds byte counts ("46677 bytes read, 403 more expected").
         return False
     try:
         if isinstance(exc, requests.HTTPError):
