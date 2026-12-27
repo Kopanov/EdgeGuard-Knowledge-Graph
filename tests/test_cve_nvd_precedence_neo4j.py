@@ -674,7 +674,7 @@ def test_the_scorer_follows_whose_payload_the_sub_node_holds(client, raw_driver,
 
 def test_a_payload_naming_the_scorer_is_dropped_by_the_sync(client, raw_driver, caplog):
     """The reserved names (``CVSS_PAYLOAD_RESERVED_NAMES``): ``_meta_cvss_payload`` drops ``scored_by`` from a payload
-    (logged with the CVE), and ``_prepare_cve_write`` refuses a record that still carries it."""
+    (logged with the MISP attribute), and ``_prepare_cve_write`` refuses a record that still carries it."""
     import logging
 
     item = _nvd_facts_item()
@@ -683,7 +683,8 @@ def test_a_payload_naming_the_scorer_is_dropped_by_the_sync(client, raw_driver, 
     with caplog.at_level(logging.WARNING):
         parsed = _sync(client, item, NVD_EVENT)
     assert "scored_by" not in parsed["cvss_v31_data"]
-    assert any("[META]" in r.getMessage() and CVE in r.getMessage() for r in caplog.records)
+    (line,) = [r.getMessage() for r in caplog.records if "[META]" in r.getMessage()]
+    assert "of attribute " in line and CVE not in line and "forged" not in line
     props, _, _ = _cvss31(raw_driver, CVE)
     assert props["scored_by"] == "nvd@nist.gov"
     assert neo4j_client._prepare_cve_write(dict(parsed, cvss_v31_data=dict(NVD_V31, scored_by="x")), "nvd") is None
