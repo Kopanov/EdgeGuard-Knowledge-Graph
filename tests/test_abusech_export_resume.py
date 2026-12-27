@@ -6,6 +6,7 @@ over and none reached the end. The server of these tests does the same on purpos
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import os
 import sys
@@ -33,12 +34,16 @@ class _Server(http.server.BaseHTTPRequestHandler):
     asked: List[Dict[str, Any]] = []
     ranges = True
     etag = True
+    status: Dict[int, int] = {}  # answers this status to the request of that number
     shift = 0  # by how many bytes the partial answer is off
 
     def do_GET(self) -> None:  # noqa: N802 - name required by http.server
         cls = type(self)
         body, cut = cls.plan[min(len(cls.asked), len(cls.plan) - 1)]
         cls.asked.append(dict(self.headers.items()))
+        if len(cls.asked) in cls.status:
+            self.send_error(cls.status[len(cls.asked)])
+            return
         tag, start, code = f'"{hash(body)}"', 0, 200
         if cls.ranges and self.headers.get("Range") and self.headers.get("If-Range") == tag:
             start, code = int(self.headers["Range"][len("bytes=") : -1]) + cls.shift, 206
@@ -51,7 +56,8 @@ class _Server(http.server.BaseHTTPRequestHandler):
         if code == 206:
             self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
         self.end_headers()
-        self.wfile.write(body[start : start + cut])
+        with contextlib.suppress(BrokenPipeError):  # the collector refuses a wrong part and hangs up first
+            self.wfile.write(body[start : start + cut])
         self.close_connection = True
 
     def log_message(self, *_args: object) -> None:
@@ -60,7 +66,9 @@ class _Server(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server(monkeypatch) -> Iterator[Any]:
-    kind = type("Server", (_Server,), {"plan": [], "asked": []})
+    pauses: List[float] = []
+    monkeypatch.setattr(gfc.time, "sleep", pauses.append)
+    kind = type("Server", (_Server,), {"plan": [], "asked": [], "status": {}, "pauses": pauses})
     listening = http.server.HTTPServer(("127.0.0.1", 0), kind)
     thread = threading.Thread(target=listening.serve_forever, daemon=True)
     thread.start()
@@ -122,6 +130,44 @@ def test_answers_without_any_byte_end_the_download(server) -> None:
     with pytest.raises(requests.exceptions.ChunkedEncodingError):
         _download(server)
     assert len(server.asked) == 1 + gfc.EXPORT_RESUME_MAX_EMPTY
+    assert server.pauses == sorted(server.pauses) and server.pauses[0] > 0, "each request waits, longer each time"
+
+
+def test_answers_with_a_few_bytes_each_end_the_download_too(server) -> None:
+    server.plan = [(FIRST, 300_000), (FIRST, 1)]
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        _download(server)
+    assert len(server.asked) == 1 + gfc.EXPORT_RESUME_MAX_EMPTY
+
+
+def test_a_connection_refused_once_loses_nothing(server, monkeypatch) -> None:
+    real, asked = gfc.request_with_rate_limit_retries, []
+
+    def flaky(*args: Any, **kwargs: Any) -> requests.Response:
+        asked.append(kwargs.get("headers"))
+        if len(asked) == 2:
+            raise requests.exceptions.ConnectionError("connection refused")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gfc, "request_with_rate_limit_retries", flaky)
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    assert _download(server).content == FIRST
+    assert len(asked) == 3 and asked[1] == asked[2], "the same rest is asked again"
+
+
+def test_an_error_status_in_between_loses_nothing(server) -> None:
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    server.status = {number: 503 for number in (2, 3, 4, 5)}  # the request helper asks four times
+    assert _download(server).content == FIRST
+    assert len(server.asked) == 6
+
+
+def test_a_refused_key_in_between_ends_the_download(server) -> None:
+    server.plan = [(FIRST, 300_000), (FIRST, ALL)]
+    server.status = {2: 403}
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        _download(server)
+    assert len(server.asked) == 2
 
 
 def test_the_time_limit_ends_the_download(server, monkeypatch) -> None:

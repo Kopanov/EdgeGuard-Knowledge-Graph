@@ -830,12 +830,11 @@ class TestTheSyncWritesCvesInBatches:
             assert sync._sync_to_neo4j_chunk(rich + plain) == (2, 4)
         assert sync.stats["vulnerabilities_synced"] == 2
         messages = [r.getMessage() for r in caplog.records]
-        assert [m for m in messages if m.startswith("merge_cve error")] == [
-            "merge_cve error (attribute=a-3): TransientError"
-        ]
-        assert [m for m in messages if "Error syncing plain CVE" in m] == [
-            "[WARN] Error syncing plain CVE (attribute=a-5): TransientError"
-        ]
+        place = r" at run_misp_to_neo4j\.py:\d+"  # not the text: no server code names the error (2026-12-27)
+        (rich_line,) = [m for m in messages if m.startswith("merge_cve error")]
+        assert re.fullmatch(r"merge_cve error \(attribute=a-3\): TransientError" + place, rich_line)
+        (plain_line,) = [m for m in messages if "Error syncing plain CVE" in m]
+        assert re.fullmatch(r"\[WARN\] Error syncing plain CVE \(attribute=a-5\): TransientError" + place, plain_line)
         assert [m.split(" source=")[0] for m in messages if "[MERGE-RETURNED-FALSE]" in m] == [
             "[MERGE-RETURNED-FALSE] rich CVE (attribute=a-2)",
             "[MERGE-RETURNED-FALSE] plain CVE (attribute=a-6)",
@@ -949,17 +948,17 @@ class TestTheRunSummaryReportsFallbacks:
 
     def test_attack_values_left_out_are_one_info_line(self, run_sync, caplog):
         """2026-11-28 (PR13-8, B57): ATT&CK property values the parse left out (``platform:None``, a bound; counted by
-        ``_count_attack_skips``) are one INFO line per run with the count and the first ATT&CK id per field; a run
+        ``_count_attack_skips``) are one INFO line per run with the count and the first MISP attribute per field; a run
         without an ATT&CK record prints no such line."""
         skipped = {
             "attack_property_values_skipped": {"platforms_none": 14, "platforms": 1},
-            "attack_property_values_skipped_first": {"platforms_none": "T0829", "platforms": "T1110.001"},
+            "attack_property_values_skipped_first": {"platforms_none": "uuid-1", "platforms": "uuid-2"},
         }
         with caplog.at_level(logging.INFO):
             run_sync(stats=skipped)
         (line,) = [r for r in caplog.records if r.getMessage().startswith("[ATTACK-PROPERTIES]")]
         assert line.levelno == logging.INFO
-        assert line.getMessage().endswith("platforms: 1 (T1110.001), platforms_none: 14 (T0829)")
+        assert line.getMessage().endswith("platforms: 1 (uuid-2), platforms_none: 14 (uuid-1)")
         caplog.clear()
         with caplog.at_level(logging.INFO):
             sync, ok, _outcomes = run_sync()

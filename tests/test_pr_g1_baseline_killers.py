@@ -67,10 +67,12 @@ class TestNoneTypeSlicingInErrorHandlers:
         assert source.count('item.get("misp_attribute_id") or "N/A"') == 2
 
     def test_plain_cve_error_uses_or_chain(self, source: str) -> None:
-        """Plain-CVE retry except-clause MUST use ``(vuln.get("cve_id")
-        or "?")[:20]``."""
-        assert '(vuln.get("cve_id") or "?")[:20]' in source
+        """Plain-CVE except-clause: no slice of a get that may be None. 2026-12-27: it names the attribute, as the
+        actor's does, not the CVE, which only a restricted record may state."""
         assert 'vuln.get("cve_id", "?")[:20]' not in source
+        assert re.search(
+            r'"\[WARN\] Error syncing plain CVE \(attribute=%s\): %s",\s*vuln\.get\("misp_attribute_id"\)', source
+        )
 
     def test_actor_error_uses_or_chain(self, source: str) -> None:
         """Actor batch except-clause: no slice of a get that may be None. 2026-12-19 (S1b, B3 rule 6): it logs the

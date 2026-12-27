@@ -93,6 +93,7 @@ from neo4j_client import (
     normalize_cve_id_for_graph,
     resolve_vulnerability_cve_id,
 )
+from neo4j_error_text import error_for_log
 from node_identity import canonicalize_merge_key, compute_node_uuid, is_placeholder_name
 from query_pause import query_pause
 from record_retraction import EventRead
@@ -2891,7 +2892,7 @@ class MISPToNeo4jSync:
                 raise
             except Exception as e:
                 # 2026-12-27: the error's class only; PyMISP's text quotes MISP's whole answer.
-                logger.error(f"PyMISP error: {type(e).__name__}, falling back to requests restSearch")
+                logger.error(f"PyMISP error: {error_for_log(e)}, falling back to requests restSearch")
                 # PR-N31: PyMISP failed with a non-sentinel exception — counts
                 # as fallback-engaged on the requests path now. Pre-fix this
                 # path silently fell through; the metric makes the cascade
@@ -3206,7 +3207,7 @@ class MISPToNeo4jSync:
 
             except Exception as e:
                 # 2026-12-27: the error's class only; PyMISP's text quotes MISP's whole answer (every attribute).
-                logger.error(f"PyMISP error for event {event_id}: {type(e).__name__}, falling back to requests")
+                logger.error(f"PyMISP error for event {event_id}: {error_for_log(e)}, falling back to requests")
 
             response = self.session.get(
                 f"{self.misp_url}/events/{event_id}",
@@ -4686,7 +4687,7 @@ class MISPToNeo4jSync:
             attack_props = _attack_item_props(source_id, malware_mitre_id, domains=_extract_attack_domain_tags(tags))
             if attack_props:
                 platforms, skipped = _extract_platform_tags(tags)
-                self._count_attack_skips(malware_mitre_id or attr_misp_uuid, skipped)  # ids only (C10)
+                self._count_attack_skips(attr_misp_uuid, skipped)
                 item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships, tags, event_info)
 
@@ -4705,7 +4706,7 @@ class MISPToNeo4jSync:
             # 2026-11-07: in ATT&CK's spelling whatever casing MISP holds the tag in (``attack_platforms``).
             # 2026-11-28: ATT&CK's ``None`` is no platform (dropped and counted, B57).
             platforms, platform_skips = _extract_platform_tags(tags)
-            self._count_attack_skips(mitre_id, platform_skips)
+            self._count_attack_skips(attr_misp_uuid, platform_skips)
 
             # Parse tactic_phases from MITRE_TACTIC_PHASES: comment prefix
             raw_comment = attr.get("comment", "") or ""
@@ -4870,7 +4871,7 @@ class MISPToNeo4jSync:
             attack_props = _attack_item_props(source_id, mitre_id, domains=_extract_attack_domain_tags(tags))
             if attack_props:
                 platforms, skipped = _extract_platform_tags(tags)
-                self._count_attack_skips(mitre_id, skipped)
+                self._count_attack_skips(attr_misp_uuid, skipped)
                 item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships, tags, event_info)
 
@@ -5129,7 +5130,7 @@ class MISPToNeo4jSync:
         except Exception as exc:
             logger.warning(
                 "[CVE-BATCH-FALLBACK] merge_cves_batch raised %s — writing the %d CVEs one at a time",
-                type(exc).__name__,
+                error_for_log(exc),
                 len(records),
             )
             self._count_cve_batch_fallback(len(records))
@@ -5159,8 +5160,8 @@ class MISPToNeo4jSync:
 
     def _count_attack_skips(self, ref: Any, skipped: Dict[str, int]) -> None:
         """Count the ATT&CK property values of one record left out (2026-11-28): ``platform:None`` (no platform, B57)
-        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first ATT&CK id (else
-        the MISP attribute uuid) per field for the run's one summary line; ids only (C10)."""
+        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first MISP
+        attribute uuid per field for the run's one summary line; no ATT&CK id, which a restricted record can state."""
         stats = getattr(self, "stats", None)
         if not skipped or not isinstance(stats, dict):
             return
@@ -5300,7 +5301,7 @@ class MISPToNeo4jSync:
                     self.stats["indicators_synced"] += batch_success
                     logger.info(f"  ✓ {source_id}: {batch_success} indicators")
                 except Exception as e:
-                    logger.error("Batch indicator sync error for %s: %s", source_id, type(e).__name__)
+                    logger.error("Batch indicator sync error for %s: %s", source_id, error_for_log(e))
                     errors += len(source_indicators)
                     error = e
 
@@ -5344,7 +5345,7 @@ class MISPToNeo4jSync:
                             errors += 1
                     except Exception as e:
                         logger.warning(
-                            "merge_cve error (attribute=%s): %s", vuln.get("misp_attribute_id"), type(e).__name__
+                            "merge_cve error (attribute=%s): %s", vuln.get("misp_attribute_id"), error_for_log(e)
                         )
                         errors += 1
                         error = e
@@ -5381,7 +5382,7 @@ class MISPToNeo4jSync:
                         logger.warning(
                             "[WARN] Error syncing plain CVE (attribute=%s): %s",
                             vuln.get("misp_attribute_id"),
-                            type(e).__name__,
+                            error_for_log(e),
                         )
                         errors += 1
                         error = e
@@ -5406,7 +5407,7 @@ class MISPToNeo4jSync:
                         errors += 1
                 except Exception as e:
                     logger.warning(
-                        "Error syncing tactic (attribute=%s): %s", tactic.get("misp_attribute_id"), type(e).__name__
+                        "Error syncing tactic (attribute=%s): %s", tactic.get("misp_attribute_id"), error_for_log(e)
                     )
                     errors += 1
                     error = e
@@ -5433,7 +5434,7 @@ class MISPToNeo4jSync:
                     logger.warning(
                         "Error syncing technique (attribute=%s): %s",
                         technique.get("misp_attribute_id"),
-                        type(e).__name__,
+                        error_for_log(e),
                     )
                     errors += 1
                     error = e
@@ -5509,7 +5510,7 @@ class MISPToNeo4jSync:
                         errors += 1
                 except Exception as e:
                     logger.warning(
-                        "Error syncing malware (attribute=%s): %s", malware.get("misp_attribute_id"), type(e).__name__
+                        "Error syncing malware (attribute=%s): %s", malware.get("misp_attribute_id"), error_for_log(e)
                     )
                     errors += 1
                     error = e
@@ -5569,7 +5570,7 @@ class MISPToNeo4jSync:
                     logger.warning(
                         "[WARN] Error syncing actor (attribute=%s): %s",
                         actor.get("misp_attribute_id"),
-                        type(e).__name__,
+                        error_for_log(e),
                     )
                     errors += 1
                     error = e
@@ -5597,7 +5598,7 @@ class MISPToNeo4jSync:
                 except Exception as e:
                     # 2026-12-19 (S1b, B3 rule 6): the attribute's record key and the error's class, never the name.
                     logger.warning(
-                        "[WARN] Error syncing tool (attribute=%s): %s", tool.get("misp_attribute_id"), type(e).__name__
+                        "[WARN] Error syncing tool (attribute=%s): %s", tool.get("misp_attribute_id"), error_for_log(e)
                     )
                     errors += 1
                     error = e
@@ -5898,7 +5899,7 @@ class MISPToNeo4jSync:
 
         except Exception as e:
             logger.warning(
-                "Error syncing single item (attribute=%s): %s", item.get("misp_attribute_id"), type(e).__name__
+                "Error syncing single item (attribute=%s): %s", item.get("misp_attribute_id"), error_for_log(e)
             )
             self.stats["errors"] += 1
             return False
@@ -8754,7 +8755,11 @@ class MISPToNeo4jSync:
                 # Otherwise the EdgeGuardSyncCoverageGap Prometheus alert
                 # fires false positives on every baseline run that hits
                 # a malformed MISP index row.
-                logger.warning("Skipping MISP row with no event id — check index/search response shape")
+                logger.warning(
+                    "Skipping MISP row %d of %d with no event id — check index/search response shape",
+                    ev_idx + 1,
+                    len(events),
+                )
                 total_errors += 1
                 self.stats["events_failed"] += 1
                 continue
@@ -9397,7 +9402,7 @@ class MISPToNeo4jSync:
             if attack_skips:
                 first = self.stats.get("attack_property_values_skipped_first") or {}
                 logger.info(
-                    "[ATTACK-PROPERTIES] values left out (field: count, first object): %s",
+                    "[ATTACK-PROPERTIES] values left out (field: count, first attribute): %s",
                     ", ".join(f"{field}: {attack_skips[field]} ({first.get(field)})" for field in sorted(attack_skips)),
                 )
             logger.info(f"Malware synced: {self.stats['malware_synced']}")

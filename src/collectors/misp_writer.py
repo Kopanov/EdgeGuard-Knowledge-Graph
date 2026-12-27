@@ -49,6 +49,7 @@ from cvss_selection import cvss_rating_tag, normalize_attack_vector
 from graph_member_keys import MAX_ATTR_VALUE_BYTES
 from lock_files import exclusive_flock, misp_event_lock_path
 from misp_value_rules import CASE_NORMALISED_TYPES, MISP_REFANG_RULES, refang_as_misp  # noqa: F401  — see below
+from neo4j_error_text import show_everything
 from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
     DISTRIBUTION_OWN_ORGANISATION,
     PULSE_COPY_KEYS,
@@ -1992,9 +1993,22 @@ def _loggable_answer(attributes: List[Dict[str, Any]], answer: Any, limit: int) 
     attribute it refuses, so with a restricted attribute in the batch only the answer's size is given (2026-12-27)."""
     text = str(answer)
     closed = sum(1 for a in attributes if isinstance(a, dict) and not _attribute_is_open(a))
-    if closed:
+    if closed and not show_everything():
         return f"not shown, {len(text)} characters: {closed} of the {len(attributes)} attributes are restricted"
     return text[:limit]
+
+
+def _refused_fields(answer: str) -> str:
+    """MISP's answer to a refused edit for a log line: the fields it names, not its text, which can quote the stored
+    attribute; the writer does not know the level of the copy it edits (2026-12-27)."""
+    if show_everything():
+        return answer[:300]
+    try:
+        errors = json.loads(answer).get("errors")
+    except (ValueError, AttributeError):
+        errors = None
+    fields = ", ".join(sorted(map(str, errors)))[:300] if isinstance(errors, dict) and errors else "none named"
+    return f"refused fields: {fields} (answer of {len(answer)} characters not shown)"
 
 
 def _confirm_pushed_attributes(
@@ -3879,7 +3893,10 @@ class MISPWriter:
         if response.status_code != 200:
             self.stats["errors"] += 1
             logger.error(
-                "[UPDATE-FAILED] attribute %s: HTTP %s — %s", uid, response.status_code, (response.text or "")[:300]
+                "[UPDATE-FAILED] attribute %s: HTTP %s — %s",
+                uid,
+                response.status_code,
+                _refused_fields(response.text or ""),
             )
             return False
         try:
@@ -4722,7 +4739,7 @@ class MISPWriter:
             # logged, because its comment and tags (an OTX item's report ids) are not merged into the first.
             seen: Dict[Tuple[str, str], Dict] = {}
             unique_attrs = []
-            variants: List[Tuple[Any, Any, Any]] = []
+            variants: List[str] = []
             for attr in attributes:
                 key = _within_push_key(attr)
                 kept = seen.get(key)
@@ -4730,7 +4747,10 @@ class MISPWriter:
                     seen[key] = attr
                     unique_attrs.append(attr)
                 elif (kept.get("type"), kept.get("value")) != (attr.get("type"), attr.get("value")):
-                    variants.append((attr.get("type"), attr.get("value"), kept.get("value")))
+                    if _attribute_is_open(attr) and _attribute_is_open(kept):
+                        variants.append(f"{attr.get('type')} {attr.get('value')!r} (pushed: {kept.get('value')!r})")
+                    else:
+                        variants.append(f"{attr.get('type')} <restricted>")
             if variants:
                 logger.warning(
                     "[CASE-VARIANT] MISP push %s (%s): %d attribute(s) not pushed, each the same value as an attribute "
@@ -4740,10 +4760,7 @@ class MISPWriter:
                     date,
                     len(variants),
                     min(len(variants), _CASE_VARIANT_LOG_SAMPLE),
-                    "; ".join(
-                        f"{t} {dropped!r} (pushed: {pushed!r})"
-                        for t, dropped, pushed in variants[:_CASE_VARIANT_LOG_SAMPLE]
-                    ),
+                    "; ".join(variants[:_CASE_VARIANT_LOG_SAMPLE]),
                 )
 
             # 2026-11-03 (a cap on failure time, ``_failing_streak``): once a streak a group before began (its

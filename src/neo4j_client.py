@@ -87,6 +87,7 @@ from indicator_aging import (  # noqa: E402  — 2026-10-16: one aging rule for 
 from ioc_normalize import (
     canonicalize_lookup,  # noqa: E402  — alert-path (type, value) parity with the sync vocabulary (post-#126 hardening)
 )
+from neo4j_error_text import error_for_log  # noqa: E402
 from node_identity import (  # noqa: E402
     canonicalize_merge_key,
     compute_node_uuid,
@@ -423,9 +424,8 @@ def _execute_batch_with_retry(
                     label,
                     source_id,
                     batch_len,
-                    _error_class(e),
+                    error_for_log(e),
                 )
-                logger.debug("[BATCH-PERMANENT-FAILURE] the server's text: %s", e)
                 _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
                 if raise_unreachable and _neo4j_unreachable(e):
                     raise
@@ -453,9 +453,8 @@ def _execute_batch_with_retry(
         source_id,
         batch_len,
         max_retries,
-        _error_class(last_exc),
+        error_for_log(last_exc),
     )
-    logger.debug("[BATCH-PERMANENT-FAILURE] the server's text: %s", last_exc)
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
     if raise_unreachable and last_exc is not None and _neo4j_unreachable(last_exc):
         raise last_exc
@@ -1475,15 +1474,6 @@ def _log_cve(cve_id: Any) -> str:
     return _log_node_key("CVE", {"cve_id": cve_id})
 
 
-def _error_class(exc: Optional[BaseException]) -> str:
-    """How a log line at INFO or above names a database error (2026-12-27, B3 rule 6): its class and code, never its
-    text, in which the server may quote a value of the record it refused. The text goes to a DEBUG line."""
-    if exc is None:
-        return "UNKNOWN"
-    code = getattr(exc, "code", "")
-    return f"{type(exc).__name__}{f' [{code}]' if code else ''}"
-
-
 def _cypher_order(value: Any) -> bytes:
     """Sort key that orders text as Neo4j orders strings (2026-12-19, S1b): by UTF-16 code unit, which differs from
     Python's code-point order only for text beyond the Basic Multilingual Plane. A Python cut of a list the Cypher
@@ -2266,14 +2256,12 @@ def retry_with_backoff(max_retries: int = MAX_RETRIES, base_delay: float = RETRY
                         delay = base_delay * (2**attempt)
                         logger.warning(
                             f"{func.__name__} failed (attempt {attempt + 1}/{max_retries + 1}): "
-                            f"{_error_class(e)}. Retrying in {delay}s..."
+                            f"{error_for_log(e)}. Retrying in {delay}s..."
                         )
-                        logger.debug("%s: the server's text: %s", func.__name__, e)
                         time.sleep(delay)
                         continue
                     # Non-retryable.
-                    logger.error(f"{func.__name__} failed with non-retryable error: {_error_class(e)}")
-                    logger.debug("%s: the server's text: %s", func.__name__, e)
+                    logger.error(f"{func.__name__} failed with non-retryable error: {error_for_log(e)}")
                     raise
 
             logger.error(f"{func.__name__} failed after {max_retries + 1} attempts")
@@ -2588,8 +2576,7 @@ def _cve_sub_write_failed(exc: Exception, what: str) -> bool:
     uuid (``_log_node_key``)."""
     if _is_retryable_neo4j_error(exc):
         raise exc
-    logger.error("%s (terminal): %s", what, _error_class(exc))
-    logger.debug("%s: the server's text: %s", what, exc)
+    logger.error("%s (terminal): %s", what, error_for_log(exc))
     return False
 
 
@@ -4496,14 +4483,12 @@ class Neo4jClient:
                     # a DatabaseError is a constraint Neo4j could not build (``ConstraintCreationFailed``: nodes
                     # that break it), so the key is missing until the data is fixed.
                     # 2026-12-27: not the server's text, which quotes the key value two nodes share.
-                    logger.warning("[SCHEMA] constraint not created: %s (%s)", constraint[:90], _error_class(e))
-                    logger.debug("[SCHEMA] the server's text: %s", e)
+                    logger.warning("[SCHEMA] constraint not created: %s (%s)", constraint[:90], error_for_log(e))
                     error_count += 1
                 except Exception as e:
                     if _neo4j_unreachable(e):
                         raise  # let @retry_with_backoff try again: every statement is IF NOT EXISTS
-                    logger.warning("Constraint error: %s (%s)", constraint[:90], _error_class(e))
-                    logger.debug("[SCHEMA] the server's text: %s", e)
+                    logger.warning("Constraint error: %s (%s)", constraint[:90], error_for_log(e))
                     error_count += 1
 
         logger.info(f"Constraints: {success_count} succeeded, {error_count} failed")
@@ -6352,7 +6337,7 @@ class Neo4jClient:
                     "[CVE-BATCH-FALLBACK] The batched write of %d CVEs failed (%s) — nothing of it was "
                     "written; writing them one at a time",
                     len(batch),
-                    _error_class(exc),
+                    error_for_log(exc),
                 )
                 _emit_cve_batch_fallback("retries_exhausted" if _is_retryable_neo4j_error(exc) else "non_retryable")
                 if on_fallback is not None:
@@ -6907,12 +6892,13 @@ class Neo4jClient:
                     norm_type = nonempty_graph_string(item.get("indicator_type"))
                     if norm_value is None or norm_type is None:
                         logger.warning(
-                            "[MERGE-REJECT] merge_indicators_batch: skipping row — "
-                            "indicator_type=%r value=%r (None / empty / "
+                            "[MERGE-REJECT] merge_indicators_batch: skipping row (attribute=%s) — "
+                            "indicator_type=%r, value %s (None / empty / "
                             "whitespace-only). Would otherwise collapse into a "
                             "sentinel hub Indicator node.",
+                            item.get("misp_attribute_id"),
                             item.get("indicator_type"),
-                            item.get("value"),
+                            "missing" if norm_value is None else "present",
                         )
                         error_count += 1
                         refused += 1
@@ -7217,8 +7203,7 @@ class Neo4jClient:
                 # preserve the invariant that one bad batch doesn't
                 # crash the whole sync; ALSO emit the permanent-failure
                 # counter so the operator sees it.
-                logger.error("Batch merge error (outer): %s", _error_class(e))
-                logger.debug("Batch merge error (outer): %s", e)
+                logger.error("Batch merge error (outer): %s", error_for_log(e))
                 _emit_batch_permanent_failure(label="Indicator", source_id=source_id, reason="non_retryable")
                 error_count += len(batch) - refused
 

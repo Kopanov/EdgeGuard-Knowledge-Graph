@@ -225,7 +225,7 @@ class TestCuratedClaims:
             {"p": "uses_tool", "o": "S9000", "id": "c3"},  # software ids are not translated
         ]
         with caplog.at_level(logging.INFO):
-            rows = _curated_claim_rows(claims, "ThreatActor", {"name": "apt29"}, "coreideas", "5")
+            rows = _curated_claim_rows(claims, "ThreatActor", {"name": "apt29"}, "coreideas", "5", "white")
         assert [r["to_key"] for r in rows] == [{"mitre_id": "T1059.001"}, {"mitre_id": "T1566"}, {"mitre_id": "S9000"}]
         assert [r["cited_ids"] for r in rows] == [["T1086"], [], []], "the claim's revoked id is kept"
         assert rows[0]["source_refs"] == ["coreideas:c1"], "the claim's own record id is kept"

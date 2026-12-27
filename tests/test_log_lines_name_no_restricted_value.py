@@ -115,6 +115,13 @@ def test_a_restricted_attribute_is_named_by_its_uuid(sync, caplog, attribute, li
     _assert_not_named(caplog.text)
 
 
+def test_a_property_left_out_is_counted_under_the_attribute(sync):
+    """The run's ``[ATTACK-PROPERTIES]`` line prints this; the ATT&CK id is what the restricted record states."""
+    attribute = _attribute("text", "T1059 - Command", "", "source:MITRE-ATT&CK", "platform:None", tlp="red")
+    assert sync.parse_attribute(attribute, EVENT)["mitre_id"] == "T1059"
+    assert sync.stats["attack_property_values_skipped_first"] == {"platforms_none": UUID}
+
+
 def test_a_name_the_reference_lists_as_no_actor_is_not_repeated(sync, caplog):
     with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
         assert sync.parse_attribute(_attribute("threat-actor", "ClickFix", "", "source:AlienVault-OTX"), EVENT) is None
@@ -312,6 +319,42 @@ def test_at_debug_the_servers_text_is_complete(caplog):
     assert MARK in caplog.text
 
 
+@pytest.mark.parametrize("value, shown", [("true", True), ("1", True), ("false", False), ("", False)])
+def test_the_operator_can_ask_for_the_texts(monkeypatch, value, shown):
+    """``EDGEGUARD_LOG_FULL_ERRORS``: read when a line is written, and by a child process too (the environment)."""
+    monkeypatch.setenv("EDGEGUARD_LOG_FULL_ERRORS", value)
+    fault = ValueError(MARK)
+    answer = mw._loggable_answer(_pushed("amber"), MARK, 100)
+    for text in (str(_server_error()), nc.error_for_log(_server_error()), nc.error_for_log(fault), answer):
+        assert (MARK in text) is shown, text
+
+
+def test_a_fault_of_our_code_is_named_by_its_place():
+    """Without its text, the class alone would leave an operator without a trace of where a ``TypeError`` came from."""
+    with pytest.raises(Exception) as raised:
+        nc.canonicalize_merge_key("Indicator", None)  # type: ignore[arg-type]
+    text = nc.error_for_log(raised.value)
+    assert text.startswith(f"{type(raised.value).__name__} at ") and ".py:" in text
+    assert nc.error_for_log(ValueError(MARK)) == "ValueError", "raised outside src: the class"
+    assert nc.error_for_log(None) == "UNKNOWN"
+    transient = nc.neo4j_exceptions.Neo4jError._hydrate_neo4j(
+        code="Neo.TransientError.Transaction.DeadlockDetected", message="ForsetiClient[3] can't acquire a lock"
+    )
+    assert nc.error_for_log(transient).endswith(
+        "[Neo.TransientError.Transaction.DeadlockDetected]: " + transient.message
+    )
+
+
+def test_a_missing_apoc_function_is_recognised_behind_the_shortened_text():
+    import enrichment_jobs
+
+    wrapped = nc.neo4j_exceptions.Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Procedure.ProcedureCallFailed", message="Unknown function 'apoc.coll.sort'"
+    )
+    assert "apoc.coll" not in str(wrapped)
+    assert enrichment_jobs._is_apoc_missing_error(wrapped) is True
+
+
 def test_an_error_no_server_sent_keeps_its_text():
     assert str(nc.neo4j_exceptions.ClientError("made here")) == "made here"
     assert str(nc.neo4j_exceptions.ServiceUnavailable("no route")) == "no route"
@@ -326,6 +369,11 @@ def test_an_error_no_server_sent_keeps_its_text():
             "org.neo4j.memory.MemoryLimitExceededException: The allocation of an extra 2.0 MiB would use more than the "
             "limit 8.0 GiB. dbms.memory.transaction.total.max threshold reached",
             "dbms.memory.transaction.total.max threshold reached",
+        ),
+        (
+            "org.neo4j.graphdb.TransactionFailureException: ForsetiClient[transactionId=6, clientId=1] can't acquire "
+            "ExclusiveLock{owner=ForsetiClient[transactionId=6]} on NODE(9)",
+            "can't acquire ExclusiveLock",
         ),
         (f"org.neo4j.graphdb.ConstraintViolationException: `name` = '{MARK}'", "org.neo4j.graphdb.Constraint"),
         (f'Can\'t coerce `String("{MARK}")` to Float', "text not shown"),
@@ -401,6 +449,43 @@ def test_a_shrunk_nvd_comment_names_the_cve_of_an_open_item_only(caplog, monkeyp
     assert lines and all((CVE in m) is named for m in lines)
 
 
+@pytest.mark.parametrize("tlp, named", [("white", True), ("amber", False)])
+def test_two_spellings_of_one_value_are_named_for_open_items_only(monkeypatch, caplog, tlp, named):
+    from test_sync_loss_accounting import _writer
+
+    writer, _posted = _writer(monkeypatch, {})
+    spellings = [f"{MARK.upper()}.example", f"{MARK}.example"]
+    items = [
+        {"indicator_type": "domain", "value": value, "pulse_tlp": tlp, "tag": "alienvault_otx", "source": ["otx"]}
+        for value in spellings
+    ]
+    with caplog.at_level(logging.WARNING, logger="collectors.misp_writer"), contextlib.suppress(Exception):
+        writer.push_items(items)
+    (line,) = [m for r in caplog.records if "[CASE-VARIANT]" in (m := r.getMessage())]
+    assert (MARK in line) is named and ("domain <restricted>" in line) is not named
+
+
+@pytest.mark.parametrize(
+    "answer, says",
+    [
+        ({"errors": {"value": [f"{MARK} is no domain"], "comment": [MARK]}}, "refused fields: comment, value"),
+        ({"errors": MARK, "message": MARK}, "refused fields: none named"),
+        (f"<html>{MARK}</html>", "refused fields: none named"),
+    ],
+)
+def test_a_refused_edit_names_the_fields_not_misps_text(monkeypatch, caplog, answer, says):
+    from test_sync_loss_accounting import _FakeResponse, _writer
+
+    writer, _posted = _writer(monkeypatch, {})
+    response = _FakeResponse({}, 403)
+    response.text = answer if isinstance(answer, str) else json.dumps(answer)
+    monkeypatch.setattr(writer, "_post_with_retries", lambda *_a, **_k: response)
+    with caplog.at_level(logging.INFO, logger="collectors.misp_writer"):
+        assert writer.update_attribute(UUID, {"comment": MARK}) is False
+    assert f"[UPDATE-FAILED] attribute {UUID}: HTTP 403" in caplog.text and says in caplog.text
+    _assert_not_named(caplog.text)
+
+
 def test_a_suspicious_date_does_not_name_the_item(caplog):
     from datetime import datetime, timezone
 
@@ -459,11 +544,25 @@ def test_a_cut_list_names_the_cve_of_an_open_advisory_only(monkeypatch, caplog, 
 
 
 # --------------------------------------------------------------------------- the REST API's raw query
-def test_a_failed_admin_query_is_logged_by_its_class_and_code(caplog):
+def test_a_failed_admin_query_is_logged_by_its_class_and_code(caplog, monkeypatch):
+    """Through the route itself. The error is not the driver's, so that only the route can keep its text out."""
+    from fastapi.testclient import TestClient
+
     import query_api
 
-    with caplog.at_level(logging.INFO, logger=query_api.logger.name), pytest.raises(query_api.HTTPException) as failed:
-        query_api._raise_api_error(_server_error(), "Admin query failed", log_text=False)
-    assert failed.value.status_code == 500
-    assert "Admin query failed: CypherTypeError [Neo.ClientError.Statement.TypeError]" in caplog.text
+    def session(**_options):
+        raise ValueError(MARK)
+
+    driver = type("Driver", (), {"session": staticmethod(session)})()
+    monkeypatch.setattr(query_api, "neo4j_client", type("Client", (), {"driver": driver})())
+    monkeypatch.setattr(query_api, "_require_neo4j", lambda: None)
+    monkeypatch.setattr(query_api, "_API_KEY", None)
+    monkeypatch.setattr(query_api, "ADMIN_QUERY_ENABLED", True)
+    monkeypatch.setattr(query_api, "ADMIN_QUERY_TOKEN", "admin-token")
+    monkeypatch.setattr(query_api.limiter, "enabled", False)
+    client = TestClient(query_api.app, raise_server_exceptions=False)
+    with caplog.at_level(logging.INFO, logger=query_api.logger.name):
+        answer = client.post("/admin/query", json={"cypher": "RETURN 1"}, headers={"X-Admin-Token": "admin-token"})
+    assert answer.status_code == 500 and MARK not in answer.text
+    assert "Admin query failed: ValueError" in caplog.text
     _assert_not_named(caplog.text)

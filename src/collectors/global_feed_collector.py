@@ -106,9 +106,12 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
     return response
 
 
-# How long one export download may go on asking for the rest of a file, and how many answers in a row may bring none.
+# How long one export download may go on asking for the rest of a file, how many requests in a row may bring (almost)
+# nothing, and the pause before each request (longer after one that brought nothing).
 EXPORT_RESUME_MAX_SECONDS = 900.0
-EXPORT_RESUME_MAX_EMPTY = 3
+EXPORT_RESUME_MAX_EMPTY = 5
+EXPORT_RESUME_PAUSE_SECONDS = 2.0
+_EXPORT_CHUNK = 65536
 
 
 def _read_whole_export(
@@ -119,46 +122,54 @@ def _read_whole_export(
     On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended every connection after about a minute,
     with 14 to 33 MB sent, so that starting over could never finish. The rest is asked with ``Range`` and the file's
     ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two versions
-    are never joined. Without ``ETag`` or ranges, past the limits above, or when an answer is not the rest that was
-    asked for, the break is raised as it was before.
+    are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought nothing.
+    Without ``ETag`` or ranges, past the limits above, or when an answer is not the rest that was asked for, the
+    break is raised as it was before.
     """
     if response.status_code != 200 or getattr(response, "raw", None) is None:
         if getattr(response, "raw", None) is not None:
             _ = response.content  # an error answer is short: read it, so that the connection is released
         return response
-    started, empty, whole, part = time.monotonic(), 0, response, response
+    started, empty, whole = time.monotonic(), 0, response
+    part: Optional[requests.Response] = response
+    broken: Optional[Exception] = None
     body = bytearray()
     while True:
         before = len(body)
-        try:
-            for chunk in part.iter_content(chunk_size=65536):
-                body += chunk
-            break
-        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError) as broken:
-            part.close()
-            empty = 0 if len(body) > before else empty + 1
-            etag = whole.headers.get("ETag", "")
-            if (
-                not etag.startswith('"')
-                or whole.headers.get("Accept-Ranges", "").lower() != "bytes"
-                or whole.headers.get("Content-Encoding", "identity").lower() != "identity"
-                or empty >= EXPORT_RESUME_MAX_EMPTY
-                or time.monotonic() - started > EXPORT_RESUME_MAX_SECONDS
-            ):
-                raise
-            size = whole.headers.get("Content-Length", "?")
-            logger.info(f"{context}: the server ended the download at {len(body)} of {size} bytes; asking for the rest")
-            wanted = {"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"}
-            part = ask(headers=wanted)
-            if part.status_code == 200:  # another version of the file: from its start
-                whole = part
-                body.clear()
-            elif (
-                part.status_code != 206
-                or part.headers.get("Content-Range") != f"bytes {len(body)}-{_last(size)}/{size}"
-            ):
+        if part is not None:
+            try:
+                for chunk in part.iter_content(chunk_size=_EXPORT_CHUNK):
+                    body += chunk
+                break
+            except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError) as error:
+                broken = error
                 part.close()
-                raise broken
+        empty = 0 if len(body) - before >= _EXPORT_CHUNK else empty + 1
+        etag, size = whole.headers.get("ETag", ""), whole.headers.get("Content-Length", "?")
+        resumable = (
+            etag.startswith('"')
+            and whole.headers.get("Accept-Ranges", "").lower() == "bytes"
+            and whole.headers.get("Content-Encoding", "identity").lower() == "identity"
+        )
+        spent = empty >= EXPORT_RESUME_MAX_EMPTY or time.monotonic() - started > EXPORT_RESUME_MAX_SECONDS
+        if broken is not None and (spent or not resumable):
+            raise broken
+        logger.info(f"{context}: the server ended the download at {len(body)} of {size} bytes; asking for the rest")
+        time.sleep(EXPORT_RESUME_PAUSE_SECONDS * (1 + 4 * empty))
+        try:
+            part = ask(headers={"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"})
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
+            part, broken = None, error
+            continue
+        if part.status_code == 200:  # another version of the file: from its start
+            whole = part
+            body.clear()
+        elif part.status_code == 429 or part.status_code >= 500:
+            part.close()
+            part = None
+        elif part.status_code != 206 or part.headers.get("Content-Range") != f"bytes {len(body)}-{_last(size)}/{size}":
+            part.close()
+            raise broken or requests.exceptions.ChunkedEncodingError("the answer is not the rest of the file")
     whole._content = bytes(body)  # what ``Response.content`` keeps after its own read
     whole._content_consumed = True  # type: ignore[attr-defined]
     return whole

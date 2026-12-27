@@ -408,7 +408,8 @@ class TestARewrittenValueIsSkipped:
         parsed = syncer.parse_attribute(_text_attr(value), _EVENT)
         assert parsed is None
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert any("[ATTACK-VALUE]" in m and repr(value) in m for m in warnings), warnings
+        (line,) = [m for m in warnings if "[ATTACK-VALUE]" in m]
+        assert "attribute 20000000-0000-4000-8000-000000000001 (event 33)" in line and repr(value) not in line
         assert syncer.stats["attack_values_skipped"] == 1
         assert _dropped("attack_id_invalid") == before + 1
 
