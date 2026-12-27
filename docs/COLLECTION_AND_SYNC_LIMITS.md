@@ -30,7 +30,7 @@ Several numbers (**200**, **500**) appear across EdgeGuard docs and code. They c
 
 - NVD: `EDGEGUARD_NVD_MAX_PER_RUN` (5,000).
 - MalwareBazaar: `EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN` (500).
-- ThreatFox and URLhaus: `EDGEGUARD_THREATFOX_MAX_PER_RUN` (10,000) and `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000). ThreatFox's is above its feed's whole window. URLhaus's covers about the newest five days of the `recent.csv` export (the URLs added in the past 30 days: 280,166 on 2026-12-27), so a daily run misses nothing and a first run leaves out the older ones. The ThreatFox cap counts IOC records; the records of one value are then merged into one MISP attribute ([COLLECTORS.md § ThreatFox: one item per value](COLLECTORS.md#threatfox-one-item-per-value)), so a run writes at most as many attributes as records.
+- ThreatFox and URLhaus: `EDGEGUARD_THREATFOX_MAX_PER_RUN` (30,000) and `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000). ThreatFox's is above its feed's whole window (at most 18,544 IOCs from November to December 2026). URLhaus's covers about the newest five days of the `recent.csv` export (the URLs added in the past 30 days: 280,166 on 2026-12-27), so a daily run misses nothing and a first run leaves out the older ones. The ThreatFox cap counts IOC records; the records of one value are then merged into one MISP attribute ([COLLECTORS.md § ThreatFox: one item per value](COLLECTORS.md#threatfox-one-item-per-value)), so a run writes at most as many attributes as records.
 - Feodo Tracker and SSL Blacklist: `EDGEGUARD_FEODO_MAX_PER_RUN` (15,000) and `EDGEGUARD_SSLBL_MAX_PER_RUN` (20,000).
 - AbuseIPDB: `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` (10,000), the request limit of its one blacklist request per run.
 - CISA KEV: the whole catalogue every run; entries are added without a cap, and at most `EDGEGUARD_KEV_MAX_EDITS_PER_RUN` (500) stored copies are edited.
@@ -109,6 +109,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `EDGEGUARD_THREATFOX_MAX_PER_RUN` 30,000 (was 10,000, below the feed's 7-day window since November).
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-12-21 — `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6, at most 12): the limit of the baseline's `full_neo4j_sync`, a fixed 6 h before.

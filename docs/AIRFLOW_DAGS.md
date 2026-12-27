@@ -220,7 +220,7 @@ Every baseline, a 7-day smoke run or the 730-day run, additive or fresh, runs th
 |--------|-----|------------|-----------|
 | MITRE ATT&CK | `edgeguard_daily` | No limit | The whole ATT&CK bundle when it changed (ETag, `EDGEGUARD_MITRE_CONDITIONAL_GET`): every technique, group, software and tactic in it; nothing when it is unchanged (`EDGEGUARD_MAX_ENTRIES` caps it when set) |
 | CISA ICS Advisories (`collect_cisa_ics`) | `edgeguard_daily` | Polite: ≤ 4 req/s, ≤ `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1200) files | Advisories changed since the cursor (`changes.csv`); **task is skipped with success when `EDGEGUARD_ENABLE_CISA_ICS=false`** |
-| ThreatFox | `edgeguard_daily` | No limit | The IOCs of the last 7 days (about 7,400), at most `EDGEGUARD_THREATFOX_MAX_PER_RUN` (10,000), the newest kept when the cap is reached |
+| ThreatFox | `edgeguard_daily` | No limit | The IOCs of the last 7 days (14,586 on 2026-12-27), at most `EDGEGUARD_THREATFOX_MAX_PER_RUN` (30,000), the newest kept when the cap is reached |
 | AbuseIPDB | `edgeguard_daily` | At most one blacklist request per run, none when the run reuses the answer fetched earlier on the same UTC day (free plan: at most 10,000 addresses per request, 5 blacklist requests per UTC day) | The blacklist, at most `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` (10,000) addresses, the request's `limit` |
 | URLhaus | `edgeguard_daily` | One export download per run (73 MB on 2026-12-27) | The URLs of the `recent.csv` export (280,166 on 2026-12-27), at most `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000), the newest kept when the cap is reached; skipped without `THREATFOX_API_KEY` |
 | Feodo Tracker | `edgeguard_daily` | No limit | The servers of the 30-day list (5 on 2026-10-12; the complete history on a baseline), at most `EDGEGUARD_FEODO_MAX_PER_RUN` (15,000), those seen online most recently kept when the cap is reached |
@@ -761,6 +761,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — ThreatFox: at most 30,000 IOCs per run (was 10,000).
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; `EDGEGUARD_COLLECT_SOURCES` still reads it, as `virustotal`, with a warning.
 - 2026-12-25 — The enrichment and postcheck tasks fail when Neo4j refuses the connection; the MISP preflight takes only a JSON answer.

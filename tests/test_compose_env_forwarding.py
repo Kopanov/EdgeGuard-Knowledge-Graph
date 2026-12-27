@@ -30,7 +30,7 @@ FORWARDED = [
     ("EDGEGUARD_CISA_ICS_MIN_EXPECTED_ADVISORIES", None),
     ("EDGEGUARD_ENABLE_MALWAREBAZAAR", "false"),  # 2026-10 MalwareBazaar source, flag-guarded
     ("EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN", "500"),  # _env_int; compose carries the code default
-    ("EDGEGUARD_THREATFOX_MAX_PER_RUN", "10000"),  # 2026-10 per-run cap sized to the 7-day window
+    ("EDGEGUARD_THREATFOX_MAX_PER_RUN", "30000"),  # 2026-10 per-run cap sized to the 7-day window
     ("EDGEGUARD_URLHAUS_MAX_PER_RUN", "100000"),  # per-run cap above the whole recent.csv export
     ("EDGEGUARD_FEODO_MAX_PER_RUN", "15000"),  # 2026-10 per-run caps (AbuseIPDB: one request's limit)
     ("EDGEGUARD_SSLBL_MAX_PER_RUN", "20000"),

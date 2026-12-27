@@ -1701,17 +1701,18 @@ MALWAREBAZAAR_MAX_PER_RUN = _env_int("EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN", 500)
 # ThreatFox / URLhaus per-run caps (2026-10)
 # ---------------------------------------------------------------------------
 # Both feeds are read as a window without a cursor: ThreatFox ``get_iocs`` serves the IOCs of
-# the last 7 days (7,398 on the 730-day baseline of 2026-10-13; about 1,050-1,140 new per day),
+# the last 7 days (7,398 on 2026-10-13; 11,783 to 18,544 in the baselines of 2026-11-01 to 2026-12-27),
 # URLhaus its ``recent.csv`` export, the URLs added in the past 30 days (280,166 on 2026-12-27,
 # about 9,000 a day on average, 28,718 on the busiest day). The generic incremental default (200) let
 # most of each day's entries age out of the window uncollected. ThreatFox's cap covers its whole window
-# with headroom; URLhaus's covered the last five days on 2026-12-27 (it was sized on 63,000 URLs, in
-# October), so a daily run keeps everything new and a run that misses a few days catches up. A run that
+# with headroom (2026-12-27: 30,000; the 10,000 of October had cut up to 46 % of a baseline's window);
+# URLhaus's covered the last five days on 2026-12-27 (it was sized on 63,000 URLs, in October), so a
+# daily run keeps everything new and a run that misses a few days catches up. A run that
 # reaches its cap keeps the newest entries (by ``first_seen`` / ``dateadded``) and logs a
 # warning. Entries MISP already holds are not pushed again (cross-event duplicate prefetch).
 # ``EDGEGUARD_MAX_ENTRIES`` and an explicit baseline limit still apply when lower; ``0``
 # removes the cap.
-THREATFOX_MAX_PER_RUN = _env_int("EDGEGUARD_THREATFOX_MAX_PER_RUN", 10000)
+THREATFOX_MAX_PER_RUN = _env_int("EDGEGUARD_THREATFOX_MAX_PER_RUN", 30000)
 URLHAUS_MAX_PER_RUN = _env_int("EDGEGUARD_URLHAUS_MAX_PER_RUN", 100000)
 
 # ---------------------------------------------------------------------------

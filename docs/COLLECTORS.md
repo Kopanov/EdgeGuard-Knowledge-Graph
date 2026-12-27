@@ -932,11 +932,11 @@ Collects universal threat feeds that apply to all zones, including:
 
 ### Per-run caps
 
-Neither feed has a cursor: each run reads a window, ThreatFox `get_iocs` the IOCs of the last 7 days (7,398 on the 730-day baseline of 2026-10-13; about 1,050–1,140 new per day) and URLhaus its `recent.csv` export, the URLs added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average and 28,718 on the busiest day). Each source has its own cap, so that no day's entries leave the window uncollected: ThreatFox's covers the whole window, URLhaus's the newest 100,000 URLs, about the last five days on 2026-12-27. A daily run therefore misses nothing; a first run, or one after a longer gap, leaves out the older ones and says how many. The caps mean that the generic incremental default does not apply (`threatfox` and `urlhaus` are in `config.OWN_RUN_CAP_SOURCES`, like MalwareBazaar and NVD):
+Neither feed has a cursor: each run reads a window, ThreatFox `get_iocs` the IOCs of the last 7 days (7,398 on 2026-10-13, 18,544 on 2026-11-29, 14,586 on 2026-12-27: about 2,000 new per day) and URLhaus its `recent.csv` export, the URLs added in the past 30 days (280,166 on 2026-12-27, about 9,000 a day on average and 28,718 on the busiest day). Each source has its own cap, so that no day's entries leave the window uncollected: ThreatFox's covers the whole window, URLhaus's the newest 100,000 URLs, about the last five days on 2026-12-27. A daily run therefore misses nothing; a first run, or one after a longer gap, leaves out the older ones and says how many. The caps mean that the generic incremental default does not apply (`threatfox` and `urlhaus` are in `config.OWN_RUN_CAP_SOURCES`, like MalwareBazaar and NVD):
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `EDGEGUARD_THREATFOX_MAX_PER_RUN` | `10000` | IOC records collected per run, baseline and daily (before the records of one value are merged, below). A run whose window lists more keeps the newest by `first_seen` and logs a warning naming how many older IOCs it left out |
+| `EDGEGUARD_THREATFOX_MAX_PER_RUN` | `30000` | IOC records collected per run, baseline and daily (before the records of one value are merged, below). A run whose window lists more keeps the newest by `first_seen` and logs a warning naming how many older IOCs it left out |
 | `EDGEGUARD_URLHAUS_MAX_PER_RUN` | `100000` | URLs collected per run from `recent.csv`, baseline and daily. A run whose file lists more keeps the newest by `dateadded` and logs a warning |
 
 The feeds' own order does not matter: a run that reaches its cap sorts by the date field first. `EDGEGUARD_MAX_ENTRIES` and an explicit baseline limit still apply when lower; `0` removes the cap. Entries MISP already holds for the source are not pushed again (cross-event duplicate prefetch), so a daily run that re-reads the window writes only the new entries (and refreshes the stored copies MISP last wrote more than `EDGEGUARD_MISP_REFRESH_LAST_SEEN_DAYS` ago, see [Re-reported indicators](#re-reported-indicators)). Both variables are forwarded into the containers by `docker-compose.yml` (`x-common-env`) with the code defaults.
@@ -1413,7 +1413,7 @@ What each collector pulls on a 730-day baseline, and the upstream limit behind i
 | VirusTotal | Not in the baseline | Free tier: lookups only |
 | Feodo Tracker | Complete C2 history, 15,000 servers | None |
 | SSL Blacklist | The whole feed, 20,000 entries | None |
-| ThreatFox | Last 7 days, 10,000 IOCs | API returns 7 days |
+| ThreatFox | Last 7 days, 30,000 IOCs | API returns 7 days |
 | URLhaus | The `recent.csv` export (the URLs added in the past 30 days: 280,166 on 2026-12-27), the newest 100,000 URLs | The export's window (Auth-Key required) |
 | CISA ICS | Advisories in the window, at most 1,200 | None |
 | MalwareBazaar | Last 48 hours, 500 samples | Export of the last 48 hours (Auth-Key required) |
@@ -1551,6 +1551,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `EDGEGUARD_THREATFOX_MAX_PER_RUN` default 30,000 (was 10,000): the 7-day window has held 11,783 to 18,544 IOCs since November, so a baseline left out up to 46 % of it. Daily runs missed nothing.
 - 2026-12-27 — An abuse.ch export the server breaks off is read on from where it stopped. The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-27 — Log lines name a value, a name or a CVE of an open record only (`[SKIP]`, `[UNCONFIRMED]`, `[ACTOR-NAMES]`); KEV removals are named by MISP attribute.
 - 2026-12-25 — VirusTotal has one collector, `vt_collector.py`; the older module, which no DAG ran, is removed.

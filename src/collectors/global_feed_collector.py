@@ -438,8 +438,8 @@ class ThreatFoxCollector:
 
     @staticmethod
     def max_per_run() -> int:
-        """``config.THREATFOX_MAX_PER_RUN`` (default 10,000; ``0`` = no per-run cap)."""
-        return source_run_cap("THREATFOX_MAX_PER_RUN", 10000)
+        """``config.THREATFOX_MAX_PER_RUN`` (default 30,000; ``0`` = no per-run cap)."""
+        return source_run_cap("THREATFOX_MAX_PER_RUN", 30000)
 
     @retry_with_backoff(max_retries=3, base_delay=5.0)
     def _fetch_iocs(self, days: int) -> dict:

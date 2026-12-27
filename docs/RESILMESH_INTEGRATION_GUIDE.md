@@ -35,8 +35,8 @@ EdgeGuard serves as the **Threat Intelligence Enrichment Layer** for ResilMesh. 
 │       ┌────────────────────────────────────────┘                 │
 │       ▼                                                         │
 │  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐         │
-│  │   Neo4j     │◄──►│   Graph     │◄──►│  External   │         │
-│  │   Client    │    │    RAG      │    │   Sources   │         │
+│  │   Neo4j     │◄──►│   Threat    │◄──►│  External   │         │
+│  │   Client    │    │   Graph     │    │   Sources   │         │
 │  └─────────────┘    └─────────────┘    └─────────────┘         │
 │       │                                                         │
 │       ▼                                                         │
@@ -718,10 +718,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — Architecture overview: the box between Neo4j and the sources is the threat graph.
 - 2026-12-26 — CVE node: what a partner's call wrote goes when the sync rebuilds the node from its open records.
 - 2026-12-25 — An alert whose enrichment query failed is answered and stored as `enriched: false`, with the reason.
 - 2026-12-24 — An alert's answer holds open nodes only (it judged the links alone), and an alert adds its zones only to an indicator no source record names.
