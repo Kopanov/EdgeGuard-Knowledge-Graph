@@ -471,6 +471,7 @@ def test_two_spellings_of_one_value_are_named_for_open_items_only(monkeypatch, c
         ({"errors": {"value": [f"{MARK} is no domain"], "comment": [MARK]}}, "refused fields: comment, value"),
         ({"errors": MARK, "message": MARK}, "refused fields: none named"),
         (f"<html>{MARK}</html>", "refused fields: none named"),
+        ("[" * 200_000 + MARK, "refused fields: none named"),  # Python's JSON reader gives up on the depth
     ],
 )
 def test_a_refused_edit_names_the_fields_not_misps_text(monkeypatch, caplog, answer, says):

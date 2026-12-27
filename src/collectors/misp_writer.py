@@ -2005,7 +2005,7 @@ def _refused_fields(answer: str) -> str:
         return answer[:300]
     try:
         errors = json.loads(answer).get("errors")
-    except (ValueError, AttributeError):
+    except Exception:  # an answer nobody can read (no JSON, no object, nested too deep) must not fail the push
         errors = None
     fields = ", ".join(sorted(map(str, errors)))[:300] if isinstance(errors, dict) and errors else "none named"
     return f"refused fields: {fields} (answer of {len(answer)} characters not shown)"

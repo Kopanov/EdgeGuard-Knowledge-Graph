@@ -145,7 +145,8 @@ class TestParse:
         item = _sync(attribute, sync)
         assert item["platforms"] == [] and item["attack_url"] == "https://attack.mitre.org/techniques/T0829"
         assert sync.stats["attack_property_values_skipped"] == {"platforms_none": 1}
-        assert sync.stats["attack_property_values_skipped_first"] == {"platforms_none": "T0829"}
+        # the MISP attribute, not the ATT&CK id, which a restricted record can state (2026-12-27)
+        assert sync.stats["attack_property_values_skipped_first"] == {"platforms_none": attribute["uuid"]}
         # constructed: None beside a real platform, and a value over the bound
         tags = [{"name": "platform:None"}, {"name": "platform:Windows"}, {"name": "platform:" + "x" * 65}]
         assert _extract_platform_tags(tags) == (["Windows"], {"platforms_none": 1, "platforms": 1})
