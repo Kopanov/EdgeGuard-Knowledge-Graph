@@ -1401,8 +1401,14 @@ def node_served(node_var: str) -> str:
     """Cypher predicate: whether the surfaces serve the node *node_var* (S5, build spec S5-10): EdgeGuard created or
     enriched it, and it is open (``node_open``). The one node gate of the REST, GraphQL, STIX and alert reads, on both
     ends of every link they serve."""
-    owned = f"({node_var}.edgeguard_managed = true OR {node_var}.edgeguard_enriched = true)"
-    return f"({owned} AND {node_open(node_var)})"
+    return f"({node_servable(node_var)} AND {node_open(node_var)})"
+
+
+def node_servable(node_var: str) -> str:
+    """Cypher predicate (2026-12-27): EdgeGuard created the node *node_var*, or another system did and EdgeGuard may serve
+    it (``edgeguard_enriched``). One of another system's without it can still hold a value a restricted or removed
+    record gave, so nothing of it is copied elsewhere either."""
+    return f"({node_var}.edgeguard_managed = true OR {node_var}.edgeguard_enriched = true)"
 
 
 def otx_node_open_reports(node_var: str, var: str = "_nl", types: str = _OTX_NODE_REPORT_TYPES) -> str:

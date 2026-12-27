@@ -625,6 +625,38 @@ def test_an_inactive_campaign_follows_its_actor_s_feeds_and_names(client, raw_dr
     assert _rows(raw_driver, read) == [row], "a run that changes nothing leaves the time"
 
 
+@pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])
+@pytest.mark.parametrize("mark, taken", [(True, True), (False, False), (None, False)])
+def test_a_campaign_takes_nothing_of_an_actor_edgeguard_may_not_serve(
+    client,  # noqa: F811
+    raw_driver,  # noqa: F811
+    monkeypatch,
+    mark,
+    taken,
+    active,
+):
+    """An actor another system created, open by its creator's level, still holds the names a removed record gave. Its
+    campaign rests on open links and is served, but shows the actor's names only while a record of the actor is open."""
+    g = Graph()
+    actor, fam = g.node("ThreatActor", "actor", tags=[OTX], aliases=["one", "two"]), g.node("Malware", "fam")
+    g.link(fam, "ATTRIBUTED_TO", actor, refs=["threatfox:1"])
+    i = g.indicator("a.example", [(TF, "white", "threatfox:1", "2025-01-01", "2025-02-01")])
+    g.link(i, "INDICATES", fam, refs=["threatfox:1"])
+    _load(raw_driver, g.text)
+    _build(client, raw_driver, monkeypatch)
+    read = "MATCH (c:Campaign) RETURN c.tags AS tags, apoc.coll.sort(c.aliases) AS aliases"
+    assert _rows(raw_driver, read) == [{"tags": [OTX], "aliases": ["one", "two"]}]
+    state = "null" if mark is None else str(mark).lower()
+    _rows(raw_driver, f"MATCH (a:ThreatActor) SET a.edgeguard_managed = null, a.edgeguard_enriched = {state}")
+    if not active:
+        _rows(raw_driver, "MATCH (i:Indicator) SET i.active = false, i.retired_at = datetime()")
+    if not taken:
+        assert _acceptance(raw_driver, monkeypatch)[1] != CLEAN, "check 18d finds the names"
+    _build(client, raw_driver, monkeypatch)
+    assert _rows(raw_driver, read) == [{"tags": [OTX] if taken else [], "aliases": ["one", "two"] if taken else []}]
+    _agrees(raw_driver, monkeypatch)
+
+
 @pytest.mark.parametrize("evidence", ["white", "amber"])
 def test_a_partner_s_campaign_is_left_as_it_is(client, raw_driver, monkeypatch, evidence):  # noqa: F811
     """A campaign a partner created with the builder's name (the name is unique) keeps its values, its level and its

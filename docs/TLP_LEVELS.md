@@ -121,7 +121,7 @@ All of this happens in the same step of the sync: it reads the current levels, r
 
 **Direct database access is internal.** Whoever can log in to Neo4j, or use the raw query endpoint `/admin/query` where it is enabled, sees the internal lists too and passes no gate. Give that access only to people who may see restricted records, or filter as shown in [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md), "Reading open data with Cypher".
 
-**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A creator that gave it none counts as having given `EDGEGUARD_DEFAULT_TLP`. Once EdgeGuard has written a record of it, EdgeGuard serves it only while a sync has found one of its records open (`edgeguard_enriched` is then `true`, otherwise `false`); an open level its creator sets does not change that. A campaign another system created is left as it is, and EdgeGuard does not serve it.
+**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's. A creator that gave it none counts as having given `EDGEGUARD_DEFAULT_TLP`. Once EdgeGuard has written a record of it, EdgeGuard serves it only while a sync has found one of its records open (`edgeguard_enriched` is then `true`, otherwise `false`); an open level its creator sets does not change that, and a `SOURCED_FROM` link its creator draws is no record. A campaign another system created is left as it is, and EdgeGuard does not serve it.
 
 ## What the logs name
 

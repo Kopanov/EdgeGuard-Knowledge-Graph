@@ -793,6 +793,11 @@ class Partner:
     def set_level(self, level: Any) -> None:
         _query(self.driver, f"{self.match} SET n.tlp = $level", level=level, **self.key)
 
+    def link_source(self, level: Any) -> None:
+        """A ``SOURCED_FROM`` link its creator draws itself."""
+        link = f"MERGE (s:Source {{source_id: 'partner_b'}}) ON CREATE SET s:{LABEL} CREATE (n)-[r:SOURCED_FROM]->(s)"
+        _query(self.driver, f"{self.match} {link} SET r.tlp = $level", level=level, **self.key)
+
     def enrich(self) -> None:
         """What EdgeGuard writes on it without a record: an alert names it, or the EPSS file does."""
         if self.label == "CVE":
@@ -934,6 +939,90 @@ def test_a_run_that_fails_while_the_last_record_goes_leaves_its_creators_level_t
         _runs(sync, monkeypatch, how, node.event())
     sync()
     assert node.state() == (own, False, False)
+
+
+@pytest.mark.parametrize("linked", [None, "white", "red"])
+@pytest.mark.parametrize("name", list(PARTNERS))
+def test_a_source_its_creator_linked_is_no_record_of_a_node(client, sync, raw_driver, name, linked):  # noqa: F811
+    """The creator draws a ``SOURCED_FROM`` link of its own, with a level or without: only EdgeGuard's records open the
+    node, and it is judged when the last one is gone."""
+    node = Partner(client, raw_driver, name, "green")
+    node.link_source(linked)
+    sync(node.event("amber"))
+    assert node.state() == ("amber", False, False)
+    sync(node.event("white"))
+    assert node.state() == ("green", True, True)
+    sync(node.event("red"))
+    assert node.state() == ("red", False, False)
+    sync(node.event("white"))
+    sync(node.event())
+    assert node.state() == ("green", False, False)
+    (left,) = _query(raw_driver, f"{node.match} RETURN n.source AS s, n.misp_event_ids AS e, n.tags AS t", **node.key)
+    assert not any(left.values()), "nothing the compile put is left"
+    sync()
+    assert node_view.compile_nodes(client, client.read_link_levels()).total("written") == 0
+    assert node.state() == ("green", False, False)
+
+
+@pytest.mark.parametrize("name", ["indicator", "kev", "malware"])
+def test_a_source_another_system_linked_opens_no_node_of_edgeguard(client, sync, raw_driver, name):  # noqa: F811
+    """With an open level, on a node EdgeGuard created: its restricted record stays closed, and so does the node after it."""
+    label, key, row = PARTNERS[name]
+    sync((_event(81), [row(1, "white")]))
+    where = f"MATCH (n:{label}) WHERE " + " AND ".join(f"n.{k} = ${k}" for k in key)
+    link = "MERGE (s:Source {source_id: 'partner_b'}) ON CREATE SET s:" + LABEL
+    _query(raw_driver, f"{where} {link} CREATE (n)-[:SOURCED_FROM {{tlp: 'white'}}]->(s)", **key)
+    read = f"{where} RETURN coalesce({link_tlp.node_served('n')}, false) AS served, n.source AS source"
+    sync((_event(81), [row(1, "white")]))
+    (now,) = _query(raw_driver, read, **key)
+    assert now["served"] and "partner_b" not in now["source"]
+    for rows in ([row(1, "red")], []):
+        sync((_event(81), rows))
+        assert _query(raw_driver, read, **key) == [{"served": False, "source": []}]
+
+
+@pytest.mark.parametrize("before", ["served", "restricted", "given back without a mark"])
+@pytest.mark.parametrize("name", ["indicator", "kev", "malware"])
+def test_the_clear_of_edgeguard_s_nodes_gives_a_node_of_another_system_back(client, sync, raw_driver, name, before):  # noqa: F811
+    """Its records go with the ``Source`` nodes. It has its creator's level and lists again and is not served, also after
+    an alert or a score, until a sync reads an open record of it."""
+    node = Partner(client, raw_driver, name, "green")
+    _query(raw_driver, f"{node.match} SET n.tags = ['mine']", **node.key)
+    sync(node.event("red" if before == "restricted" else "white"))
+    if before == "given back without a mark":  # as a version before 2026-12-27 left it
+        sync(node.event())
+        _query(raw_driver, f"{node.match} SET n.edgeguard_enriched = null", **node.key)
+    untouched = "MATCH (n:Malware {name: 'never named'}) RETURN properties(n) AS p"
+    _query(raw_driver, f"CREATE (:Malware:{LABEL} {{name: 'never named', tlp: 'white', edgeguard_enriched: true}})")
+    kept = _query(raw_driver, untouched)
+    _query(raw_driver, "MATCH (s:Source) SET s.edgeguard_managed = true")  # as ``ensure_sources`` creates them
+    for _ in range(2):
+        assert client.clear_edgeguard_managed()
+        assert node.state() == ("green", False, False)
+        read = f"{node.match} RETURN n.source AS s, n.misp_event_ids AS e, n.tags AS t, n.partner_values AS v"
+        (left,) = _query(raw_driver, read, **node.key)
+        assert (left["s"] or [], left["e"] or [], left["t"], left["v"]) == ([], [], ["mine"], None)
+        assert _query(raw_driver, untouched) == kept, "one no record named keeps its mark"
+    if name != "malware":
+        node.enrich()
+        assert not node.state()[1]
+    client.ensure_sources()
+    sync(node.event("white"))
+    assert node.state() == ("green", True, True)
+
+
+def test_a_level_its_creator_writes_after_a_failed_compile_does_not_open_a_node(client, sync, raw_driver, monkeypatch):  # noqa: F811
+    """Its record became restricted in that run, whose compile failed: the node is closed until the next one."""
+    node = Partner(client, raw_driver, "kev", "white")
+    sync(node.event("white"))
+    _runs(sync, monkeypatch, FAILED, node.event("red"))
+    assert node.state() == ("amber", False, False)
+    node.set_level("green")
+    assert node.state() == ("green", False, False)
+    sync()
+    assert node.state() == ("red", False, False)
+    sync(node.event("white"))
+    assert node.state() == ("green", True, True)
 
 
 @pytest.mark.parametrize("why", ["the event was read incompletely", "held back by the limit"])

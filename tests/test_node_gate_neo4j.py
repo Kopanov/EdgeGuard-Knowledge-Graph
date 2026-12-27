@@ -437,6 +437,14 @@ def test_the_demo_and_the_actor_export_read_open_nodes_and_links_only(surfaces, 
         session.run(f"MATCH (:{LABEL})-[r]->(:{LABEL}) SET r.tlp = 'amber'").consume()
     assert rows(demo, zone=None, limit=100) == []
     assert not any(a["malware"] for a in rows(export, mitre_source="mitre_attck"))
+    # 2026-12-27: of a node another system created, only while EdgeGuard has an open record of it.
+    with raw_driver.session() as session:
+        session.run(f"MATCH (:{LABEL})-[r]->(:{LABEL}) SET r.tlp = null").consume()
+        for mark, expected in ((True, (selected, actors)), (False, ([], [])), (None, ([], []))):
+            session.run(
+                f"MATCH (n:{LABEL}) SET n.edgeguard_managed = null, n.edgeguard_enriched = $mark", mark=mark
+            ).consume()
+            assert (rows(demo, zone=None, limit=100), rows(export, mitre_source="mitre_attck")) == expected
 
 
 _GATE = re.compile(re.escape(link_tlp.node_open("VAR")).replace("VAR", r"(?P<v>\w+)", 1).replace("VAR", "(?P=v)"))

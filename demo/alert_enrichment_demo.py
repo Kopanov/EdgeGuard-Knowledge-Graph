@@ -35,11 +35,13 @@ _SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 # enrichment answers nothing else. A white or clear link has no ``tlp``. ``$zone`` is null without --zone.
 SELECTION_QUERY = """MATCH (i:Indicator)
 WHERE i.active = true AND i.tlp IN ['white', 'clear', 'green']
+  AND (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
   AND ($zone IS NULL OR $zone IN coalesce(i.zone, []))
   AND EXISTS {
     MATCH (i)-[r:INDICATES]->(m:Malware)
     WHERE (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])
       AND m.tlp IN ['white', 'clear', 'green']
+      AND (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
   }
 RETURN i.value AS value, i.indicator_type AS indicator_type, i.zone AS zone
 ORDER BY coalesce(i.last_reported_at, i.first_imported_at) DESC, i.value

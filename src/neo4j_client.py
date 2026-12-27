@@ -2600,7 +2600,7 @@ def _sourced_tlp_param(value: Any) -> Optional[str]:
 # 2026-10 shared-database contract. ``edgeguard_managed = true`` means EdgeGuard CREATED the
 # node, so every node MERGE stamps it on the create path only. When EdgeGuard writes onto a node
 # another system created first (ResilMesh topology, a CRUSOE scanner's CVE), the
-# MATCH path stamps ``edgeguard_enriched = true`` instead. ``clear_edgeguard_managed`` deletes the
+# MATCH path stamps ``edgeguard_enriched`` instead (true or false: whether it is served). ``clear_edgeguard_managed`` deletes the
 # first set and never the second; the REST / GraphQL / STIX readers expose both. The clause is
 # spliced literally into each query (same convention as ``indicator_aging``); this helper is
 # the single definition the tests compare every splice against.
@@ -4228,7 +4228,7 @@ class Neo4jClient:
     def _count_clear_scope(session: Any, node: str) -> Dict[str, int]:
         """Counts of the edgeguard-only clear for the node pattern ``node`` (``_clear_scope_pattern``):
         ``managed`` — the nodes it deletes (``edgeguard_managed = true``); ``others`` — the nodes it
-        keeps; ``enriched`` — the kept nodes EdgeGuard wrote to (``edgeguard_enriched = true``)."""
+        keeps; ``enriched`` — the kept nodes EdgeGuard wrote to (``edgeguard_enriched``, true or false)."""
         managed = session.run(
             f"MATCH {node} WHERE n.edgeguard_managed = true RETURN count(n) AS count",
             timeout=NEO4J_READ_TIMEOUT,
@@ -4238,7 +4238,7 @@ class Neo4jClient:
             timeout=NEO4J_READ_TIMEOUT,
         ).single()["count"]
         enriched = session.run(
-            f"MATCH {node} WHERE coalesce(n.edgeguard_managed, false) <> true AND n.edgeguard_enriched = true "
+            f"MATCH {node} WHERE coalesce(n.edgeguard_managed, false) <> true AND n.edgeguard_enriched IS NOT NULL "
             "RETURN count(n) AS count",
             timeout=NEO4J_READ_TIMEOUT,
         ).single()["count"]
@@ -4258,15 +4258,33 @@ class Neo4jClient:
         with self.driver.session() as session:
             return self._count_clear_scope(session, node)
 
+    def _give_back_partner_nodes(self, session: Any) -> int:
+        """The nodes of other systems whose records went with EdgeGuard's ``Source`` nodes are their creators' again and
+        not served (2026-12-27, ``node_view.give_back_statement``). Returns how many. Raises when the compile failed: the
+        next clear tries again."""
+        given_back = 0
+        while True:
+            row = session.run(
+                node_view.give_back_statement(), nv_limit=self._CLEAR_NODE_BATCH, timeout=NEO4J_READ_TIMEOUT
+            ).single()
+            if not row["nodes"]:
+                break
+            given_back += row["nodes"]
+        if given_back and not node_view.compile_nodes(self, self.read_link_levels(), release=True).ok:
+            raise RuntimeError("the nodes of other systems could not be given back to their creators")
+        return given_back
+
     @retry_with_backoff(max_retries=3)
     def clear_edgeguard_managed(self, label: Optional[str] = None) -> bool:
         """Delete only the nodes EdgeGuard created (2026-10, fresh-baseline PR).
 
         Scoped by the ownership marker ``n.edgeguard_managed = true``, which every
         node MERGE stamps on its create path only. Nodes EdgeGuard merely wrote to
-        (``edgeguard_enriched = true`` — a partner created them first) and nodes it
+        (``edgeguard_enriched``, true or false — a partner created them first) and nodes it
         never touched — ResilMesh's topology, identity and mission layers on a shared
-        database — are left in place, EdgeGuard's properties on them included.
+        database — are left in place. One a record gave values is its creator's again: its
+        creator's level and lists, without the mark that has it served; a description or score of
+        the record can stay on it (``_give_back_partner_nodes``).
         ``DETACH DELETE`` also removes every relationship attached to a deleted node,
         including any a partner drew to it; that is unavoidable when the node goes.
         ``label`` narrows the delete, and the counts, to that one label
@@ -4318,6 +4336,9 @@ class Neo4jClient:
                     progress.nodes += batch_deleted
                     logger.debug(f"Deleted batch of {batch_deleted} EdgeGuard-managed nodes")
 
+                given_back = self._give_back_partner_nodes(session)
+            if given_back:
+                logger.info("Nodes of other systems without a record left, their creator's again: %s", given_back)
             logger.info(f"Cleared {progress.nodes} {what} and {progress.relationships} relationships")
             record_destructive_op(
                 "clear_edgeguard_managed",

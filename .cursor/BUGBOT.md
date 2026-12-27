@@ -24,7 +24,7 @@ External Sources → Collectors → MISP (single source of truth) → Neo4j Know
 - **MISP/PyMISP version compatibility**: `src/misp_health.py` performs a version detection check; flag any code that assumes a specific PyMISP API without guarding against version differences
 - **Historical windows**: the same for every sector — `baseline_days` (default 730 days = 24 months) for a baseline, the source's incremental window otherwise; CISA KEV and the NVD KEV sweep take the whole catalogue on purpose. No collector filters by sector (see "Historical window / collection limit exceeded")
 - **Resilience**: circuit breakers and retry logic protect all external calls
-- **Provenance invariant**: every node EdgeGuard creates from a source record carries `first_imported_at`, `source[]`, `edgeguard_managed = true` (set on create; a node another system created that EdgeGuard writes to gets `edgeguard_enriched = true` instead) and a `SOURCED_FROM` edge to its `Source` node. Derived nodes (Campaign, Sector, the CVSS sub-nodes) carry `edgeguard_managed = true` and no `SOURCED_FROM` edge. MISP-originated nodes accumulate `misp_event_ids[]` / `misp_attribute_ids[]` (there is no scalar `misp_event_id`)
+- **Provenance invariant**: every node EdgeGuard creates from a source record carries `first_imported_at`, `source[]`, `edgeguard_managed = true` (set on create; a node another system created that EdgeGuard writes to gets `edgeguard_enriched` instead, `true` while EdgeGuard may serve it, else `false`) and a `SOURCED_FROM` edge to its `Source` node. Derived nodes (Campaign, Sector, the CVSS sub-nodes) carry `edgeguard_managed = true` and no `SOURCED_FROM` edge. MISP-originated nodes accumulate `misp_event_ids[]` / `misp_attribute_ids[]` (there is no scalar `misp_event_id`)
 - **ResilMesh deployment**: EdgeGuard runs on the same server as ResilMesh — port isolation and `edgeguard_managed` tagging are mandatory
 
 Review every change against these principles. Flag anything that violates them.
@@ -730,7 +730,7 @@ The node compile (`src/node_view.py`) alone computes `source`, `tags`, `tag`, `m
 Flag a writer that sets a computed field outside the compile (except when it creates the node, and on a node without records), a source value written without the check, a new node property that is in none of `derived_properties`, `GATED_PROPERTIES` and `LOCAL_PROPERTIES`, and a step that asks `n.source` whether a feed gives a node (`link_records.cypher_fed_by` reads the edge, at every level).
 
 ### GraphQL resolver bypasses the ownership filter
-Every list resolver (indicators, vulnerabilities, CVEs, etc.) must restrict to nodes EdgeGuard created or enriched (part of `link_tlp.node_served`; `_resolve_list` applies it while `NodeFilter.edgeguard_managed_only` is true, the default, and the level gate always).
+Every list resolver (indicators, vulnerabilities, CVEs, etc.) must restrict to nodes EdgeGuard created or enriched (part of `link_tlp.node_served`; `_resolve_list` applies it while `NodeFilter.edgeguard_managed_only` is true, the default, and `link_tlp.node_open_to_all` always: the level, and no node marked `edgeguard_enriched = false`).
 Flag any resolver that queries `MATCH (n:Label)` without this filter — it would expose ResilMesh-owned nodes EdgeGuard never wrote to EdgeGuard clients — and one that filters on `edgeguard_managed` alone (it hides partner CVEs EdgeGuard enriched).
 
 ### GraphQL Cypher query not parameterised
@@ -788,8 +788,9 @@ Every `MERGE (n:Label …)` in `src/neo4j_client.py`, `src/run_misp_to_neo4j.py`
 ```cypher
 MERGE (n:Malware {name: $name})
 ON CREATE SET n.edgeguard_managed = true
-ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE coalesce(n.edgeguard_enriched, true) END
 ```
+`false` says that no record of the node is open; only the node compile lifts it (`src/node_view.py`). Flag a writer that sets `true` over it: it has values of restricted or deleted records served.
 Every EdgeGuard edge sets `r.edgeguard_managed = true`. These markers are the only way to distinguish EdgeGuard-owned nodes from ResilMesh-owned nodes in the shared graph. Flag a MERGE without the create-path marker, and any unconditional `SET n.edgeguard_managed = true`: it claims a node another system created, and the baseline wipe (`baseline_clean._wipe_neo4j` → `Neo4jClient.clear_edgeguard_managed`) would delete it.
 
 ### New relationship type collides with ResilMesh schema

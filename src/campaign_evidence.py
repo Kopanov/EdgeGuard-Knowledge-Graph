@@ -84,7 +84,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import indicator_seen_dates
 from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
-from link_tlp import CURATED_SOURCES  # noqa: F401  re-exported
+from link_tlp import CURATED_SOURCES, node_servable  # noqa: F401  CURATED_SOURCES: re-exported
 from relationship_provenance import capped_event_ids, entry_key, entry_level, level_rank, record_entry_rank
 from report_records import PUBLIC_TLP, TLP_LEVELS, TLP_RANK
 
@@ -284,6 +284,22 @@ def has_evidence(actor: str, shared: str = SHARED) -> str:
         f"(EXISTS {{ MATCH ({actor})<-[_hv:ATTRIBUTED_TO]-(_hm:Malware) WHERE {link_counts('_hv', '_hm', shared)} }} OR "
         f"EXISTS {{ MATCH ({actor})-[_hv:USES_MALWARE]->(_hm:Malware) WHERE {link_counts('_hv', '_hm', shared)} }})"
     )
+
+
+def actor_tags(actor: str) -> str:
+    """Cypher list: the ``tags`` of the campaign of ``actor``, the actor's own (``_of_actor``)."""
+    return _of_actor(actor, "tags")
+
+
+def actor_aliases(actor: str) -> str:
+    """Cypher list: the ``aliases`` of the campaign of ``actor``, the actor's own (``_of_actor``)."""
+    return f"apoc.coll.toSet([] + {_of_actor(actor, 'aliases')})"
+
+
+def _of_actor(actor: str, prop: str) -> str:
+    """Cypher list: ``prop`` of ``actor``; empty for one of another system's that EdgeGuard may not serve (2026-12-27):
+    it can still hold what a restricted or removed record gave."""
+    return f"CASE WHEN {node_servable(actor)} THEN coalesce({actor}.{prop}, []) ELSE [] END"
 
 
 def indicator_joins(indicator: str, malware: str, links: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
@@ -586,7 +602,7 @@ CAMPAIGN_AGGREGATES_CHECK_QUERY = (
     "WITH c, _links, _members, _level, coalesce(c.tlp, '') <> coalesce("
     + links_tlp("_links")
     + ", '') AS level, NOT coalesce(c.malware_count = size(_members), false) AS members, "
-    "NOT coalesce(c.tags = coalesce(a.tags, []) AND c.aliases = apoc.coll.toSet([] + coalesce(a.aliases, [])), false) AS named, "
+    "NOT coalesce(c.tags = " + actor_tags("a") + " AND c.aliases = " + actor_aliases("a") + ", false) AS named, "
     "any(_m IN _members WHERE NOT EXISTS { MATCH (_m)-[:PART_OF_CAMPAIGN]->(c) }) "
     "OR EXISTS { MATCH (a)-[_cr:RUNS]->(c) WHERE _cr.edgeguard_managed = true AND NOT "
     + _states_its_links("_cr", "_links")

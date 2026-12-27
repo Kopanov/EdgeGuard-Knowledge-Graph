@@ -403,10 +403,9 @@ def _left_out_wrong(node: str, records: str) -> str:
 def _closed_not_listed(node: str, records: str) -> str:
     """Cypher boolean (2026-12-26): a record of the open *node* is closed and not in ``VALUES_LEFT_OUT``: its values may be
     on the node, from when it was open or from when no record kept the node open. The list names those without an
-    attribute (an entry no read understands, an edge without entries) as ``""``. An edge another system linked its own
-    source with gave the node no value of EdgeGuard's: it is not judged (``ours``)."""
+    attribute (an entry no read understands, an edge without entries) as ``""``."""
     listed = f"coalesce({node}.{VALUES_LEFT_OUT}, [])"
-    closed = f"_nv_x.ours AND _nv_x.o > {_OPEN}"
+    closed = f"_nv_x.o > {_OPEN}"
     return f'any(_nv_x IN {records} WHERE {closed} AND NOT coalesce(_nv_x.a, "") IN {listed})'
 
 
@@ -453,7 +452,7 @@ def _view(label: str, node: str = "n", check: bool = False) -> str:
     gone = "_nv_own" if check else "CASE WHEN $nv_release THEN _nv_own ELSE _nv_own {.*, tlp: _nv.d.tlp} END"
     return (
         f"WITH {node}, [_nv_x IN {_records(node, '_nv_', view=True)} | [_nv_w IN [{own}] | "
-        f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, .ours, w: _nv_w, o: {level}}}][0]] AS _nv_r "
+        f"_nv_x {{.a, .f, .es, .z, .pf, .pp, .sa, w: _nv_w, o: {level}}}][0]] AS _nv_r "
         f"WITH {node}, _nv_r, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN}] AS _nv_o "
         f"WITH {node}, _nv_r, _nv_o, apoc.coll.sort(apoc.coll.toSet([_nv_x IN _nv_o | _nv_x.f])) AS _nv_feeds "
         f"WITH {node}, {{d: {{{derived}}}, r: size(_nv_o) = 0, e: size(_nv_r) = 0, "
@@ -608,9 +607,8 @@ def compile_statement(label: str) -> str:
 
 
 def _judged_records(node: str, keep: str) -> str:
-    """Cypher ``WITH`` clauses on *node* that carry *keep* on: ``_nv_r``, its records as maps ``{a, e, r, w, o, ours}``: the
-    attribute, its event, the reports it cites, its own level and its level with those reports (``_view``'s), and
-    whether EdgeGuard wrote it."""
+    """Cypher ``WITH`` clauses on *node* that carry *keep* on: ``_nv_r``, its records as maps ``{a, e, r, w, o}``: the
+    attribute, its event, the reports it cites, its own level and its level with those reports (``_view``'s)."""
     from link_kinds import _map_ord, _records  # local, as in ``_view``
 
     refs = f"[_nv_f IN _nv_x.r | {_map_ord('_nv_f', '_nv_w', '_nv_m', unforced=True)}]"
@@ -618,7 +616,7 @@ def _judged_records(node: str, keep: str) -> str:
     return (
         f"WITH {keep}, [_nv_x IN {_records(node, '_nv_', view=True)} | "
         f"[_nv_w IN [{level_ord('_nv_x.l', '_nv_a')}] | "
-        f"{{a: _nv_x.a, e: _nv_x.es[0], r: _nv_x.r, w: _nv_w, o: {level}, ours: _nv_x.ours}}][0]] AS _nv_r "
+        f"{{a: _nv_x.a, e: _nv_x.es[0], r: _nv_x.r, w: _nv_w, o: {level}}}][0]] AS _nv_r "
     )
 
 
@@ -665,7 +663,7 @@ def mixed_statement(label: str) -> str:
         f"RETURN elementId(n) AS id, n.uuid AS uuid, _nv_s AS open, {'n.name' if named else 'null'} AS name, "
         f"_nv_m AS merged, [_nv_x IN _nv_r WHERE _nv_x.o <= {_OPEN} OR (NOT _nv_s AND _nv_x.w <= {_OPEN}) "
         "| {a: _nv_x.a, e: _nv_x.e, r: _nv_x.r}] AS records, "
-        f"[_nv_x IN _nv_r WHERE _nv_x.ours AND CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
+        f"[_nv_x IN _nv_r WHERE CASE WHEN _nv_s THEN _nv_x.o > {_OPEN} ELSE size(_nv_m) > 0 END "
         '| coalesce(_nv_x.a, "")] AS left'
     )
 
@@ -747,7 +745,7 @@ def _list_or_null(value: str) -> str:
 
 def close_statement(label: str, *, stale: bool = False) -> str:
     """The closed form of the nodes ``$nv_ids`` of *label* whose batch failed twice: no derived value, amber at least.
-    A node EdgeGuard did not create keeps its values and is only raised to amber, which the next compile takes back.
+    A node EdgeGuard did not create keeps its values and is raised to amber and marked as not served, which the next compile takes back.
     *stale*: the others are marked ``VALUES_STALE`` too, for the next sync to rebuild their values."""
     names = "[" + ", ".join(f'"{name}"' for name in link_tlp.TLP_LEVELS) + "]"
     empty = {prop: "[]" for prop in _LISTS}
@@ -764,6 +762,8 @@ def close_statement(label: str, *, stale: bool = False) -> str:
         f"put: {{{put}}}}}) END AS _nv_j "
         f"FOREACH (_nv_1 IN CASE WHEN _nv_f THEN [] ELSE [1] END | SET {values}) "
         f"SET n.tlp = _nv_c, n.{PARTNER_VALUES} = _nv_j, "
+        # 2026-12-27: its creator may write an open level before that compile.
+        "n.edgeguard_enriched = CASE WHEN _nv_f THEN false ELSE n.edgeguard_enriched END, "
         f"n.last_updated = datetime() {_sector_labels('[]')}RETURN count(n) AS closed"
     )
 
@@ -859,6 +859,21 @@ def _batch(
     except Exception as e:  # noqa: BLE001 - named by its type
         logger.error("[NODE-VIEW-FAILED] %s stage=close %d nodes: %s", label, len(ids), error_for_log(e))
     return False
+
+
+def give_back_statement() -> str:
+    """After the clear of EdgeGuard's own nodes (2026-12-27), whose ``Source`` nodes took the records with them: up to
+    ``$nv_limit`` nodes another system created that a record gave values and that have none left are marked as not served
+    and as one whose last record is gone, for the compile that gives them back (``release``). ``last_imported_from``: one
+    given back by a version before 2026-12-27, which left no mark."""
+    left = f"(n.{PARTNER_VALUES} IS NOT NULL OR n.last_imported_from IS NOT NULL)"
+    done = f"(n.edgeguard_enriched = false AND n.{SOURCED_REMOVED_AT} IS NOT NULL)"
+    return (
+        f"MATCH (n) WHERE coalesce(n.edgeguard_managed, false) <> true AND {left} AND NOT coalesce({done}, false) "
+        f"AND NOT EXISTS {{ MATCH (n)-[_nv_e:SOURCED_FROM]->(:Source) WHERE _nv_e.record_tlps IS NOT NULL }} "
+        f"WITH n LIMIT $nv_limit SET n.edgeguard_enriched = false, n.{SOURCED_REMOVED_AT} = datetime() "
+        "RETURN count(n) AS nodes"
+    )
 
 
 def compile_nodes(

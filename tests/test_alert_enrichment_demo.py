@@ -619,6 +619,8 @@ class TestDemoSelectionQuery:
         levels = "[" + ", ".join(f"'{level}'" for level in ("white", "clear", "green")) + "]"
         assert {"white", "clear", "green"} == set(PUBLIC_TLP)
         assert all(f"{var}.tlp IN {levels}" in q for var in ("i", "m"))
+        # 2026-12-27: of a node another system created, only one with an open record of EdgeGuard's
+        assert all(f"({var}.edgeguard_managed = true OR {var}.edgeguard_enriched = true)" in q for var in ("i", "m"))
         assert f"(r.tlp IS NULL OR r.tlp IN {levels})" in q  # a white or clear link has no ``tlp``
         assert "$zone IS NULL OR $zone IN coalesce(i.zone, [])" in q
         assert q.rstrip().endswith("LIMIT $limit")

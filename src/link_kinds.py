@@ -308,10 +308,10 @@ def _records(
     r, x, es, mf, pf, b}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
     (an ``x`` present and not ``false``, ``link_records.cypher_entry_closed``; 2026-12-20), its event as a list, its
     family label (``mf``, or null), its pulse families (``pf``, a list) and whether its edge holds an entry the read
-    skips (``b``, ``_skips``; 2026-12-21); an item edge with neither list (a graph
+    skips (``b``, ``_skips``; 2026-12-21); an item edge of EdgeGuard's with neither list (a graph
     written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's level (null as amber) with the
-    edge's events and no family. A curated edge (facts only) gives none. *p*
-    prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
+    edge's events and no family. A curated edge (facts only) gives none, and neither does a link another system drew
+    itself (2026-12-27): it holds no record of EdgeGuard's, whatever its level. *p* prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
     holds it are parsed (a filter before the parse: the caller still tests the parsed refs). S2c, follow-up b: only
     the entries of the entry form are parsed (``cypher_entries_of_form``, matched once per edge), and an
     edge with an entry of another form, in either list, gives one more record (2026-12-19, S2c): closed, at
@@ -320,8 +320,7 @@ def _records(
     it. *zones* (2026-12-23, the sector kinds): also ``z``, ``sz`` and ``sr``, the record's zones, those its source
     stated and ``"<zone>|<ref>"`` per ref that stated one (an edge without entries: its ``zones``, ``stated_zones`` and
     ``stated_refs``), and only the entries whose text names a sector are parsed. *view* (2026-12-24, the node compile,
-    ``node_view``): also ``z``, ``pp`` and ``sa`` of every entry (an edge without entries: its ``zones``), and ``ours``,
-    whether EdgeGuard wrote it: false for an edge without entries that another system created (2026-12-26)."""
+    ``node_view``): also ``z``, ``pp`` and ``sa`` of every entry (an edge without entries: its ``zones``)."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     kept, lost = f"{p}k", f"{p}b"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
@@ -336,12 +335,11 @@ def _records(
         )
         of_skipped = ", z: [], sz: [], sr: []"
     if view:
-        of_entry = f", z: coalesce({p}m.z, []), pp: coalesce({p}m.pp, []), sa: coalesce({p}m.sa, []), ours: true"
+        of_entry = f", z: coalesce({p}m.z, []), pp: coalesce({p}m.pp, []), sa: coalesce({p}m.sa, [])"
         of_edge = (
-            f", z: [{p}v IN {native_as_list(f'{p}e.sf.zones')} WHERE {p}v IS NOT NULL | toString({p}v)], pp: [], sa: [], "
-            f"ours: coalesce({p}e.sf.edgeguard_managed, false) = true"
+            f", z: [{p}v IN {native_as_list(f'{p}e.sf.zones')} WHERE {p}v IS NOT NULL | toString({p}v)], pp: [], sa: []"
         )
-        of_skipped = ", z: [], pp: [], sa: [], ours: true"
+        of_skipped = ", z: [], pp: [], sa: []"
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, r: {p}m.r, "
         f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}{of_entry}}}][0]"
@@ -361,7 +359,7 @@ def _records(
     )
     records = (
         f"CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] "
-        f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END"
+        f"WHEN {p}e.sf.link_facts IS NULL AND {p}e.sf.edgeguard_managed = true THEN {fallback} ELSE [] END"
     )
     form = cypher_entries_of_form(p + "e.sf.record_tlps", p + "q", RECORD_TLPS)
     # An edge whose entries are all read needs no refs of its own.

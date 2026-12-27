@@ -710,7 +710,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             {campaign_evidence.candidates("malware_list", "_links", "_level")}
             WITH DISTINCT c, a, malware_list, _level, i
             {campaign_evidence.dated("c, a, malware_list", "_level", "c")}
-            WITH c, coalesce(a.tags, []) AS tags, apoc.coll.toSet([] + coalesce(a.aliases, [])) AS aliases,
+            WITH c, {campaign_evidence.actor_tags("a")} AS tags, {campaign_evidence.actor_aliases("a")} AS aliases,
                  size(malware_list) AS members,
                  {campaign_evidence.date_left("c", "first_seen", "i_first")} AS earliest,
                  {campaign_evidence.date_left("c", "last_seen", "i_last")} AS latest,
@@ -860,8 +860,8 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             // 2026-12-24: one a partner created since the names were read is left as it is.
             WHERE c.edgeguard_managed = true
             // 2026-12-24: the tags are the actor's own now (they only grew, so a feed that left the actor stayed).
-            SET c.tags             = coalesce(a.tags, []),
-                c.aliases          = apoc.coll.toSet([] + coalesce(a.aliases, [])),
+            SET c.tags             = {campaign_evidence.actor_tags("a")},
+                c.aliases          = {campaign_evidence.actor_aliases("a")},
                 c.active           = CASE WHEN indicator_total > 0 THEN true ELSE c.active END,
                 c.last_updated     = datetime(),
                 c.indicator_count  = indicator_total,

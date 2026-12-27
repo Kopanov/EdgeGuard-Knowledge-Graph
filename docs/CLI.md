@@ -99,7 +99,7 @@ The run configuration keys are listed in [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md); the
 | `clear misp` | Delete every EdgeGuard event from MISP, with its Event Reports |
 | `clear all` | Neo4j, MISP and checkpoints (incremental state included) |
 
-- `clear neo4j --edgeguard-only` deletes only the nodes EdgeGuard created (`edgeguard_managed = true`) and their relationships; nodes a partner created first stay, also where EdgeGuard enriched them. Use it on a database shared with ResilMesh.
+- `clear neo4j --edgeguard-only` deletes only the nodes EdgeGuard created (`edgeguard_managed = true`) and their relationships; nodes a partner created first stay. Those EdgeGuard had records of have their creator's level and lists again and are not served until a sync reads an open record of them; when that step fails the command exits 1, and running it again finishes it. Use it on a database shared with ResilMesh.
 - **`clear neo4j`** also removes the sync state file (`edgeguard_last_neo4j_sync.json` in `EDGEGUARD_STATE_DIR`, default `state/`), so the next scheduled `edgeguard_neo4j_sync` run is a first run: a full sync that refills the graph from MISP. The command prints the file it removed. When it finds no file at that path it says so, names the path and makes no claim about the next sync: the sync runs in full only if the DAG's state directory (`EDGEGUARD_STATE_DIR` as the Airflow tasks see it) holds none either. When the file cannot be removed it exits 1; remove the file, or set the Airflow Variable `NEO4J_FULL_SYNC=true`. Run the command where the Airflow tasks read that directory (on the Compose host, `state/` is the containers' bind mount).
 - **`clear misp`** reads `/events/index` (`searchall=EdgeGuard`, 500 events a page) and deletes each event whose `info` names EdgeGuard. It keeps reading until the index lists no EdgeGuard event it has not handled, past every page of events it keeps (other systems' events, whose `info` does not name EdgeGuard, are skipped and counted). The safety cap is 1,000 rounds (500,000 events): a clear that reaches it reads the index again and exits 1 while it lists an EdgeGuard event, naming how many; run the clear again. A delete that does not answer HTTP 200, a redirect included (an API key without delete rights is redirected to the login page), is a failed delete: the command prints `Partial clear` and exits 1. `clear all` clears the checkpoints only after the MISP clear finished (they describe what MISP still holds), and reports a full reset and exits 0 only when the Neo4j, the MISP and the checkpoint clears all succeeded; otherwise it prints `Partial reset`, names the steps not cleared and exits 1.
 - Every `clear` command asks for confirmation; `--force` skips it. Each MISP event delete may wait up to `EDGEGUARD_MISP_DELETE_TIMEOUT_SEC` (900 s by default).
@@ -239,6 +239,7 @@ _Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — `clear neo4j --edgeguard-only` gives the nodes of other systems that EdgeGuard had records of back to their creators.
 - 2026-12-27 — `verify_fresh_baseline.py` and `verify_report_links.py` take `--query-timeout`.
 - 2026-12-25 — `preflight_baseline.sh`: `[7b]` fails only where Alertmanager runs, and `[11]` needs no `.venv`.
 - 2026-12-25 — `heal` warns when it could not trigger the DAG; `clear_misp.py --old` keeps events without a readable date.
