@@ -491,7 +491,7 @@ def test_a_run_that_cannot_read_the_records_left_out_ends_before_it_writes(clien
     monkeypatch.setattr(client, "run_strict", run_strict)
     with pytest.raises(rm.RunStartUnreadable) as raised:
         s._read_held_values()
-    assert raised.value.error_type == "ConnectionError" and len(tried) == 2
+    assert re.fullmatch(r"ConnectionError at run_misp_to_neo4j\.py:\d+", raised.value.error_type) and len(tried) == 2
 
 
 SECOND_PULSE = "ab" * 12
