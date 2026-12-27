@@ -13,8 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import csv
 import io
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import requests
 
@@ -76,10 +77,13 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
     The helper's own log lines, the exceptions it raises and the returned response (``.url``) show
     ``/v2/files/exports/<redacted>/...`` instead of the key, and so do the DEBUG records of the HTTP
     library (``install_export_key_log_filter``).
+
+    2026-12-27: a download the server breaks off goes on where it stopped (``_read_whole_export``).
     """
     install_export_key_log_filter()  # idempotent; already installed when collector_utils was imported
-    try:
-        response = request_with_rate_limit_retries(
+
+    def ask(**extra: Any) -> requests.Response:
+        return request_with_rate_limit_retries(
             "GET",
             url,
             session=None,
@@ -90,11 +94,79 @@ def download_abusech_export(url: str, key: str, *, context: str, timeout: Any) -
             retry_on_403=False,
             context=context,
             log_url=redact_export_key(url, key),
+            stream=True,
+            **extra,
         )
+
+    try:
+        response = _read_whole_export(ask(), ask, context)
     except Exception as exc:
         raise scrub_export_key_error(exc, key)
     scrub_export_key_response(response, key)
     return response
+
+
+# How long one export download may go on asking for the rest of a file, and how many answers in a row may bring none.
+EXPORT_RESUME_MAX_SECONDS = 900.0
+EXPORT_RESUME_MAX_EMPTY = 3
+
+
+def _read_whole_export(
+    response: requests.Response, ask: Callable[..., requests.Response], context: str
+) -> requests.Response:
+    """Read the body of *response*; when the server breaks it off, ask for the rest of the same file.
+
+    On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended every connection after about a minute,
+    with 14 to 33 MB sent, so that starting over could never finish. The rest is asked with ``Range`` and the file's
+    ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two versions
+    are never joined. Without ``ETag`` or ranges, past the limits above, or when an answer is not the rest that was
+    asked for, the break is raised as it was before.
+    """
+    if response.status_code != 200 or getattr(response, "raw", None) is None:
+        if getattr(response, "raw", None) is not None:
+            _ = response.content  # an error answer is short: read it, so that the connection is released
+        return response
+    started, empty, whole, part = time.monotonic(), 0, response, response
+    body = bytearray()
+    while True:
+        before = len(body)
+        try:
+            for chunk in part.iter_content(chunk_size=65536):
+                body += chunk
+            break
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError) as broken:
+            part.close()
+            empty = 0 if len(body) > before else empty + 1
+            etag = whole.headers.get("ETag", "")
+            if (
+                not etag.startswith('"')
+                or whole.headers.get("Accept-Ranges", "").lower() != "bytes"
+                or whole.headers.get("Content-Encoding", "identity").lower() != "identity"
+                or empty >= EXPORT_RESUME_MAX_EMPTY
+                or time.monotonic() - started > EXPORT_RESUME_MAX_SECONDS
+            ):
+                raise
+            size = whole.headers.get("Content-Length", "?")
+            logger.info(f"{context}: the server ended the download at {len(body)} of {size} bytes; asking for the rest")
+            wanted = {"Range": f"bytes={len(body)}-", "If-Range": etag, "Accept-Encoding": "identity"}
+            part = ask(headers=wanted)
+            if part.status_code == 200:  # another version of the file: from its start
+                whole = part
+                body.clear()
+            elif (
+                part.status_code != 206
+                or part.headers.get("Content-Range") != f"bytes {len(body)}-{_last(size)}/{size}"
+            ):
+                part.close()
+                raise broken
+    whole._content = bytes(body)  # what ``Response.content`` keeps after its own read
+    whole._content_consumed = True  # type: ignore[attr-defined]
+    return whole
+
+
+def _last(size: str) -> str:
+    """The number of the last byte of a file of *size* bytes, as ``Content-Range`` writes it."""
+    return str(int(size) - 1) if size.isdigit() else "?"
 
 
 def get_zones_from_malware(malware_name: str) -> List[str]:
@@ -614,7 +686,7 @@ class URLhausCollector:
     Collects malware URLs from URLhaus - Global malware URL feed.
 
     URLhaus is a project from abuse.ch to share malicious URLs. The v2 ``recent.csv`` export
-    (about 63,000 URLs on 2026-10-24) needs the abuse.ch Auth-Key (``THREATFOX_API_KEY``),
+    (73 MB, 276,145 URLs on 2026-12-27) needs the abuse.ch Auth-Key (``THREATFOX_API_KEY``),
     which sits in the URL path. Without a key the run is skipped (``missing_abusech_key``);
     HTTP 401/403 → skipped (``urlhaus_auth_denied``). The key never appears in logs, errors,
     status dicts or the HTTP library's DEBUG records.
@@ -647,8 +719,8 @@ class URLhausCollector:
             url,
             self.api_key or "",
             context="URLhaus",
-            # connect=15s; read=120s because the export is about 16 MB (63k lines) and the
-            # server builds it on demand — the old 30 s read limit was sized for a smaller file.
+            # connect=15s; read=120s, the longest wait between two pieces of the answer (the server
+            # builds the file on demand), not a limit on the download.
             timeout=(15, 120),
         )
         return require_http_200(response, "URLhaus").text

@@ -174,7 +174,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_VIRUSTOTAL_BUDGET_PATH` | in the state directory | VirusTotal daily ledger file |
 
 - The ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist, AbuseIPDB and MalwareBazaar caps replace `EDGEGUARD_INCREMENTAL_LIMIT` for their sources, in baseline and scheduled runs alike; `0` means no cap, except for AbuseIPDB, where `0` means 10,000.
-- ThreatFox's API returns at most the last 7 days and URLhaus its `recent.csv` export (the URLs added in the past 30 days, about 63,000, below the default cap of 100,000); a run that reaches its cap keeps the newest items and logs a warning.
+- ThreatFox's API returns at most the last 7 days and URLhaus its `recent.csv` export (the URLs added in the past 30 days: 280,166 on 2026-12-27, above the default cap of 100,000); a run that reaches its cap keeps the newest items and logs a warning.
 - AbuseIPDB makes at most one blacklist request per run, none when it reuses the answer fetched earlier on the same UTC day; the free plan returns at most 10,000 addresses per request and allows 5 blacklist requests per day, and a 429 fails `collect_abuseipdb` ([RUNBOOK.md § AbuseIPDB daily blacklist quota](RUNBOOK.md#abuseipdb-daily-blacklist-quota-429)).
 - MalwareBazaar keeps labelled samples first. VirusTotal's free tier allows 500 lookups per day; an exhausted budget skips the task (log prefix `[VT-QUOTA]`). The ledger file defaults to `virustotal_daily_budget.json` in the state directory.
 
@@ -498,10 +498,11 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — `EDGEGUARD_DOCKER_SUBNET` and `EDGEGUARD_MONITORING_SUBNET`: the address ranges of the two Docker networks can be set.
 - 2026-12-25 — `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` also bounds what the collectors send to MISP.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more. A value still set has no effect.

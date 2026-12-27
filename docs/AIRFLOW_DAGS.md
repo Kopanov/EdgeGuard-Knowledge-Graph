@@ -222,7 +222,7 @@ Every baseline, a 7-day smoke run or the 730-day run, additive or fresh, runs th
 | CISA ICS Advisories (`collect_cisa_ics`) | `edgeguard_daily` | Polite: ≤ 4 req/s, ≤ `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1200) files | Advisories changed since the cursor (`changes.csv`); **task is skipped with success when `EDGEGUARD_ENABLE_CISA_ICS=false`** |
 | ThreatFox | `edgeguard_daily` | No limit | The IOCs of the last 7 days (about 7,400), at most `EDGEGUARD_THREATFOX_MAX_PER_RUN` (10,000), the newest kept when the cap is reached |
 | AbuseIPDB | `edgeguard_daily` | At most one blacklist request per run, none when the run reuses the answer fetched earlier on the same UTC day (free plan: at most 10,000 addresses per request, 5 blacklist requests per UTC day) | The blacklist, at most `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` (10,000) addresses, the request's `limit` |
-| URLhaus | `edgeguard_daily` | One export download per run (about 16 MB) | The URLs of the `recent.csv` export (about 63,000 on 2026-10-24), at most `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000), the newest kept when the cap is reached; skipped without `THREATFOX_API_KEY` |
+| URLhaus | `edgeguard_daily` | One export download per run (73 MB on 2026-12-27) | The URLs of the `recent.csv` export (280,166 on 2026-12-27), at most `EDGEGUARD_URLHAUS_MAX_PER_RUN` (100,000), the newest kept when the cap is reached; skipped without `THREATFOX_API_KEY` |
 | Feodo Tracker | `edgeguard_daily` | No limit | The servers of the 30-day list (5 on 2026-10-12; the complete history on a baseline), at most `EDGEGUARD_FEODO_MAX_PER_RUN` (15,000), those seen online most recently kept when the cap is reached |
 | SSL Blacklist | `edgeguard_daily` | No limit | The whole blacklist (10,964 certificates on 2026-10-12), at most `EDGEGUARD_SSLBL_MAX_PER_RUN` (20,000), the newest by `Listingdate` kept when the cap is reached |
 | MalwareBazaar (`collect_malwarebazaar`) | `edgeguard_daily` | One export download per run (about 450 KB) | Up to `EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN` (500) sha256 hashes of the last 48 hours, labelled samples first; **task is skipped with success unless `EDGEGUARD_ENABLE_MALWAREBAZAAR=true`**, and without `THREATFOX_API_KEY` |
@@ -757,10 +757,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; `EDGEGUARD_COLLECT_SOURCES` still reads it, as `virustotal`, with a warning.
 - 2026-12-25 — The enrichment and postcheck tasks fail when Neo4j refuses the connection; the MISP preflight takes only a JSON answer.
 - 2026-12-24 — Airflow 3.3.2 → 3.4.1: two advisories of the connections API are fixed only there. The base image is Debian 13; no package of the base is upgraded in the image any more. New: how to upgrade the metadata database and the database driver. `scripts/preflight_ci.sh` loads the DAGs again (it stopped at that step on Airflow 3.3).

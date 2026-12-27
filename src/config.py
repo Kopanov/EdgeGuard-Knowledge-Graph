@@ -1083,11 +1083,11 @@ NO_LIMIT_SOURCES = set()  # Empty for now - feature available but not active
 #   nvd (2026-10): a run reads every CVE modified since its cursor and caps its MISP writes with
 #   EDGEGUARD_NVD_MAX_PER_RUN (default 5000); a cut at 200 lost 37% of new CVEs (30-day replay).
 #   threatfox, urlhaus (2026-10): the daily run reads the 7-day ThreatFox API window (about 1,100
-#   new IOCs a day) and the URLhaus recent.csv export, the URLs added in the past 30 days (about
-#   63,000 on 2026-10-24, about 2,100 a day on average); cut at 200, about 80% of ThreatFox's and
-#   about 90% of URLhaus's daily entries would never be collected (neither feed has a cursor).
-#   EDGEGUARD_THREATFOX_MAX_PER_RUN and EDGEGUARD_URLHAUS_MAX_PER_RUN size the cap above the whole
-#   window (see their definitions).
+#   new IOCs a day) and the URLhaus recent.csv export, the URLs added in the past 30 days (280,166
+#   on 2026-12-27, about 9,000 a day on average); cut at 200, about 80% of ThreatFox's and almost
+#   all of URLhaus's daily entries would never be collected (neither feed has a cursor).
+#   EDGEGUARD_THREATFOX_MAX_PER_RUN and EDGEGUARD_URLHAUS_MAX_PER_RUN are their caps (see their
+#   definitions).
 #   feodo, sslbl (2026-10): each run reads the whole list the source publishes; abuseipdb: at most
 #   one blacklist request of at most 10,000 addresses, which AbuseIPDB chooses. Cut at 200, the other
 #   entries were never reported again and aged while still listed. EDGEGUARD_FEODO_MAX_PER_RUN and
@@ -1702,11 +1702,12 @@ MALWAREBAZAAR_MAX_PER_RUN = _env_int("EDGEGUARD_MALWAREBAZAAR_MAX_PER_RUN", 500)
 # ---------------------------------------------------------------------------
 # Both feeds are read as a window without a cursor: ThreatFox ``get_iocs`` serves the IOCs of
 # the last 7 days (7,398 on the 730-day baseline of 2026-10-13; about 1,050-1,140 new per day),
-# URLhaus its ``recent.csv`` export, the URLs added in the past 30 days (about 63,000 on 2026-10-24,
-# about 2,100 a day on average). The generic incremental default (200) let about 80% of each day's
-# entries age out of the window uncollected (at the current URLhaus export it would be about 90%). Each cap covers the whole window with headroom, so a daily run
-# keeps everything the feed still lists and a run that misses days catches up; a run that
-# reaches the cap keeps the newest entries (by ``first_seen`` / ``dateadded``) and logs a
+# URLhaus its ``recent.csv`` export, the URLs added in the past 30 days (280,166 on 2026-12-27,
+# about 9,000 a day on average, 28,718 on the busiest day). The generic incremental default (200) let
+# most of each day's entries age out of the window uncollected. ThreatFox's cap covers its whole window
+# with headroom; URLhaus's covered the last five days on 2026-12-27 (it was sized on 63,000 URLs, in
+# October), so a daily run keeps everything new and a run that misses a few days catches up. A run that
+# reaches its cap keeps the newest entries (by ``first_seen`` / ``dateadded``) and logs a
 # warning. Entries MISP already holds are not pushed again (cross-event duplicate prefetch).
 # ``EDGEGUARD_MAX_ENTRIES`` and an explicit baseline limit still apply when lower; ``0``
 # removes the cap.
