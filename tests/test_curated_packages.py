@@ -373,6 +373,14 @@ class TestClaimsWithoutALink:
         for name in ("Malware (name not logged)", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
             assert name in message
         assert "ghostware" not in message
+        assert message.endswith("because they are restricted: 0")
+
+    def test_the_restricted_claims_without_a_link_are_a_number(self, monkeypatch, caplog):
+        found = {"claims": 4, "linked": 1, "ends": [], "withheld": 3}
+        _sync, _read, (line,) = self._count(monkeypatch, caplog, found)
+        assert line.getMessage().endswith(
+            "(sample): -; claims whose object is not named here because they are restricted: 3"
+        )
 
     def test_info_when_every_claim_has_its_link(self, monkeypatch, caplog):
         sync, _read, (line,) = self._count(monkeypatch, caplog, {"claims": 4, "linked": 4, "ends": []})

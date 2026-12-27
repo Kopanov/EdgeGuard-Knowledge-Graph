@@ -3834,7 +3834,9 @@ class Neo4jClient:
 
                 # Get database info
                 db_info = session.run(
-                    "CALL dbms.components() YIELD name, versions, edition RETURN name, versions, edition",
+                    # Neo4j 2025 and later also list "Cypher" here: only the server's own row counts.
+                    "CALL dbms.components() YIELD name, versions, edition WHERE name = 'Neo4j Kernel' "
+                    "RETURN name, versions, edition",
                     timeout=NEO4J_READ_TIMEOUT,
                 )
                 db_record = db_info.single()

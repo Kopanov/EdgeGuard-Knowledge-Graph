@@ -120,7 +120,7 @@ FS-ISAC, Health-ISAC, etc.: no collector; ingest via MISP or future connectors. 
 | ATT&CK tactic (Enterprise and ICS) | `text` | `TA0002 - Execution`, `TA0104 - Execution` |
 | ATT&CK tool | `text` | `S0005 - Windows Credential Editor` |
 
-**MISP Import Regexp.** MISP applies its Import Regexp rules (*Input Filters → Import Regexp*) to the value of every attribute it stores; the comment and the tags are not rewritten. A fresh MISP database holds the default rules, which normalise Windows paths: those for Windows, Program Files, ProgramData, Documents and Settings and Users begin with any character, a colon and any character (`/.:.Windows./i` → `%WINDIR%\`), so MISP stores the file-name indicator `C:\Windows\System32\evil.exe` as `%WINDIR%\System32\evil.exe`. The ATT&CK values carry no colon for this reason: written as `<id>: <name>`, `T1059.003: Windows Command Shell` would be stored as `T1059.00%WINDIR%\Command Shell`, without its id and name, and so would every ATT&CK entry named "Windows …". They are the only values EdgeGuard composes; every other value is a source's (an indicator, a name, a CVE id) and is stored as MISP's rules leave it.
+**MISP Import Regexp.** MISP applies its Import Regexp rules (*Input Filters → Import Regexp*) to the value of every attribute it stores; the comment and the tags are not rewritten. A fresh MISP database holds the default rules, which normalise Windows paths: those for Windows, Program Files, ProgramData, Documents and Settings and Users begin with any character, a colon and any character (`/.:.Windows./i` → `%WINDIR%\`), so MISP stores the file-name indicator `C:\Windows\System32\evil.exe` as `%WINDIR%\System32\evil.exe`. The registry rules need no colon and match any text (`/.REGISTRY.MACHINE./i` → `HKLM\\`), so MISP also changes a URL whose path happens to hold such words: `https://host.example/skills-registry/machine-learning/a.py` is stored as `https://host.example/skillsHKLM\\learning/a.py`. The push logs such a value as `[UNCONFIRMED]`, and the graph holds it as MISP stores it. This is rare (1 of 151,149 values in a 7-day baseline). The ATT&CK values carry no colon for this reason: written as `<id>: <name>`, `T1059.003: Windows Command Shell` would be stored as `T1059.00%WINDIR%\Command Shell`, without its id and name, and so would every ATT&CK entry named "Windows …". They are the only values EdgeGuard composes; every other value is a source's (an indicator, a name, a CVE id) and is stored as MISP's rules leave it.
 
 **How the sync reads an ATT&CK value.** `run_misp_to_neo4j` (the node parse) reads a `text` value with `attack_values.parse_attack_value` (`src/attack_values.py`): the id (`T1234` or `T1234.123` for a technique, `TA1234` for a tactic, `S1234` for a tool), then ` - ` or `: `, then the name. A value that starts like an ATT&CK id (`T`, `TA` or `S`, three digits, then a fourth digit or `%`) but holds no valid one, such as a value a MISP rule rewrote, creates no node: the sync logs an `[ATTACK-VALUE]` warning naming the attribute and the value, counts it in the run summary and in `edgeguard_misp_attributes_dropped_total{reason="attack_id_invalid"}`, and goes on (the run does not fail). Any other `text` value is an `Indicator` of type `unknown`.
 
@@ -340,10 +340,11 @@ Usually **MITRE-specific** types/tags vs MISP policy. Read the full MISP error b
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — MISP Import Regexp: the registry rules can also change a URL.
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-12-24 — Attributes at amber, amber+strict and red have MISP distribution 0 (they had the event's, which every organisation on the MISP reads). With an organisation allowlist, the sync does not read an event of any other creator (the list decided only whether its dates were believed).
 - 2026-12-24 — Records: a value reaches the node only from an open record; the node's lists are computed from its open records.

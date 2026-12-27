@@ -5886,8 +5886,9 @@ class MISPToNeo4jSync:
         A claim whose subject is not in the graph writes no fact (``curated_claims_subject_missing``), and one whose
         object is not there by its exact name or id gives no link. Such a claim is not an error (the package may name
         entities a later baseline lacks); it is counted and logged with a sample of the missing objects (ids; an object
-        keyed by its name by its label, 2026-12-19). Runs once per sync that read a claim. A failed read is a WARNING:
-        the links are written, only the count is missing."""
+        keyed by its name by its label, 2026-12-19; an object only a restricted claim names is counted, not named,
+        2026-12-27). Runs once per sync that read a claim. A failed read is a WARNING: the links are written, only the
+        count is missing."""
         if not int(self.stats.get("curated_claims_read", 0) or 0) or not callable(
             getattr(self.neo4j, "run_strict", None)
         ):
@@ -5915,12 +5916,13 @@ class MISPToNeo4jSync:
         logger.warning(
             "[CURATED] %d of %d curated claim(s) have their link; %d do not: the subject (%d) or the object is not in "
             "the graph by its exact name or id, or this run did not compile the link (see [LINK-COMPILE]). Objects "
-            "without a link (sample): %s",
+            "without a link (sample): %s; claims whose object is not named here because they are restricted: %d",
             linked,
             claims,
             unattached,
             without_subject,
             ", ".join(dict.fromkeys(ends)) or "-",
+            int(found.get("withheld", 0) or 0),
         )
 
     # Page size of the ``/attributes/restSearch`` fetch and chunk size of the Neo4j writes of a large event.
