@@ -119,10 +119,10 @@ def _read_whole_export(
 ) -> requests.Response:
     """Read the body of *response*; when the server breaks it off, ask for the rest of the same file.
 
-    On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended every connection after about a minute,
-    with 14 to 33 MB sent, so that starting over could never finish. The rest is asked with ``Range`` and the file's
-    ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two versions
-    are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought nothing.
+    On 2026-12-27 the URLhaus export had grown to 73 MB and its server ended each of a run's 8 downloads after about
+    a minute, with 14 to 33 MB sent, so that starting over could not finish. The rest is asked with ``Range`` and the
+    file's ``ETag``: a file that changed in between comes back whole (HTTP 200) and is read from its start, so two
+    versions are never joined. A request that fails (no connection, HTTP 429 or 5xx) counts as one that brought nothing.
     Without ``ETag`` or ranges, past the limits above, or when an answer is not the rest that was asked for, the
     break is raised as it was before.
     """

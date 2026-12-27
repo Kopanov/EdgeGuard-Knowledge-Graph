@@ -1,6 +1,6 @@
 """An abuse.ch export the server breaks off is read on from where it stopped (2026-12-27).
 
-The URLhaus export had grown to 73 MB, and its server ended every connection after about a minute: each retry started
+The URLhaus export had grown to 73 MB, and its server ended each of a run's 8 downloads after about a minute: each retry started
 over and none reached the end. The server of these tests does the same on purpose, over a real connection.
 """
 
