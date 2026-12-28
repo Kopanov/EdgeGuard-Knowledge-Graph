@@ -40,6 +40,7 @@ CREATE (v:Vulnerability:{LABEL} {{cve_id: 'CVE-2024-0001', edgeguard_managed: tr
 CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0001', edgeguard_managed: true}})
 CREATE (pv:Vulnerability:{LABEL} {{cve_id: 'CVE-2023-9999', status: 'open'}})
 CREATE (pc:CVE:{LABEL} {{cve_id: 'CVE-2023-9999', edgeguard_enriched: true}})
+CREATE (pd:CVE:{LABEL} {{cve_id: 'CVE-2023-8888', edgeguard_enriched: false}})
 CREATE (h:Host:{LABEL} {{hostname: 'srv-01'}})
 CREATE (f:Indicator:{LABEL} {{value: '198.51.100.1', edgeguard_managed: false}})
 CREATE (s:Indicator:{LABEL} {{value: '198.51.100.2', edgeguard_managed: 'true'}})
@@ -53,6 +54,7 @@ CREATE (pv)-[:REFERS_TO {{edgeguard_managed: true}}]->(pc)
 PARTNER = {
     ("Vulnerability", "CVE-2023-9999"),
     ("CVE", "CVE-2023-9999"),
+    ("CVE", "CVE-2023-8888"),
     ("Host", "srv-01"),
     ("Indicator", "198.51.100.1"),
     ("Indicator", "198.51.100.2"),
@@ -117,5 +119,6 @@ def test_label_deletes_only_the_edgeguard_nodes_of_that_label(raw_driver, client
 
 
 def test_the_preview_counts_match_the_database(raw_driver, client):
-    assert client.count_edgeguard_managed() == {"managed": 4, "others": 5, "enriched": 1}
+    # ``enriched``: EdgeGuard wrote on them, whether or not one of their records is open.
+    assert client.count_edgeguard_managed() == {"managed": 4, "others": 6, "enriched": 2}
     assert client.count_edgeguard_managed("Vulnerability") == {"managed": 1, "others": 1, "enriched": 0}

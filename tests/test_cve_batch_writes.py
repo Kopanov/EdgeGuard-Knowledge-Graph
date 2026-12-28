@@ -386,7 +386,9 @@ class TestRowsAreMergeCveParameters:
         single, _read = _single_node_statements(real_items, source_id)
         bare, _read = _single_node_statements(real_items, source_id, records=False)
         batch = _assignment_clauses(nc._CVE_BATCH_NODE_QUERY)
-        assert batch == _assignment_clauses(bare) == {**_assignment_clauses(single), "tag": {"SET"}}
+        # Of these, only a write with records sets the mark in ``SET`` too (``node_view.unjudged_item``).
+        assert _assignment_clauses(bare) == {**batch, "edgeguard_enriched": {"ON MATCH SET"}}
+        assert batch == {**_assignment_clauses(single), "tag": {"SET"}}
         # The write-time stamps of the node, named: what the parity test on a real Neo4j compares by presence only.
         assert batch["first_imported_at"] == {"ON CREATE SET"}
         assert batch["last_updated"] == {"SET"}
@@ -396,7 +398,7 @@ class TestRowsAreMergeCveParameters:
             "edgeguard_managed",
             "active",
         }
-        assert batch["edgeguard_enriched"] == {"ON MATCH SET"} and batch["uuid"] == {"ON CREATE SET", "SET"}
+        assert batch["edgeguard_enriched"] == {"ON MATCH SET", "SET"} and batch["uuid"] == {"ON CREATE SET", "SET"}
         assert {"confidence_score", "source", "tlp", "description", *nc._CVE_NODE_PROPS} <= {
             p for p, c in batch.items() if c == {"SET"}
         }

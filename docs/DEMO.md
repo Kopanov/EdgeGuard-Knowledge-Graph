@@ -129,11 +129,13 @@ once without `2>/dev/null` when it fails.
 ```cypher
 MATCH (i:Indicator)
 WHERE i.active = true AND i.tlp IN ['white', 'clear', 'green']
+  AND (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
   AND ($zone IS NULL OR $zone IN coalesce(i.zone, []))
   AND EXISTS {
     MATCH (i)-[r:INDICATES]->(m:Malware)
     WHERE (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])
       AND m.tlp IN ['white', 'clear', 'green']
+      AND (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
   }
 RETURN i.value AS value, i.indicator_type AS indicator_type, i.zone AS zone
 ORDER BY coalesce(i.last_reported_at, i.first_imported_at) DESC, i.value
@@ -355,10 +357,11 @@ lines were written, how many keys were skipped (URL and IPv6 keys contain `:`) a
 
 ---
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — The selection query of `--from-graph` reads a node another system created only while EdgeGuard has an open record of it.
 - 2026-12-25 — `process_alert` answers a failed enrichment query with `enriched: false` too (it said `true`) and stores that; the reason is fixed text without the server's address.
 - 2026-12-24 — The selection query of `--from-graph` reads open nodes and links only.
 - 2026-12-22 — The same-report CVE of an alert: an indicator its OTX report no longer lists keeps the link while its own record cites the report.

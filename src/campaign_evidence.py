@@ -286,6 +286,23 @@ def has_evidence(actor: str, shared: str = SHARED) -> str:
     )
 
 
+def actor_tags(actor: str) -> str:
+    """Cypher list: the ``tags`` of the campaign of ``actor``, the actor's own (``_of_actor``)."""
+    return _of_actor(actor, "tags")
+
+
+def actor_aliases(actor: str) -> str:
+    """Cypher list: the ``aliases`` of the campaign of ``actor``, the actor's own (``_of_actor``)."""
+    return f"apoc.coll.toSet([] + {_of_actor(actor, 'aliases')})"
+
+
+def _of_actor(actor: str, prop: str) -> str:
+    """Cypher list: ``prop`` of ``actor``; empty for one of another system's that EdgeGuard had records of and none is
+    open (``edgeguard_enriched`` false; 2026-12-27): it can still hold what a restricted or removed record gave. What an
+    actor EdgeGuard never had a record of holds is its creator's."""
+    return f"CASE WHEN coalesce({actor}.edgeguard_enriched, true) THEN coalesce({actor}.{prop}, []) ELSE [] END"
+
+
 def indicator_joins(indicator: str, malware: str, links: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:
     """Cypher predicate: ``indicator``, which ``INDICATES`` the member ``malware``, joins the campaign that rests on the
     evidence links ``links`` (``campaign_links``) through it: the indicator ``INDICATES`` no shared malware, or one of
@@ -586,7 +603,7 @@ CAMPAIGN_AGGREGATES_CHECK_QUERY = (
     "WITH c, _links, _members, _level, coalesce(c.tlp, '') <> coalesce("
     + links_tlp("_links")
     + ", '') AS level, NOT coalesce(c.malware_count = size(_members), false) AS members, "
-    "NOT coalesce(c.tags = coalesce(a.tags, []) AND c.aliases = apoc.coll.toSet([] + coalesce(a.aliases, [])), false) AS named, "
+    "NOT coalesce(c.tags = " + actor_tags("a") + " AND c.aliases = " + actor_aliases("a") + ", false) AS named, "
     "any(_m IN _members WHERE NOT EXISTS { MATCH (_m)-[:PART_OF_CAMPAIGN]->(c) }) "
     "OR EXISTS { MATCH (a)-[_cr:RUNS]->(c) WHERE _cr.edgeguard_managed = true AND NOT "
     + _states_its_links("_cr", "_links")

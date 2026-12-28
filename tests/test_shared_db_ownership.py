@@ -73,7 +73,8 @@ def _alert_tx(client: nc.Neo4jClient):
 class TestMarkerOnCreatePathOnly:
     def test_helper_is_the_single_definition(self):
         assert nc._enriched_on_match_clause("x") == (
-            "ON MATCH SET x.edgeguard_enriched = CASE WHEN x.edgeguard_managed = true THEN x.edgeguard_enriched ELSE true END"
+            "ON MATCH SET x.edgeguard_enriched = CASE WHEN x.edgeguard_managed = true THEN x.edgeguard_enriched "
+            "ELSE coalesce(x.edgeguard_enriched, true) END"
         )
 
     def test_every_node_merge_stamps_managed_on_create_and_enriched_on_match(self):
@@ -184,7 +185,7 @@ class TestMarkerOnCreatePathOnly:
         assert "node = _clear_scope_pattern(label)" in src
         assert nc._clear_scope_pattern(None) == "(n)" and nc._clear_scope_pattern("Indicator") == "(n:Indicator)"
         counts_src = inspect.getsource(nc.Neo4jClient._count_clear_scope)
-        assert "edgeguard_enriched = true" in counts_src, "enriched nodes are counted, not deleted"
+        assert "edgeguard_enriched IS NOT NULL" in counts_src, "enriched nodes are counted, not deleted"
         delete_stmt = [ln for ln in src.splitlines() if "DETACH DELETE n" in ln]
         assert delete_stmt and all("enriched" not in ln for ln in delete_stmt)
 

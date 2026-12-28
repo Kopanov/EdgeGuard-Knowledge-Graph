@@ -17,9 +17,9 @@ EdgeGuard and ResilMesh are **complementary, not overlapping**. Each system owns
 | **Incident Management** | ResilMesh | SecurityEvents, Incidents, DetectionSystems, Responses |
 | **Threat Intelligence** | EdgeGuard | CVEs (+ CVSS), Indicators, Malware, ThreatActors, Techniques, Tactics, Tools, Campaigns |
 | **Sector Enrichment** | EdgeGuard | Zone classification, TLP tagging, sector-specific threat feeds |
-| **Graph Enrichment** | EdgeGuard | Relationships linking threat intel to ResilMesh topology nodes |
+| **Graph Enrichment** | EdgeGuard | Links between the threat intelligence nodes, and on ResilMesh's vulnerability findings (`REFERS_TO`, `AFFECTS`, `EXPLOITS`) |
 
-The integration point is the **shared Neo4j database**: ResilMesh writes the infrastructure graph; EdgeGuard writes the threat intelligence graph on top of it and creates bridge relationships between the two.
+The integration point is the **shared Neo4j database**: ResilMesh writes the infrastructure graph; EdgeGuard writes the threat intelligence graph beside it and links the two at ResilMesh's vulnerability findings: each to the CVE it names (`REFERS_TO`), to the sectors of that CVE (`AFFECTS`), and from an indicator tagged with the CVE (`EXPLOITS`); see section 3.2.
 
 ---
 
@@ -77,7 +77,7 @@ All EdgeGuard nodes are **ResilMesh-schema compatible** where they overlap.
 | `Tactic` | `mitre_id`, `name`, `shortname`, `description` (ATT&CK's text, as on `ThreatActor`, with `description_source` and the description flags), `attack_domain`, `attack_url` | MITRE ATT&CK (Enterprise; ICS when enabled — 9 of 12 ICS short names equal Enterprise ones, so `IN_TACTIC` is matched within the domain) |
 | `Source` | `source_id` (the canonical id), `name`, `type`, `reliability` | One per registered source (`src/source_registry.py`); a variant of a source is a lookup key, never a node |
 | `Tool` | `mitre_id` (ATT&CK S-id), `name`, `aliases[]` (the tool's ATT&CK aliases; STIX `tool.aliases`), `description` (ATT&CK's text, as on `ThreatActor`, with `description_source` and the description flags), `uses_techniques[]`, `platforms[]`, `attack_domains[]`, `attack_url`, `revoked_ids[]` (as on `Malware`), `zone[]`, `tlp` | MITRE ATT&CK software (tools) |
-| `Campaign` | `name`, `actor_name`, `aliases[]`, `tags[]`, `indicator_count`, `malware_count`, `first_seen`, `last_seen`, `active`, `zone[]`, `tlp` (open when a link of its actor to a malware is open, and the campaign then rests on its open links only; otherwise the least restricted level those links have; none when they have none; its counts, dates, zones and members come from records within that level) | Derived — `enrichment_jobs.build_campaign_nodes`, one per actor with a malware attributed to it (`ATTRIBUTED_TO`) or used by it (`USES_MALWARE`), and an active indicator of such a malware that counts. A malware at least `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (default 7) actors are linked to is shared: an indicator of it counts only through a link that a record reporting it cites, and a link to it is evidence only while it counts for one of its indicators. A campaign whose actor has no campaign evidence left, or whose actor name does not exist, is deleted with its links, and one whose evidence is less restricted than before is built anew; one with evidence and no active indicator that counts stays, `active = false`, with `indicator_count` 0 and no zone. The `uuid` comes from the actor's name, so a campaign built again keeps it. A `Campaign` you created is left as it is, whatever its name; EdgeGuard links nothing to it and builds no second one of that name. `shared_malware_actors` and `shared_malware` record the rule its last build judged with |
+| `Campaign` | `name`, `actor_name`, `aliases[]`, `tags[]`, `indicator_count`, `malware_count`, `first_seen`, `last_seen`, `active`, `zone[]`, `tlp` (open when a link of its actor to a malware is open, and the campaign then rests on its open links only; otherwise the least restricted level those links have; none when they have none; its counts, dates, zones and members come from records within that level; `aliases` and `tags` are the actor's, and empty for an actor you created with `edgeguard_enriched = false`) | Derived — `enrichment_jobs.build_campaign_nodes`, one per actor with a malware attributed to it (`ATTRIBUTED_TO`) or used by it (`USES_MALWARE`), and an active indicator of such a malware that counts. A malware at least `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (default 7) actors are linked to is shared: an indicator of it counts only through a link that a record reporting it cites, and a link to it is evidence only while it counts for one of its indicators. A campaign whose actor has no campaign evidence left, or whose actor name does not exist, is deleted with its links, and one whose evidence is less restricted than before is built anew; one with evidence and no active indicator that counts stays, `active = false`, with `indicator_count` 0 and no zone. The `uuid` comes from the actor's name, so a campaign built again keeps it. A `Campaign` you created is left as it is, whatever its name; EdgeGuard links nothing to it and builds no second one of that name. `shared_malware_actors` and `shared_malware` record the rule its last build judged with |
 | `Sector` | `name` (`energy`, `finance`, `healthcare`, `global`) | `energy`, `finance` and `healthcare` are created when the sync connects; nothing links to `global` |
 | `CVSSv30`, `CVSSv40` | per-version score fields, same pattern as `CVSSv31` | NVD; bidirectional `HAS_CVSS_v30` / `HAS_CVSS_v40` |
 | `Alert` | `alert_id`, `source`, `zone[]`, `timestamp`, `severity`, `indicator`, `indicator_type`, `malware`, `cve`, `enriched`, `received_at` | EdgeGuard's alert processor, from inbound NATS alerts only (none on a baseline). Not in CRUSOE's model, which has `SecurityEvent` — label ownership to agree with ResilMesh |
@@ -234,7 +234,8 @@ open lists, so an amber link has empty `sources`, `source_refs` and `misp_event_
 
 **A partner's own link** (one without `edgeguard_managed`) is left to the partner, whatever its type: no sync, build or
 enrichment changes or marks it, and EdgeGuard keeps no link of its own on that pair (its own goes when a partner's
-appears). The exception is `SOURCED_FROM`: EdgeGuard's own edge, which holds its records, stands beside the partner's. A
+appears). The exception is `SOURCED_FROM`: EdgeGuard's own edge, which holds its records, stands beside the partner's, which is no
+record to EdgeGuard, whatever its level: it neither opens a node nor keeps one open. A
 partner's link goes only with a node EdgeGuard deletes, such as a campaign without evidence or one it builds anew. When EdgeGuard folds two of
 its own nodes, two names of one actor or malware, into one, a partner's link moves to the kept node with every property
 as written; Neo4j gives it a new internal id. A link between the two names then joins the kept node to itself. A node
@@ -301,9 +302,9 @@ Every node EdgeGuard **creates** carries a constant property:
 edgeguard_managed = true
 ```
 
-**Shared-database contract:** the marker is stamped on the MERGE *create* path only. When EdgeGuard writes onto a node another system created first — a CRUSOE scanner's `CVE`, ResilMesh topology such as `Host` / `IP` — the node keeps its owner and receives `edgeguard_enriched = true` instead, so both sides can see which partner-owned nodes carry EdgeGuard properties. Consequences:
+**Shared-database contract:** the marker is stamped on the MERGE *create* path only. When EdgeGuard writes onto a node another system created first — a CRUSOE scanner's `CVE`, ResilMesh topology such as `Host` / `IP` — the node keeps its owner and receives `edgeguard_enriched` instead, so both sides can see which partner-owned nodes carry EdgeGuard properties: `true`, or `false` on one EdgeGuard does not serve ("A node you created" below). Consequences:
 
-- `edgeguard clear neo4j --edgeguard-only` deletes nodes with `edgeguard_managed = true` and leaves enriched nodes in place, EdgeGuard's properties on them included.
+- `edgeguard clear neo4j --edgeguard-only` deletes nodes with `edgeguard_managed = true` and leaves the others in place. One EdgeGuard had records of has its creator's `source`, `tags`, `tag`, `zone` and `tlp` again and `edgeguard_enriched = false`, so no API serves it until a sync reads an open record of it; a description or score of a record can stay on it.
 - The REST / GraphQL APIs, the STIX 2.1 exporter, the Wazuh lists and the alert enrichment expose nodes EdgeGuard created **or** enriched, `(n.edgeguard_managed = true OR n.edgeguard_enriched = true)`, whose `tlp` is white, clear or green (a node without `tlp` counts as `EDGEGUARD_DEFAULT_TLP`). A node only restricted records give is neither listed nor counted, and a request for it gets the answer an unknown value gets.
 - EdgeGuard declares UNIQUE constraints on its own labels (`Indicator`, `Malware`, `ThreatActor`, `Technique`, `Tactic`, `Tool`, `Campaign`, `Sector`, `Source`, `Alert`, and `record_ref` on the report-record labels `ThreatReport` and `VulnerabilityAdvisory`, one node per OTX pulse or CISA ICS advisory record) and on the shared vulnerability labels: `CVE.cve_id` and `cve_id` on `CVSSv2` / `CVSSv30` / `CVSSv31` / `CVSSv40`. It also constrains `IP.address`, `Host.hostname` and `Subnet.range` (unique in CRUSOE's model too). It does **not** constrain `Device`, `NetworkService`, `SoftwareVersion`, `Application`, `Role`, `User` or `Vulnerability` — DDL on those labels belongs to ResilMesh. `Vulnerability` is the scanner's finding: a scanner reports the same CVE on several hosts or software versions, each as a finding of its own, so several findings share one `cve_id`, and ResilMesh sets and declares the key of its findings. EdgeGuard indexes `Vulnerability.cve_id` (a plain RANGE index, `vulnerability_cve`), by which the link compiler finds the findings of a CVE; an index or constraint of ResilMesh's own on that property alone serves as well, and EdgeGuard then creates no second one; a composite one that starts with `cve_id` does not serve a lookup by `cve_id`, so EdgeGuard creates `vulnerability_cve` beside it. The schema setup drops EdgeGuard's old key `vulnerability_key` only in a shape EdgeGuard declared under that name (UNIQUE on `cve_id`, or on `(cve_id, tag)`): a constraint ResilMesh names `vulnerability_key` in another shape stays, one in exactly that shape is dropped, since it allows one finding per CVE. The acceptance check `vulnerability_schema` fails while the old key is there, while no ONLINE RANGE index on `Vulnerability(cve_id)` alone exists, and on a `Vulnerability` node EdgeGuard created.
 - CVSS de-duplication (run with constraint creation) only touches EdgeGuard-created nodes with a non-null `cve_id`.
@@ -332,13 +333,14 @@ MATCH (n) WHERE n.edgeguard_managed = true
 RETURN labels(n)[0] AS type, n.zone, count(*) AS cnt;
 
 // Partner-created nodes EdgeGuard has written to (shared database)
-MATCH (n) WHERE n.edgeguard_enriched = true
+MATCH (n) WHERE n.edgeguard_enriched IS NOT NULL
 RETURN labels(n)[0] AS type, count(*) AS cnt ORDER BY cnt DESC
 ```
 
 **Reading open data with Cypher.** Direct reads of the database pass no gate. To read only what may be passed on, filter
 both nodes and the link. A link without `tlp` is open, and so is a `Campaign` without one; `Sector` and `Source` nodes
-have none, so do not filter them:
+have none, so do not filter them. Where another system creates nodes of these labels too, add
+`AND coalesce(i.edgeguard_enriched, true)` for each node: on one with `false`, a value of a restricted or a deleted record can be left. On one with `true` it can be left beside those of the open record ([TLP_LEVELS.md](TLP_LEVELS.md#limits)).
 
 ```cypher
 MATCH (i:Indicator)-[r:INDICATES]->(m:Malware)
@@ -372,10 +374,15 @@ RETURN i.value, s.source_id, f.source_refs
 LIMIT 50
 ```
 
-**A node you created.** When EdgeGuard has a record of it (`edgeguard_enriched`), its `source`, `tags`, `tag`, `zone` and
-`tlp` hold your values with EdgeGuard's open ones beside them, and the stricter of the two levels. Change them as you like:
-a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, the node is at
-least amber until the sync has removed EdgeGuard's links; then your values stand alone again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
+**A node you created.** When EdgeGuard has a record of it, its `source`, `tags`, `tag`, `zone` and
+`tlp` hold your values with EdgeGuard's open ones beside them, and the stricter of the two levels. A node you gave no `tlp`
+counts at `EDGEGUARD_DEFAULT_TLP` (`white`), so EdgeGuard's open records decide. (An alert that names such a node gives it the
+default, an EPSS score leaves it without a level.) Change these values as you like: one that differs from what the node
+shows counts as yours from then on. One that is the same is taken for EdgeGuard's: to restrict a node that is `amber` at
+that moment, set `red`, or set the level when you create the node. When EdgeGuard's last record of the node is gone, the node is at
+least amber until the sync has removed EdgeGuard's links; then your values stand alone again. Other values that a record gave stay on the node, a description or a score for example, also when the record was restricted or deleted since.
+`edgeguard_enriched` says whether EdgeGuard may serve the node. It is `true` while one of EdgeGuard's records of it is open, or when only an alert or an EPSS score
+named it; `false` when all its records are restricted or gone, and before a sync has judged the first one. An alert, an EPSS score or a level you set does not change `false`; the next sync that finds an open record does. `partner_values` is where EdgeGuard keeps your values and its own apart. EdgeGuard
 never merges your node with another: when the graph holds a second name of the same actor or malware, both nodes stay.
 
 Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values`,
@@ -549,7 +556,7 @@ For the complete cross-layer graph traversal to work, ResilMesh must:
 
 3. **Use the same Neo4j instance** — EdgeGuard and ResilMesh must point to the same database for the shared graph to work. Connection is configured via `NEO4J_URI` in `.env`.
 
-4. **Shared labels are safe to write** — ResilMesh's scanner may create `CVE` nodes and its findings (`Vulnerability`), as its model does: EdgeGuard MERGEs a `CVE` on `cve_id`, enriches the existing node (`edgeguard_enriched = true`), writes no finding and never deletes a node it did not create. `Vulnerability`, `REFERS_TO`, `IN` and `ON` are ResilMesh's to write (key `REFERS_TO` on `cve_id`, EdgeGuard's property name; EdgeGuard declares no constraint on `Vulnerability`, so a scanner writes one finding per host or software version, several of one `cve_id`, §3.4). `Indicator`, `Malware`, `ThreatActor`, `Technique`, `Tactic`, `Tool`, `Campaign`, `Sector` and `Source` are EdgeGuard's vocabulary — a partner node under those labels is enriched, not claimed, but its properties are not guaranteed to follow EdgeGuard's conventions. A partner's `Campaign` is not even enriched: EdgeGuard leaves it as it is and does not serve it.
+4. **Shared labels are safe to write** — ResilMesh's scanner may create `CVE` nodes and its findings (`Vulnerability`), as its model does: EdgeGuard MERGEs a `CVE` on `cve_id`, enriches the existing node (`edgeguard_enriched`), writes no finding and never deletes a node it did not create. `Vulnerability`, `REFERS_TO`, `IN` and `ON` are ResilMesh's to write (key `REFERS_TO` on `cve_id`, EdgeGuard's property name; EdgeGuard declares no constraint on `Vulnerability`, so a scanner writes one finding per host or software version, several of one `cve_id`, §3.4). `Indicator`, `Malware`, `ThreatActor`, `Technique`, `Tactic`, `Tool`, `Campaign`, `Sector` and `Source` are EdgeGuard's vocabulary — a partner node under those labels is enriched, not claimed, but its properties are not guaranteed to follow EdgeGuard's conventions. A partner's `Campaign` is not even enriched: EdgeGuard leaves it as it is and does not serve it.
 
 ---
 
@@ -898,10 +905,11 @@ The same answer through the APIs: `GET /reports?deployment_zone=energy` and `GET
 
 ---
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 ## History
 
+- 2026-12-27 — "A node you created": what a node without a `tlp` gets, what `edgeguard_enriched = false` means, and a level you set that the node already shows. `clear neo4j --edgeguard-only` gives such a node back to its creator, your own `SOURCED_FROM` link is no record to EdgeGuard, and a campaign takes no names from an actor with `edgeguard_enriched = false`. Section 1 names the links between the two layers.
 - 2026-12-26 — `values_stale`, `values_left_out` and the `Source` node's `settle_due_since` and `settle_refs_due` join the properties never to pass on.
 - 2026-12-24 — No generic `USES`: the link compiler writes the technique links; the sync's own writer is gone.
 - 2026-12-24 — `n.tlp` is the level of a node's open view, whose fields hold open records only; restricted-only nodes are served by no API or export. New: "Reading open data with Cypher" (§ 3.4), filters for nodes, links and `SOURCED_FROM` edges, and what EdgeGuard does with the values of a node a partner created.

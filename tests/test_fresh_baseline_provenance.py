@@ -43,6 +43,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -952,13 +953,21 @@ class TestTlpPromotion:
 
 
 class TestClearEdgeguardManaged:
-    def _client(self, managed: int, deleted_batches: list[int], rel_batches: list[int] | None = None):
+    def _client(
+        self,
+        managed: int,
+        deleted_batches: list[int],
+        rel_batches: list[int] | None = None,
+        partner_batches: list[int] | None = None,
+        waiting: list[str] | None = None,
+    ):
         client = Neo4jClient.__new__(Neo4jClient)
         client.driver = MagicMock()
         client._connection_healthy = True
         queries: list[str] = []
         deletes = iter(deleted_batches)
         rel_deletes = iter(rel_batches or [])
+        given_back = iter(partner_batches or [])
 
         def run(query, **kwargs):
             queries.append(query)
@@ -967,6 +976,10 @@ class TestClearEdgeguardManaged:
                 result.single.return_value = {"deleted": next(deletes, 0)}
             elif "DELETE r" in query:
                 result.single.return_value = {"deleted": next(rel_deletes, 0)}
+            elif "AS nodes" in query:  # nodes of other systems to give back (2026-12-27)
+                result.single.return_value = {"nodes": next(given_back, 0)}
+            elif "$nv_labels" in query:
+                return [{"label": "CVE", "ids": waiting}] if waiting else []
             elif "<> true" in query:
                 result.single.return_value = {"count": 5}
             else:
@@ -1006,6 +1019,30 @@ class TestClearEdgeguardManaged:
         client, queries = self._client(managed=5, deleted_batches=[0])
         assert client.clear_edgeguard_managed() is True
         assert len([q for q in queries if "DETACH DELETE" in q]) == 1
+
+    @pytest.mark.parametrize("batches", [[10_000, 4], []], ids=["marked now", "marked before"])
+    @pytest.mark.parametrize("compiled", [True, False])
+    def test_nodes_of_other_systems_are_given_back_after_the_last_delete(self, monkeypatch, compiled, batches):
+        """2026-12-27: in batches, then one node compile that releases every one that waits, also those an earlier clear
+        marked; a compile that failed fails the clear."""
+        calls = []
+
+        def compile_nodes(client, levels, ids=None, *, release=False):
+            calls.append((levels, ids, release))
+            return SimpleNamespace(ok=compiled)
+
+        monkeypatch.setattr(neo4j_client_mod.node_view, "compile_nodes", compile_nodes)
+        client, queries = self._client(managed=3, deleted_batches=[3], partner_batches=batches, waiting=["4:x:1"])
+        client.read_link_levels = lambda: "levels"
+        assert client.clear_edgeguard_managed() is compiled
+        give_back = [i for i, q in enumerate(queries) if "AS nodes" in q]
+        assert len(give_back) == len(batches) + 1 and calls == [("levels", {"CVE": ["4:x:1"]}, True)]
+        assert min(give_back) > max(i for i, q in enumerate(queries) if "DELETE" in q)
+
+    def test_a_clear_of_one_label_gives_no_node_of_another_system_back(self):
+        client, queries = self._client(managed=3, deleted_batches=[3], waiting=["4:x:1"])
+        assert client.clear_edgeguard_managed("Tool") is True
+        assert not [q for q in queries if "AS nodes" in q or "$nv_labels" in q]
 
     def test_nothing_marked_runs_no_delete(self):
         client, queries = self._client(managed=0, deleted_batches=[])

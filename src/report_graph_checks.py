@@ -1804,7 +1804,7 @@ def ics_sectors_canonical_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool
 # (``untouched_cves``), not judged.
 CVE_AFFECTED_PRODUCTS_QUERY = (
     "MATCH (c:CVE) WHERE c.affected_products IS NOT NULL "
-    "WITH c, coalesce(c.edgeguard_managed = true OR c.edgeguard_enriched = true, false) AS written, "
+    "WITH c, coalesce(c.edgeguard_managed = true OR c.edgeguard_enriched IS NOT NULL, false) AS written, "
     f"[x IN {_as_list('c.affected_products')} WHERE NOT (valueType(x) STARTS WITH 'STRING' "
     "AND x STARTS WITH 'cpe:')] AS odd "
     "RETURN sum(CASE WHEN written THEN 1 ELSE 0 END) AS judged_cves, "

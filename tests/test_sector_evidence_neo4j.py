@@ -288,8 +288,8 @@ class TestEdgesWithoutRecordsAndStoredLinks:
             MATCH (nvd:Source {{source_id: 'nvd'}}), (kev:Source {{source_id: 'cisa_kev'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0002', uuid: 'u-2', source: ['nvd', 'cisa_kev', 'misp'],
                     zone: ['energy', 'finance', 'healthcare']}})
-            CREATE (c)-[:SOURCED_FROM {{zones: ['finance'], tlp: 'white', misp_event_ids: ['5']}}]->(nvd)
-            CREATE (c)-[:SOURCED_FROM {{tlp: 'white', misp_event_ids: ['6']}}]->(kev)
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, zones: ['finance'], tlp: 'white', misp_event_ids: ['5']}}]->(nvd)
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, tlp: 'white', misp_event_ids: ['6']}}]->(kev)
             """,
         )
         _compile_affects(client)
@@ -313,7 +313,7 @@ class TestEdgesWithoutRecordsAndStoredLinks:
             MATCH (src:Source {{source_id: 'cisa_ics'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0005', uuid: 'u-5', source: ['cisa_ics'],
                     zone: ['energy', 'healthcare']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'cisa_ics', zones: ['energy', 'healthcare'],
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'cisa_ics', zones: ['energy', 'healthcare'],
                     stated_zones: ['energy', 'healthcare'], tlp: 'white',
                     source_refs: ['cisa_ics:A', 'cisa_ics:B']}}]->(src)
             """,
@@ -352,7 +352,7 @@ class TestEdgesWithoutRecordsAndStoredLinks:
             f"""
             MATCH (src:Source {{source_id: 'cisa_ics'}}), (s:Sector {{name: 'energy'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0004', uuid: 'u-4', source: ['cisa_ics'], zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{zones: ['energy'], tlp: 'white'}}]->(src)
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, zones: ['energy'], tlp: 'white'}}]->(src)
             CREATE (c)-[:AFFECTS {{sources: ['partner']}}]->(s)
             """,
         )
@@ -604,7 +604,7 @@ class TestOtxIndustriesStatements:
             MATCH (otx:Source {{source_id: 'alienvault_otx'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2026-11111', uuid: 'u-11111', source: ['alienvault_otx'],
                     zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
                     stated_refs: ['energy|{PULSE_REF}'], source_refs: ['{PULSE_REF}']}}]->(otx)
             """,
         )
@@ -625,9 +625,9 @@ class TestOtxIndustriesStatements:
                     aliases: ['Energetic Bear']}})
             CREATE (d:ThreatActor:{LABEL} {{name: 'energetic bear', uuid: 'u-d', source: ['alienvault_otx'],
                     zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], tlp: 'white',
+            CREATE (c)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'mitre_attck', zones: ['energy'], tlp: 'white',
                     source_refs: ['mitre_attck:G0035']}}]->(mitre)
-            CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
+            CREATE (d)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
                     stated_refs: ['energy|{PULSE_REF}'], source_refs: ['{PULSE_REF}']}}]->(otx)
             CREATE (c)-[:TARGETS {{match_type: 'zone_classification', confidence_score: 0.5, sources: ['mitre_attck'],
                     source_refs: ['mitre_attck:G0035'], edgeguard_managed: true}}]->(s)

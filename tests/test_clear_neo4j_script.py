@@ -65,7 +65,7 @@ _SOURCE_MERGE = "MERGE (s:Source {source_id: $source_id})"
 _PREDICATES = {
     "n.edgeguard_managed = true": lambda p: p.get("edgeguard_managed") is True,
     "coalesce(n.edgeguard_managed, false) <> true": lambda p: p.get("edgeguard_managed") is not True,
-    "n.edgeguard_enriched = true": lambda p: p.get("edgeguard_enriched") is True,
+    "n.edgeguard_enriched IS NOT NULL": lambda p: p.get("edgeguard_enriched") is not None,
 }
 
 
@@ -141,6 +141,10 @@ class _Graph:
                 raise self.fail_nth[2]
         if q.startswith(_SOURCE_MERGE):
             return self._merge_source(params)
+        if q == neo4j_client.node_view.give_back_statement():
+            return [{"nodes": 0}]  # on a real Neo4j: ``test_open_values_neo4j.py``
+        if q == neo4j_client.node_view.to_give_back_statement():
+            return []
         m = _COUNT.match(q)
         if m:
             return [{m["alias"]: len(self._select(m["label"], m["pred"]))}]

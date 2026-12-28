@@ -1390,12 +1390,25 @@ def node_open(node_var: str) -> str:
     return f'({no_level} OR coalesce(toLower(trim(toString({node_var}.tlp))), "{default}") IN {_OPEN_LEVELS})'
 
 
+def node_open_to_all(node_var: str) -> str:
+    """``node_open``, for a read that lists nodes of other systems too (``node_served`` without its ownership half): not one
+    whose ``edgeguard_enriched`` is false (2026-12-27). EdgeGuard wrote on that node and has no open record of it, so a
+    value of a restricted or a deleted record may be on it (``node_view.unjudged_item``)."""
+    return f"({node_open(node_var)} AND coalesce({node_var}.edgeguard_enriched, true) = true)"
+
+
 def node_served(node_var: str) -> str:
     """Cypher predicate: whether the surfaces serve the node *node_var* (S5, build spec S5-10): EdgeGuard created or
     enriched it, and it is open (``node_open``). The one node gate of the REST, GraphQL, STIX and alert reads, on both
     ends of every link they serve."""
-    owned = f"({node_var}.edgeguard_managed = true OR {node_var}.edgeguard_enriched = true)"
-    return f"({owned} AND {node_open(node_var)})"
+    return f"({node_servable(node_var)} AND {node_open(node_var)})"
+
+
+def node_servable(node_var: str) -> str:
+    """Cypher predicate (2026-12-27): EdgeGuard created the node *node_var*, or another system did and EdgeGuard may serve
+    it (``edgeguard_enriched``). One of another system's without it can still hold a value a restricted or removed
+    record gave, so nothing of it is copied elsewhere either."""
+    return f"({node_var}.edgeguard_managed = true OR {node_var}.edgeguard_enriched = true)"
 
 
 def otx_node_open_reports(node_var: str, var: str = "_nl", types: str = _OTX_NODE_REPORT_TYPES) -> str:
@@ -1456,13 +1469,13 @@ def otx_node_reported_techniques(per_report: str, var: str = "_nt") -> str:
 
 def otx_node_list_candidate(node_var: str) -> str:
     """Cypher predicate: whether step 1c judges the node *node_var*: a node the sync wrote (``edgeguard_managed``) or
-    enriched (``edgeguard_enriched``, a partner's node the sync merged into: the sync wrote these lists on it until
-    2026-11-30) with an ``alienvault_otx`` ``SOURCED_FROM`` edge, an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR``
+    enriched (``edgeguard_enriched``, true or false: a partner's node the sync merged into; the sync wrote these lists on
+    it until 2026-11-30) with an ``alienvault_otx`` ``SOURCED_FROM`` edge, an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR``
     from an ``alienvault_otx`` report, or a stored ``pulse_ids`` or ``reported_techniques``. Any other node has no list
     and none to take; a partner's node EdgeGuard never wrote is never written."""
     n = node_var
     return (
-        f"(({n}.edgeguard_managed = true OR {n}.edgeguard_enriched = true) AND ("
+        f"(({n}.edgeguard_managed = true OR {n}.edgeguard_enriched IS NOT NULL) AND ("
         f'EXISTS {{ MATCH ({n})-[:SOURCED_FROM]->(_lc_s:Source) WHERE _lc_s.source_id = "{OTX_FEED}" }} '
         f"OR EXISTS {{ MATCH ({n})<-[_lc_l:{_OTX_NODE_REPORT_TYPES}]-(_lc_rp:{STATING_REPORT_LABEL}) "
         f'WHERE _lc_l.edgeguard_managed = true AND toString(_lc_rp.record_ref) STARTS WITH "{OTX_REF_PREFIX}" }} '

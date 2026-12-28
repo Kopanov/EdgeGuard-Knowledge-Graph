@@ -682,7 +682,7 @@ _MAX_GRAPHQL_LIMIT = 500
 
 def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper, gate: Optional[str] = None):
     """The nodes of *label* that pass *f*, and *gate* (a Cypher predicate on ``n``) when one is given. A restricted node
-    is never listed (``link_tlp.node_open``): ``edgeguardManagedOnly: false`` drops only the ownership half of
+    is never listed (``link_tlp.node_open_to_all``): ``edgeguardManagedOnly: false`` drops only the ownership half of
     ``link_tlp.node_served`` (2026-12-24)."""
     conditions = [gate] if gate else []
     params: dict = {"limit": _clamp_limit(f.limit), "offset": _clamp_offset(f.offset)}
@@ -690,7 +690,7 @@ def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper, g
     if f.edgeguard_managed_only:
         conditions.append(link_tlp.node_served("n"))
     else:
-        conditions.append(link_tlp.node_open("n"))
+        conditions.append(link_tlp.node_open_to_all("n"))
     if f.zone is not strawberry.UNSET and f.zone:
         conditions.append("$zone IN n.zone")
         params["zone"] = f.zone

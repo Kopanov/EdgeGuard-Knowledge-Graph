@@ -644,8 +644,9 @@ def test_a_later_pulse_misp_skipped_reaches_the_lists(client, raw_driver, monkey
         "RETURN n.pulse_ids AS p, n.reported_techniques AS t, e.source_refs AS refs, n.edgeguard_enriched AS eg",
         n=name.lower(),
     )
-    # a node the sync merged into (here a node it did not create: ``edgeguard_enriched``) and wrote no list on
-    assert node == {"p": None, "t": None, "refs": [first["record_ref"]], "eg": True}, "the sync writes no list"
+    # a node the sync merged into (here a node it did not create: ``edgeguard_enriched``, false until the settle judges
+    # the record) and wrote no list on
+    assert node == {"p": None, "t": None, "refs": [first["record_ref"]], "eg": False}, "the sync writes no list"
     records = [(first, first_ev, first_ts), (later, other_ev, other_ts)]
     # the targets the link writer matches: every technique the two records state
     import report_links as rl

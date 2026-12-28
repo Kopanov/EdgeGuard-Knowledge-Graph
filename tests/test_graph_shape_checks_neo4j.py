@@ -453,7 +453,8 @@ def test_the_writers_links_pass_every_statement(graph):
     # a sub-technique ATT&CK delivered, its parent T1059 in the graph
     _write(
         graph,
-        "MATCH (t:Technique {mitre_id: $id}), (s:Source {source_id: 'mitre_attck'}) CREATE (t)-[:SOURCED_FROM]->(s)",
+        "MATCH (t:Technique {mitre_id: $id}), (s:Source {source_id: 'mitre_attck'}) "
+        "CREATE (t)-[:SOURCED_FROM {edgeguard_managed: true}]->(s)",
         id=SUCCESSOR_ID,
     )
     assert _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)["edge_missing"] == 1
@@ -832,7 +833,7 @@ def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(gr
         UNWIND [['T1055.001', true, true], ['T1055.002', true, false], ['T8888.001', true, false],
                 ['T1055.003', false, false]] AS row
         CREATE (s:Technique:{LABEL} {{mitre_id: row[0]}})
-        FOREACH (_ IN CASE WHEN row[1] THEN [1] ELSE [] END | CREATE (s)-[:SOURCED_FROM]->(mitre))
+        FOREACH (_ IN CASE WHEN row[1] THEN [1] ELSE [] END | CREATE (s)-[:SOURCED_FROM {{edgeguard_managed: true}}]->(mitre))
         FOREACH (_ IN CASE WHEN row[2] THEN [1] ELSE [] END | CREATE (s)-[:SUBTECHNIQUE_OF]->(p))
         """,
     )
