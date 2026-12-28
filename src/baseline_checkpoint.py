@@ -242,15 +242,13 @@ def update_source_checkpoint(
         fcntl.flock(fd, fcntl.LOCK_EX)
         checkpoints = load_checkpoint()
 
-        if source not in checkpoints:
-            checkpoints[source] = {
-                "started_at": datetime.now(timezone.utc).isoformat(),
-                "pages": [],
-                "items_collected": 0,
-                "completed": False,
-            }
-
-        entry = checkpoints[source]
+        # Also for an entry that holds only incremental state: a resumed NVD baseline starts its cursor at
+        # ``started_at``, and without it at the resume, which skipped what NVD changed in between.
+        entry = checkpoints.setdefault(source, {})
+        entry.setdefault("started_at", datetime.now(timezone.utc).isoformat())
+        entry.setdefault("pages", [])
+        entry.setdefault("items_collected", 0)
+        entry.setdefault("completed", False)
 
         if page is not None:
             entry["current_page"] = page
@@ -300,13 +298,9 @@ def update_source_incremental(source: str, **kwargs) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         checkpoints = load_checkpoint()
-        if source not in checkpoints:
-            checkpoints[source] = {
-                "started_at": datetime.now(timezone.utc).isoformat(),
-                "pages": [],
-                "items_collected": 0,
-                "completed": False,
-            }
+        # No baseline fields: this is no baseline progress, and ``get_baseline_status`` would list the source as an
+        # incomplete baseline for good (the sources without page checkpoints never complete one).
+        checkpoints.setdefault(source, {})
         entry = checkpoints[source]
         inc = entry.setdefault("incremental", {})
         inc.update({k: v for k, v in kwargs.items() if v is not None})

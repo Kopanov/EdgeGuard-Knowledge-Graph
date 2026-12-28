@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 import package_meta
 
@@ -60,3 +61,21 @@ def test_version_from_pyproject_returns_unknown_when_file_unreadable(monkeypatch
 
     monkeypatch.setattr("builtins.open", selective_open)
     assert package_meta._version_from_pyproject() == "unknown"
+
+
+def test_the_containers_carry_pyproject_beside_src() -> None:
+    """No image installs the package, so the version comes from the ``pyproject.toml`` beside ``src/``: without it a
+    container reports ``unknown``."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^WORKDIR /app$", dockerfile, re.MULTILINE)
+    assert re.search(r"^COPY src/ \./src/$", dockerfile, re.MULTILINE)
+    assert re.search(r"^COPY pyproject\.toml \./$", dockerfile, re.MULTILINE)
+    # COPY keeps the file mode of the build context; the APIs run as ``edgeguard``.
+    assert re.search(r"^RUN chown -R edgeguard:edgeguard .*/app/pyproject\.toml$", dockerfile, re.MULTILINE)
+    ignored = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert not [line for line in ignored if line.strip() in ("pyproject.toml", "*.toml")]
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    volumes = compose["services"]["airflow"]["volumes"]
+    assert "./src:/opt/airflow/src:ro" in volumes
+    assert "./pyproject.toml:/opt/airflow/pyproject.toml:ro" in volumes

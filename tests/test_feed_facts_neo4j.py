@@ -20,8 +20,9 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -367,6 +368,50 @@ def _checks(vfb, raw_driver) -> Dict[str, Any]:
         "17x": vfb.feed_fact_shapes_verdict(rows),
         "17y": precision,
     }
+
+
+def test_17x_reads_the_types_right_while_another_query_asks_apoc_for_types(raw_driver, vfb):
+    """APOC keeps the element type of a list in a field all queries share: a query that asks for the type of a list of
+    strings beside the check made correct lists of integers defects (a few of 144,000 links on 2026-12-29)."""
+    ports = next(f for f in ff.facts_for("threatfox") if f.prop == "ports")
+    types = next(f for f in ff.facts_for("threatfox") if f.prop == "threat_types")
+    for source in ff.LIST_SOURCES:
+        for fact in ff.facts_for(source):
+            assert "apoc." not in vfb._fact_defect_expr("r.x", fact), f"{source}.{fact.prop}"
+
+    def defects(value: List[Any], fact) -> int:
+        statement = (
+            "UNWIND range(1, 200000) AS i WITH CASE WHEN i > 0 THEN $value END AS v "
+            f"RETURN sum({vfb._fact_defect_expr('v', fact)}) AS bad"
+        )
+        return _one(raw_driver, statement, {"value": value})["bad"]
+
+    stop = threading.Event()
+    failures: List[BaseException] = []
+
+    def noise(value: List[Any]) -> None:
+        try:
+            while not stop.is_set():
+                _one(
+                    raw_driver,
+                    "UNWIND range(1, 50000) AS i WITH CASE WHEN i > 0 THEN $value END AS v "
+                    "RETURN count(DISTINCT apoc.meta.cypher.type(v)) AS n",
+                    {"value": value},
+                )
+        except BaseException as exc:  # shown by the assertion below
+            failures.append(exc)
+
+    threads = [threading.Thread(target=noise, args=(value,)) for value in (["a"], [1], [1.5])]
+    for thread in threads:
+        thread.start()
+    try:
+        assert defects([443, 8080], ports) == 0 and defects(["x"], types) == 0
+        assert defects(["443"], ports) == 200000 and defects([1], types) == 200000, "a wrong type is still one"
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join()
+    assert not failures, failures
 
 
 CASES_WRITTEN = (

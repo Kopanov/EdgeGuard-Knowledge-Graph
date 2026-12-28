@@ -558,6 +558,7 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./src:/opt/airflow/src:ro
+      - ./pyproject.toml:/opt/airflow/pyproject.toml:ro   # the version `edgeguard version` and the alerts report
       - ./plugins:/opt/airflow/plugins:ro   # 2026-10: Airflow listener plugin (AIRFLOW__CORE__PLUGINS_FOLDER)
       - airflow_logs:/opt/airflow/logs
       - airflow_db:/opt/airflow

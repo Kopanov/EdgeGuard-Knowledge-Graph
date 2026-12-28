@@ -28,7 +28,7 @@ For ad-hoc identification of an arbitrary checkout, use **`edgeguard version`** 
 |----------|------|
 | `pyproject.toml` → `version` | Source of truth for `pip install` / `importlib.metadata` |
 | `edgeguard version` | Human + support: CalVer + optional `git rev-parse --short` |
-| REST / GraphQL OpenAPI `version` | `package_version()` (`src/package_meta.py`) |
+| REST / GraphQL OpenAPI `version`, REST `/health` `version` | `package_version()` (`src/package_meta.py`): the installed package, else the `pyproject.toml` beside `src/` (the API image and the Compose Airflow service carry it) |
 | `edgeguard_version` in enriched alerts | `AlertProcessor.VERSION` (`package_version()`) |
 | Git tag `vYYYY.M.D` and GitHub release | the released commit; for a past commit, a version-only commit on top of it |
 
@@ -39,10 +39,11 @@ For ad-hoc identification of an arbitrary checkout, use **`edgeguard version`** 
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — The API image and the Compose Airflow service carry `pyproject.toml`, so they report the version instead of `unknown`.
 - 2026-12-19 — Removed the example release with its pull-request numbers from the main text; the example stays in the 2026-11-07 entry.
 - 2026-11-07 — Releases are tagged `vYYYY.M.D` and published on GitHub; a past commit of `main` is released by a version-only commit on top of it (`v2026.11.6` from `ef38825`); `main` moved to `2026.11.7`.
 - 2026-10-17 — Removed the Docker image version label from "Where it appears" (no image carries one) and added the REST / GraphQL OpenAPI `version` and the `edgeguard_version` of enriched alerts; the main text describes current behavior only.
