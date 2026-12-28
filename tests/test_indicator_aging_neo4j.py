@@ -537,7 +537,9 @@ def test_an_enriched_indicator_ages_like_a_managed_one(client, raw_driver):
         _write(client, _attr(value, uuid, now - timedelta(days=2), now - timedelta(days=400)))
     managed, enriched = _aging(raw_driver, "203.0.113.30"), _aging(raw_driver, "203.0.113.31")
     assert managed == enriched and managed["aging_tier"] == 3 and managed["active"] is True
-    assert _props(raw_driver, "Indicator", "value", "203.0.113.31")["edgeguard_enriched"] is True
+    assert (
+        _props(raw_driver, "Indicator", "value", "203.0.113.31")["edgeguard_enriched"] is False
+    )  # until a sync judged it
     enrichment_jobs.decay_ioc_confidence(client, as_of=now + timedelta(days=400))
     managed, enriched = _aging(raw_driver, "203.0.113.30"), _aging(raw_driver, "203.0.113.31")
     assert managed == enriched and (managed["active"], managed["retired_by"]) == (False, "decay")

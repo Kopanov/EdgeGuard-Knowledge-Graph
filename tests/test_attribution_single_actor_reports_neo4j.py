@@ -238,7 +238,7 @@ def test_an_actor_left_without_a_source_does_not_make_a_pulse_name_several(clien
         "q2": (removed, "link_facts: ['{}']"),  # a curated claim alone is no record
         "q3": ("a.sourced_removed_at = datetime()", None),  # a partner's node
         "q4": (removed, "record_tlps: [$entry]"),
-        "q5": (removed, "source_refs: ['misp:1']"),  # an edge from before the record lists
+        "q5": (removed, "edgeguard_managed: true, source_refs: ['misp:1']"),  # an edge from before the record lists
         "q6": ("a.edgeguard_managed = true", None),
         "q7": ("a.edgeguard_enriched = true, a.sourced_removed_at = datetime()", None),  # a partner's node too
         "q8": (removed + ", a.name = 'storm-2697'", None),  # an alias of an actor the graph has

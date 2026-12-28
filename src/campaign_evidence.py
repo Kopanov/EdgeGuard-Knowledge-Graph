@@ -84,7 +84,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import indicator_seen_dates
 from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
-from link_tlp import CURATED_SOURCES, node_servable  # noqa: F401  CURATED_SOURCES: re-exported
+from link_tlp import CURATED_SOURCES  # noqa: F401  re-exported
 from relationship_provenance import capped_event_ids, entry_key, entry_level, level_rank, record_entry_rank
 from report_records import PUBLIC_TLP, TLP_LEVELS, TLP_RANK
 
@@ -297,9 +297,10 @@ def actor_aliases(actor: str) -> str:
 
 
 def _of_actor(actor: str, prop: str) -> str:
-    """Cypher list: ``prop`` of ``actor``; empty for one of another system's that EdgeGuard may not serve (2026-12-27):
-    it can still hold what a restricted or removed record gave."""
-    return f"CASE WHEN {node_servable(actor)} THEN coalesce({actor}.{prop}, []) ELSE [] END"
+    """Cypher list: ``prop`` of ``actor``; empty for one of another system's that EdgeGuard had records of and none is
+    open (``edgeguard_enriched`` false; 2026-12-27): it can still hold what a restricted or removed record gave. What an
+    actor EdgeGuard never had a record of holds is its creator's."""
+    return f"CASE WHEN coalesce({actor}.edgeguard_enriched, true) THEN coalesce({actor}.{prop}, []) ELSE [] END"
 
 
 def indicator_joins(indicator: str, malware: str, links: str, shared: str = SHARED, level: str = str(OPEN_RANK)) -> str:

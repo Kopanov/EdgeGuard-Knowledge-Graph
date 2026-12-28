@@ -626,8 +626,8 @@ def test_an_inactive_campaign_follows_its_actor_s_feeds_and_names(client, raw_dr
 
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])
-@pytest.mark.parametrize("mark, taken", [(True, True), (False, False), (None, False)])
-def test_a_campaign_takes_nothing_of_an_actor_edgeguard_may_not_serve(
+@pytest.mark.parametrize("mark, taken", [(True, True), (False, False), (None, True)])
+def test_a_campaign_takes_nothing_of_an_actor_whose_records_are_all_closed_or_gone(
     client,  # noqa: F811
     raw_driver,  # noqa: F811
     monkeypatch,
@@ -636,7 +636,8 @@ def test_a_campaign_takes_nothing_of_an_actor_edgeguard_may_not_serve(
     active,
 ):
     """An actor another system created, open by its creator's level, still holds the names a removed record gave. Its
-    campaign rests on open links and is served, but shows the actor's names only while a record of the actor is open."""
+    campaign rests on open links and is served, but shows the actor's names only while a record of the actor is open. Those
+    of an actor EdgeGuard never had a record of (no mark) are its creator's."""
     g = Graph()
     actor, fam = g.node("ThreatActor", "actor", tags=[OTX], aliases=["one", "two"]), g.node("Malware", "fam")
     g.link(fam, "ATTRIBUTED_TO", actor, refs=["threatfox:1"])
