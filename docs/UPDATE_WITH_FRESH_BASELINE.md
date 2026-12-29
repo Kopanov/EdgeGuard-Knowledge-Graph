@@ -96,7 +96,7 @@ With the monitoring stack, load the new alert rules. The two numbers must be equ
 
 ```bash
 docker restart edgeguard_prometheus && sleep 20
-curl -s http://127.0.0.1:9090/api/v1/rules | jq '[.data.groups[].rules[] | select(.type=="alerting")] | length'; grep -c 'alert:' prometheus/alerts.yml
+curl -s http://127.0.0.1:9090/api/v1/rules | python3 -c 'import json, sys; print(sum(r["type"] == "alerting" for g in json.load(sys.stdin)["data"]["groups"] for r in g["rules"]))'; grep -c 'alert:' prometheus/alerts.yml
 ```
 
 ## 6. Check before the wipe
