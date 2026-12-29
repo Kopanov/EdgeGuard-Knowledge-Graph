@@ -8,8 +8,10 @@ run newest first) were never pushed, and the retry ended in success.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
+import weakref
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -23,6 +25,7 @@ os.environ.setdefault("MISP_API_KEY", "test-key-nvd-retry")
 
 from nvd_pages import one_page  # noqa: E402
 
+import baseline_checkpoint  # noqa: E402
 from collectors import nvd_collector as nc  # noqa: E402
 
 
@@ -137,3 +140,136 @@ def test_a_retry_after_a_window_abort_pushes_every_window(monkeypatch, caplog):
     assert status.get("success") is True
     expected = {f"CVE-W-{nc._to_nvd_pub_iso(start)[:19]}" for start, _end in windows}
     assert set(second.pushed) == expected, "the retry pushes the windows read before the failure too"
+
+
+# --------------------------------------------------------------------------- a baseline that stops during its push
+class _Killed(BaseException):
+    """What the end of the process looks like to the collector: no ``except Exception`` runs."""
+
+
+class _Record(dict):
+    """An NVD record a weak reference can follow (a plain dict cannot be followed)."""
+
+    __slots__ = ("__weakref__",)
+
+
+class _Baselines:
+    """Baselines on the real checkpoint file, one after the other, on a clock the test moves."""
+
+    def __init__(self, monkeypatch):
+        self.now = nc._utc_now()
+        self.raw: list = []
+        self.per_window = 4
+        monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
+        monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+        monkeypatch.setattr(nc.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(nc, "_utc_now", lambda: self.now)
+        clock = MagicMock(wraps=baseline_checkpoint.datetime)
+        clock.now.side_effect = lambda *_a: self.now
+        monkeypatch.setattr(baseline_checkpoint, "datetime", clock)
+        monkeypatch.setattr(nc.NVDCollector, "_fetch_cves_page", one_page(self._page))
+        monkeypatch.setattr(nc.NVDCollector, "check_service_available", lambda _self: True)
+
+    def _page(self, _collector, start, _end, _index, _limit, _extra):
+        found = [
+            _Record(cve={"id": f"CVE-{start[:10]}-{n}", "published": start[:-1], "lastModified": start[:-1]})
+            for n in range(self.per_window)
+        ]
+        self.raw.extend(weakref.ref(r) for r in found)
+        return found
+
+    def run(self, push):
+        writer = MagicMock()
+        writer.push_items.side_effect = push
+        return nc.NVDCollector(misp_writer=writer).collect(baseline=True, baseline_days=365)
+
+    def killed(self):
+        with pytest.raises(_Killed):
+            self.run(MagicMock(side_effect=_Killed))
+
+    def later(self, **delta):
+        self.now += nc.timedelta(**delta)
+        return self.now
+
+
+def _checkpoint():
+    return baseline_checkpoint.get_source_checkpoint("nvd")
+
+
+def _stored(items, **_kw):
+    return len(items), 0
+
+
+@pytest.mark.parametrize("retries_killed", [1, 2])
+def test_after_a_push_that_stopped_the_cursor_starts_at_the_first_attempt(monkeypatch, caplog, retries_killed):
+    """2026-12-29: the checkpoint said ``completed`` before the push. The retry took its own start for the cursor, and
+    a CVE the first attempt had stored kept its old data when NVD changed it between the two attempts."""
+    baselines = _Baselines(monkeypatch)
+    first = baselines.now
+    for _ in range(retries_killed):
+        baselines.killed()
+        assert _checkpoint()["completed"] is False and "incremental" not in _checkpoint()
+        baselines.later(minutes=40)
+    with caplog.at_level("INFO"):
+        assert baselines.run(_stored)["success"] is True
+    assert _checkpoint()["incremental"] == {nc.NVD_CURSOR_KEY: first.isoformat()}
+    assert _checkpoint()["completed"] is True and "nvd_window_idx" not in _checkpoint()
+    assert "An earlier attempt did not finish" in caplog.text
+
+
+def test_completed_without_a_cursor_is_a_push_that_stopped(monkeypatch):
+    """The versions until 2026-12-29 wrote ``completed`` before the push; their entry has no cursor. A baseline of the
+    new version after it starts the cursor at the first attempt as well."""
+    baselines = _Baselines(monkeypatch)
+    first = baselines.now
+    baselines.killed()
+    baseline_checkpoint.update_source_checkpoint("nvd", completed=True)
+    baselines.later(hours=20)
+    baselines.killed()
+    assert _checkpoint()["completed"] is False and _checkpoint()["started_at"] == first.isoformat()
+    assert baselines.run(_stored)["success"] is True
+    assert _checkpoint()["incremental"] == {nc.NVD_CURSOR_KEY: first.isoformat()}
+
+
+def test_a_baseline_without_a_push_leaves_the_checkpoint_open(monkeypatch):
+    """``push_to_misp=False`` stores nothing, so it does not finish the baseline whose push stopped before it."""
+    baselines = _Baselines(monkeypatch)
+    first = baselines.now
+    baselines.killed()
+    baselines.later(hours=10)
+    items = nc.NVDCollector(misp_writer=MagicMock()).collect(baseline=True, baseline_days=365, push_to_misp=False)
+    assert len(items) > baselines.per_window
+    assert _checkpoint()["completed"] is False and _checkpoint()["started_at"] == first.isoformat()
+
+
+def test_a_later_baseline_does_not_start_at_the_one_before(monkeypatch):
+    """A new baseline after a completed one: its own start counts, also for the retry after its push stopped."""
+    baselines = _Baselines(monkeypatch)
+    assert baselines.run(_stored)["success"] is True
+    baseline_checkpoint.update_source_incremental("nvd", other_state="kept")
+    entry = dict(_checkpoint()["incremental"])
+    second = baselines.later(days=90)
+    baselines.killed()
+    assert _checkpoint()["completed"] is False and _checkpoint()["started_at"] == second.isoformat()
+    assert _checkpoint()["incremental"] == entry, "the state of the incremental runs stays"
+
+
+def test_a_push_with_failures_does_not_complete_the_baseline(monkeypatch):
+    baselines = _Baselines(monkeypatch)
+    baselines.run(lambda items, **_kw: (len(items) - 1, 1))
+    assert _checkpoint()["completed"] is False and "incremental" not in _checkpoint()
+
+
+def test_the_raw_records_are_gone_when_the_push_starts(monkeypatch):
+    """2026-12-29: 181,470 raw records stayed in memory during the push, 2.7 GB of about 4 GB, and the Airflow
+    container was killed at its limit. Only the last page may still be held."""
+    baselines = _Baselines(monkeypatch)
+    alive = []
+
+    def push(items, **_kw):
+        gc.collect()
+        alive.append(sum(ref() is not None for ref in baselines.raw))
+        return len(items), 0
+
+    assert baselines.run(push)["success"] is True
+    assert len(baselines.raw) > 2 * baselines.per_window and alive[0] <= baselines.per_window

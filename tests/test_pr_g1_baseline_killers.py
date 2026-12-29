@@ -113,31 +113,9 @@ class TestNoneTypeSlicingInErrorHandlers:
 class TestNvdCheckpointPageMath:
     """The page number in the NVD checkpoint of a baseline."""
 
-    @pytest.fixture(scope="class")
-    def source(self) -> str:
-        return (REPO_ROOT / "src" / "collectors" / "nvd_collector.py").read_text()
-
-    def test_counter_seeds_from_current_page_not_page(self, source: str) -> None:
-        """Bugbot round-1 catch: ``update_source_checkpoint`` persists
-        the ``page=`` kwarg under ``entry["current_page"]``
-        (``baseline_checkpoint.py:135``) — NOT under ``"page"``. The
-        seed MUST read ``current_page`` so resume actually recovers
-        the counter; reading ``"page"`` would always return 0 and the
-        counter would restart from scratch on every run."""
-        assert 'checkpoint.get("current_page")' in source, (
-            "seed must read the ``current_page`` key the writer stores, "
-            "not the legacy ``page`` key which always returns 0"
-        )
-        # And the old broken expression must be gone.
-        assert 'int(checkpoint.get("page", 0) or 0)' not in source, (
-            'the original broken seed pinned ``.get("page", 0)`` which '
-            "always returned 0 because the writer persists under "
-            "``current_page`` — Bugbot caught this; don't let it regress"
-        )
-
     @pytest.mark.parametrize("earlier", [None, "interrupted", "completed"])
     def test_the_page_shown_counts_the_requests_of_this_attempt(self, earlier, monkeypatch) -> None:
-        """``edgeguard baseline status`` shows the page. Every attempt reads all windows again, so the count starts
+        """``edgeguard checkpoint status`` shows the page. Every attempt reads all windows again, so the count starts
         again as well; carried over from an earlier attempt or computed from the window number, it tells the
         operator nothing about how far the run is."""
         from nvd_pages import one_page

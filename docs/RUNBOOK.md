@@ -1256,9 +1256,11 @@ again. The `baseline_in_progress.lock` sentinel is held by the DAG
    (also the Slack receiver `team-platform`, `#edgeguard-platform`), and
    once with neither `severity` nor `component` (the `default` e-mail
    receiver, `admin@edgeguard.local`).
-6. **Worker RAM sized.** NVD baseline holds ~1-2 GB of CVE dicts in
-   memory (a known limit). Ensure the `airflow`
-   container has ≥ 4 GB RAM: `docker inspect edgeguard_airflow | grep -i mem`.
+6. **Memory of the `airflow` container.** `AIRFLOW_MEMORY_LIMIT` (default
+   `12g`) covers the NVD baseline and the sync; what they need is in
+   [MEMORY_TUNING.md § 730-day baseline profile](MEMORY_TUNING.md#730-day-baseline-profile).
+   The limit in force, in bytes:
+   `docker inspect edgeguard_airflow --format '{{.HostConfig.Memory}}'`.
 7. **Kill-switches staged.** Decide in advance what signal would make
    you set each:
    - `EDGEGUARD_DISABLE_MERGE_COUNTER_INSPECTION=1` → if `_record_batch_counters` raises persistently in logs.
@@ -1931,10 +1933,11 @@ MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with i
 
 ---
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — Before a baseline: the memory of the `airflow` container is checked against [MEMORY_TUNING.md](MEMORY_TUNING.md); the text named 4 GB, less than the NVD baseline used then.
 - 2026-12-27 — A partner's node whose last record is gone is not served until it has an open one again (`edgeguard_enriched = false`).
 - 2026-12-27 — A failed batch's line gives the number of nodes first and the error last, with its code or place.
 - 2026-12-27 — Log lines name a record by its MISP attribute, node or report id and a database error by its class and code: the failure lines of the CVE and single-item writes, `[META]`, the KEV removals, the `[REPORTS]` cap line, the `[ACTOR-NAMES]` lines of restricted pulses, and `[PARTIAL]`, which gives the exception class where the server's text may quote a value.
