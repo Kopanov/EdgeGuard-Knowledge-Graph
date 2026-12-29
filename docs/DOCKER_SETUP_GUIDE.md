@@ -172,6 +172,8 @@ Wait for healthchecks (often **~60s** for Neo4j/Airflow), then:
 docker compose ps
 ```
 
+**Stopping.** `docker compose stop`, `down` and an update give Neo4j up to 5 minutes and Airflow's database up to 1 minute to shut down (`stop_grace_period` in `docker-compose.yml`). These are upper limits: a stop ends as soon as the server has written its last checkpoint. Do not shorten it with `-t`: a killed Neo4j has to recover at its next start, and a dump taken before that can fail.
+
 ---
 
 ## 5. MISP (you provide the instance)
@@ -285,10 +287,11 @@ docker exec misp_misp_1 php -i | grep "Scan this dir"
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — Neo4j and Airflow's metadata database get time to shut down (`stop_grace_period`).
 - 2026-12-24 — Airflow image 3.3.2 → 3.4.1.
 - 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events and the retry of the events that failed.
 - 2026-11-03 — MISP performance tuning, retry backoff: a push batch has three retries (10, 20 and 40 s; it had four), the event lookups four, and a push stops once MISP has kept failing for `EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`.
