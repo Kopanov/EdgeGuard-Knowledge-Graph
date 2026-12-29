@@ -656,7 +656,7 @@ Or use Airflow **Variables** only: `BASELINE_DAYS` = **`7`**, `BASELINE_COLLECTI
 
 After Tier1 succeeds, remove env overrides or restore Variables for production.
 
-**NVD resume:** Baseline NVD writes checkpoints under **`get_source_checkpoint("nvd")`** — a new run can resume windows; see `src/collectors/nvd_collector.py` and `baseline_checkpoint` usage.
+**NVD retry:** every attempt of the NVD baseline reads all publication windows again and adds the CVEs MISP does not hold yet. The checkpoint (`edgeguard checkpoint status`) shows how far the attempt is; `completed` is written once the push has succeeded. Until then it keeps the start of the first attempt, where the incremental cursor starts after the baseline ([COLLECTORS.md](COLLECTORS.md)).
 
 ### DAG Not Running
 1. Check that the scheduler is healthy: `edgeguard dag status` names a scheduler that is not healthy and exits 1 ([Scheduler or triggerer stopped](#scheduler-or-triggerer-stopped))
@@ -757,10 +757,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — The NVD baseline's checkpoint says `completed` after the push, not before it; the note on its retry says that every attempt reads all windows.
 - 2026-12-27 — ThreatFox: at most 30,000 IOCs per run (was 10,000).
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-25 — The collector name `virustotal_enrich` is gone with the older VirusTotal module; `EDGEGUARD_COLLECT_SOURCES` still reads it, as `virustotal`, with a warning.

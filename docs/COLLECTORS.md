@@ -411,7 +411,7 @@ NVD 2.0 requires **`pubStartDate` and `pubEndDate` together**; each window **≤
   - What keeps it, as a failure: an addition MISP does not hold after that check, an edit MISP's answer does not confirm, or an incomplete read. The next run then reads the same changes again; CVEs already written compare as unchanged.
   - A run in which NVD gave no record at all, and no failure, leaves the cursor where it is and succeeds; once the window reaches seven days it is an incomplete read.
   - A cursor kept by any of these failures fails the task, also when the run's writes clear `EDGEGUARD_MISP_MIN_SUCCESS_RATE`. The error names the CVEs not written (the first 20; `not_written` in the run's status lists up to 100). A write that fails on every run keeps the cursor until its cause is fixed, and the window grows meanwhile.
-  - A baseline whose push succeeded stores its start time as the cursor when none is stored; on a resume, the start of the interrupted attempt. A wipe clears it.
+  - A baseline whose push succeeded stores its start time as the cursor when none is stored; after interrupted attempts, the start of the first one, also when it stopped during its push: the CVEs it stored are not written again by the retry, so what NVD changed in them since is read from there. A wipe clears it.
 - **NVD outage.** NVD not serving the window after the retries raises `NvdIncrementalUnavailable`, a transient error: the DAG task is skipped with an alert. Nothing is written and the cursor stays.
 - **Volume (measured 2026-10-14).**
   - CVEs with any change per 8-hour interval: median 398, p90 1,483, maximum 2,516, so one to three requests. A request takes about 20 s per 2,000 records without a key, about 12 s with one.
@@ -1547,10 +1547,11 @@ Should show populated source-reported timestamps if your upstream provides them.
 
 ---
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — NVD baseline: the raw records are dropped page by page (1.5 GB instead of 4.0 GB for 181,470 CVEs when the push starts), and the cursor starts at the first attempt also when that attempt stopped during its push.
 - 2026-12-27 — `EDGEGUARD_THREATFOX_MAX_PER_RUN` default 30,000 (was 10,000): the 7-day window has held 11,783 to 18,544 IOCs since November, so a baseline left out up to 46 % of it. Daily runs missed nothing.
 - 2026-12-27 — An abuse.ch export the server breaks off is read on from where it stopped. The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
 - 2026-12-27 — Log lines name a value, a name or a CVE of an open record only (`[SKIP]`, `[UNCONFIRMED]`, `[ACTOR-NAMES]`); KEV removals are named by MISP attribute.

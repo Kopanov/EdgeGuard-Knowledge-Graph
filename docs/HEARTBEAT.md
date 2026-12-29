@@ -25,7 +25,7 @@ docker exec edgeguard_airflow airflow config get-value scheduler task_instance_h
 
 Distinguish these in logs: OOM often appears in **Docker / k8s** events; zombies appear in **Airflow scheduler** logs.
 
-**Docker Compose — Airflow container memory:** `docker-compose.yml` sets **`deploy.resources.limits.memory: ${AIRFLOW_MEMORY_LIMIT:-12g}`** on **`airflow`**. Large MISP events (100K+ attributes) are sized at **8-12GB**: the sync holds an event's attribute list in memory. Events with up to **`EDGEGUARD_MISP_PAGED_FETCH_ABOVE`** attributes (default **20000**) are fetched whole (`/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters; PyMISP `get_event` and REST `/events/<id>` when MISP refuses it), larger ones as `/events/restSearch` metadata plus `/attributes/restSearch` pages of 5000 joined into one list; the list is then parsed and written to Neo4j in pages of 5000. **-9** with free host RAM usually means the **container** cgroup limit — check **`docker inspect … OOMKilled`**, **`docker stats`**, and [SETUP_GUIDE.md](SETUP_GUIDE.md) § troubleshooting.
+**Docker Compose — Airflow container memory:** `docker-compose.yml` sets **`deploy.resources.limits.memory: ${AIRFLOW_MEMORY_LIMIT:-12g}`** on **`airflow`**. Large MISP events (100K+ attributes) are sized at **8-12GB**: the sync holds an event's attribute list in memory. Events with up to **`EDGEGUARD_MISP_PAGED_FETCH_ABOVE`** attributes (default **20000**) are fetched whole (`/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters; PyMISP `get_event` and REST `/events/<id>` when MISP refuses it), larger ones as `/events/restSearch` metadata plus `/attributes/restSearch` pages of 5000 joined into one list; the list is then parsed and written to Neo4j in pages of 5000. A collector holds the finished items of its run until they are in MISP (`collect_nvd`: up to about 2.8 GB for a 730-day baseline). **-9** with free host RAM usually means the **container** cgroup limit — check **`docker inspect … OOMKilled`**, **`docker stats`**, and [SETUP_GUIDE.md](SETUP_GUIDE.md) § troubleshooting.
 
 ## MISP → Neo4j–specific notes
 
@@ -39,10 +39,11 @@ Distinguish these in logs: OOM often appears in **Docker / k8s** events; zombies
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — What a collector holds in memory: up to about 2.8 GB for the NVD baseline of 730 days.
 - 2026-12-24 — Airflow 3.4.1; the supervisor's own limit, `[workers] max_failed_heartbeats` (its default was 3 before Airflow 3.4).
 - 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-11-08 — Airflow container memory: an event fetched whole is read as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event` with a REST fallback).

@@ -64,44 +64,37 @@ class TestNvdBaselineIgnoresRunLevelLimit:
     ``limit`` (it would truncate the full windowed collection) and
     emit a WARNING so the operator can see the leak."""
 
-    @pytest.fixture(scope="class")
-    def source(self) -> str:
-        return (SRC / "collectors" / "nvd_collector.py").read_text()
+    @pytest.mark.parametrize("push", [True, False], ids=["pushed", "returned"])
+    def test_the_limit_does_not_cut_the_baseline(self, push, monkeypatch, caplog) -> None:
+        """A run-level limit of 1 (``EDGEGUARD_BASELINE_COLLECTION_LIMIT``, copied from an incremental configuration)
+        once cut the whole period to the first CVEs without a word."""
+        from nvd_pages import one_page
 
-    def test_baseline_path_does_not_truncate_all_cves_by_limit(self, source: str) -> None:
-        """The old ``vulnerabilities = all_cves if limit is None else
-        all_cves[:limit]`` silently truncated a 730-day windowed
-        collection to e.g. 200 CVEs when an operator set
-        ``EDGEGUARD_BASELINE_COLLECTION_LIMIT=200`` (copy-pasted from
-        their incremental config). The fix unconditionally returns
-        the full ``all_cves`` in baseline."""
-        # Negative pin: the buggy form with ``[:limit]`` must not
-        # reappear on the accumulation boundary.
-        assert "vulnerabilities = all_cves if limit is None else all_cves[:limit]" not in source, (
-            "Regression: the pre-PR-M1 form silently truncated baseline CVEs to the "
-            "run-level limit. Baseline must ignore limit entirely and return all_cves."
-        )
-        # Positive pin: the new unconditional form is present.
-        assert "vulnerabilities = all_cves\n" in source, (
-            "Baseline must assign ``vulnerabilities = all_cves`` (no slice) so the "
-            "full windowed collection reaches the processing loop."
-        )
+        from collectors import nvd_collector as nc
 
-    def test_baseline_to_process_respects_baseline_branch(self, source: str) -> None:
-        """The ``to_process = vulnerabilities if limit is None else
-        vulnerabilities[:limit]`` slice on the processing side has the
-        same leak surface. In baseline the slice MUST be bypassed."""
-        assert "to_process = vulnerabilities if (baseline or limit is None) else vulnerabilities[:limit]" in source, (
-            "to_process gate must include the baseline branch so the run-level "
-            "limit does not truncate the processing loop either"
-        )
+        def record(_self, start, _end, _index, _limit, _extra):
+            return [
+                {"cve": {"id": f"CVE-W{n}-{start[:10]}", "published": start[:-1], "lastModified": start[:-1]}}
+                for n in range(3)
+            ]
 
-    def test_baseline_emits_warning_when_limit_is_set(self, source: str) -> None:
-        """Observability: operators must see a WARNING explaining that
-        their ``limit`` env has been ignored."""
-        assert "NVD baseline: ignoring run-level limit=%d" in source, (
-            "WARNING log must name the exact limit value and explain that baseline ignored it"
-        )
+        monkeypatch.setenv("EDGEGUARD_NVD_BASELINE_KEV_SWEEP", "false")
+        monkeypatch.delenv("EDGEGUARD_NVD_EXTRA_CVE_IDS", raising=False)
+        monkeypatch.setattr(nc.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(nc.NVDCollector, "_fetch_cves_page", one_page(record))
+        monkeypatch.setattr(nc.NVDCollector, "check_service_available", lambda _self: True)
+        writer = MagicMock()
+        writer.push_items.side_effect = lambda items, **_kw: (len(items), 0)
+        now = nc._utc_now()
+        windows = len(list(nc.iter_nvd_published_windows(now - nc.timedelta(days=365), now)))
+        with caplog.at_level(logging.WARNING):
+            result = nc.NVDCollector(misp_writer=writer).collect(
+                limit=1, baseline=True, baseline_days=365, push_to_misp=push
+            )
+        items = writer.push_items.call_args.args[0] if push else result
+        assert windows > 1 and len(items) == 3 * windows
+        # The operator sees which value had no effect.
+        assert "NVD baseline: ignoring run-level limit=1" in caplog.text
 
 
 # ===========================================================================

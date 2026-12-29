@@ -135,7 +135,7 @@ def save_checkpoint(data: dict) -> None:
     ENOSPC / permission / disk-failure event during a 730-day
     baseline drift the in-memory counter away from the on-disk state
     — operators would see the collector "advancing" in logs while
-    ``edgeguard baseline status`` showed hours-old numbers, and on
+    ``edgeguard checkpoint status`` showed hours-old numbers, and on
     restart the resume would redo enormous chunks.
 
     Callers (``update_source_checkpoint`` and, transitively, every
@@ -223,8 +223,9 @@ def update_source_checkpoint(
     page: int = None,
     items_collected: int = None,
     last_timestamp: str = None,
-    completed: bool = False,
+    completed: bool | None = None,
     extra: dict = None,
+    restart: bool = False,
 ) -> None:
     """Update checkpoint for a specific source (load → modify → atomic-save).
 
@@ -233,6 +234,11 @@ def update_source_checkpoint(
 
     *extra* merges arbitrary fields into the source entry (e.g. NVD multi-window resume:
     ``nvd_window_idx``, ``nvd_start_index``).
+
+    *completed*: ``None`` leaves what the entry says; ``False`` opens it again and keeps ``started_at``.
+
+    *restart*: a new baseline of the source begins, so everything an earlier one left in the entry goes
+    except the incremental state. ``started_at`` is the time of the first update of a baseline.
     """
     lock_path = _checkpoint_lock_path()
     # PR-N5 B5: atomic create-or-open (see _atomic_acquire_lock_fd
@@ -242,9 +248,11 @@ def update_source_checkpoint(
         fcntl.flock(fd, fcntl.LOCK_EX)
         checkpoints = load_checkpoint()
 
-        # Also for an entry that holds only incremental state: a resumed NVD baseline starts its cursor at
-        # ``started_at``, and without it at the resume, which skipped what NVD changed in between.
+        # ``started_at`` also for an entry that holds only incremental state: the retry of an NVD baseline
+        # that stopped during its push starts the incremental cursor there.
         entry = checkpoints.setdefault(source, {})
+        if restart:
+            entry = checkpoints[source] = {k: v for k, v in entry.items() if k == "incremental"}
         entry.setdefault("started_at", datetime.now(timezone.utc).isoformat())
         entry.setdefault("pages", [])
         entry.setdefault("items_collected", 0)
@@ -269,6 +277,9 @@ def update_source_checkpoint(
             entry["completed_at"] = datetime.now(timezone.utc).isoformat()
             entry.pop("nvd_window_idx", None)
             entry.pop("nvd_start_index", None)
+        elif completed is False:
+            entry["completed"] = False
+            entry.pop("completed_at", None)
 
         entry["updated_at"] = datetime.now(timezone.utc).isoformat()
         save_checkpoint(checkpoints)

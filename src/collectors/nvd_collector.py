@@ -1688,7 +1688,10 @@ class NVDCollector:
         try:
             if baseline:
                 logger.info(f"Baseline mode: Collecting NVD CVEs from the last {baseline_days} days...")
-                all_cves: List[Dict] = []
+                # Finished items, each made when its page is read. 2026-12-29: the raw records of all windows were
+                # kept until the push ended, about 2.7 GB of the 4 GB a 730-day baseline (181,470 CVEs) took, and
+                # a container with a 6 GB limit was killed during the push.
+                processed: List[Dict] = []
                 seen_cve_ids: set = set()
 
                 pub_overall_end = _utc_now()
@@ -1710,62 +1713,34 @@ class NVDCollector:
                 # ``_seed_incremental_cursor``): when this collection began or, on a resume,
                 # when the interrupted one began, since its records were read then.
                 cursor_floor = pub_overall_end
-                if not checkpoint.get("completed"):
+                # A baseline is finished when its push ended without failures: that writes ``completed`` and
+                # stores the cursor. 2026-12-29: ``completed`` was written before the push, so the retry of a
+                # baseline that stopped during its push took its own start: the CVEs the first attempt had
+                # stored are not written again, and what NVD changed in them between the two attempts was
+                # read by no run. ``completed`` without a cursor is what that version left.
+                finished = bool(
+                    checkpoint.get("completed") and (checkpoint.get("incremental") or {}).get(NVD_CURSOR_KEY)
+                )
+                if not finished:
                     _started = _parse_nvd_time(checkpoint.get("started_at"))
                     if _started is not None and _started < cursor_floor:
                         cursor_floor = _started
                 start_wi = 0
                 resume_index = 0
-                # PR-G1 Bug Hunter audit (HIGH): the old ``page`` formula was
-                # ``wi * 5000 + (idx // batch_size) + 1`` with ``batch_size =
-                # 2000`` — the hard-coded ``5000`` multiplier made the page
-                # counter jump from e.g. ~60 (end of window 0) to 5001
-                # (start of window 1), so ``edgeguard baseline status``
-                # reported meaningless pages. Replace with a monotonic
-                # per-API-call batch counter. ``page`` is display-only —
-                # resume uses ``nvd_window_idx`` + ``nvd_start_index`` — so
-                # seeding the counter from the checkpoint keeps the display
-                # approximately correct across restarts without affecting
-                # resume correctness.
-                #
-                # PR-G1 Bugbot round-1 (Medium): ``update_source_checkpoint``
-                # persists the ``page`` kwarg under ``entry["current_page"]``
-                # (``baseline_checkpoint.py:135``) — NOT under ``"page"``. The
-                # original seed expression ``checkpoint.get("page", 0)`` would
-                # always return 0, so the counter never actually recovered on
-                # resume. Read ``current_page`` to match the writer, and fall
-                # back to ``max(pages)`` for extra robustness if the schema
-                # ever diverges.
-                #
-                # PR-G1 Bugbot round-2 (Low): a fresh baseline run AFTER a
-                # previously-completed one must start the counter at 0, not
-                # at the prior run's final value. The resume-detection
-                # branch below is skipped when ``completed=True``, so we
-                # have to reset explicitly here.  The old formula naturally
-                # reset because it recomputed from loop variables; the
-                # monotonic counter needs the operator-facing invariant
-                # made explicit.
-                if checkpoint.get("completed"):
-                    total_batches_done = 0
-                else:
-                    total_batches_done = int(
-                        checkpoint.get("current_page")
-                        or (max(checkpoint.get("pages") or [0]) if checkpoint.get("pages") else 0)
-                        or 0
-                    )
                 # 2026-10: every attempt reads all windows. The records of the windows read are pushed
                 # to MISP only after the last window, so an attempt that resumed at the window where
                 # an earlier one stopped would push only the windows from there on; the windows run
                 # newest first, and the newest CVEs never reached MISP while the attempt ended in
-                # success. The checkpoint position stays for ``edgeguard baseline status``.
-                if not checkpoint.get("completed") and checkpoint.get("nvd_window_idx") is not None:
+                # success. The checkpoint position is for ``edgeguard checkpoint status``, and the page
+                # it shows counts the requests of this attempt.
+                total_batches_done = 0
+                if not finished and checkpoint.get("started_at"):
                     logger.info(
-                        "  An earlier attempt stopped at window %s/%s; its records were not pushed, so this "
-                        "attempt reads every window again",
-                        int(checkpoint["nvd_window_idx"]) + 1,
-                        len(windows),
+                        "  An earlier attempt did not finish; this one reads every window again and adds the CVEs "
+                        "MISP does not hold"
                     )
-                    total_batches_done = 0
+                # The start of this baseline, before the first request: a retry reads it above.
+                update_source_checkpoint("nvd", restart=finished, completed=False)
 
                 # PR-N17 Fix #2 (BLOCK, 2026-04-22): track whether any
                 # window aborted due to fetch error so the operator
@@ -1861,7 +1836,7 @@ class NVDCollector:
                             update_source_checkpoint(
                                 "nvd",
                                 page=total_batches_done,
-                                items_collected=len(all_cves),
+                                items_collected=len(processed),
                                 extra={"nvd_window_idx": wi, "nvd_start_index": idx},
                             )
                             break  # stop the inner while loop for this window
@@ -1875,17 +1850,17 @@ class NVDCollector:
                                 if cid in seen_cve_ids:
                                     continue
                                 seen_cve_ids.add(cid)
-                            all_cves.append(v)
+                            processed.append(self._vulnerability_item(v))
                         logger.info(
                             f"  Window {wi + 1}/{len(windows)} @ startIndex {idx}: {len(cves)} CVEs "
-                            f"(unique CVE rows: {len(all_cves)})"
+                            f"(unique CVE rows: {len(processed)})"
                         )
                         next_idx = idx + len(cves)
                         total_batches_done += 1
                         update_source_checkpoint(
                             "nvd",
                             page=total_batches_done,
-                            items_collected=len(all_cves),
+                            items_collected=len(processed),
                             extra={"nvd_window_idx": wi, "nvd_start_index": next_idx},
                         )
                         if next_idx >= window_total:
@@ -1901,7 +1876,7 @@ class NVDCollector:
                     if not window_aborted:
                         update_source_checkpoint(
                             "nvd",
-                            items_collected=len(all_cves),
+                            items_collected=len(processed),
                             extra={"nvd_window_idx": wi + 1, "nvd_start_index": 0},
                         )
                     else:
@@ -1944,23 +1919,9 @@ class NVDCollector:
                         f"[NVD-WINDOW-ABORT] line above."
                     )
 
-                # PR-M1 §7-H3: defensive guard against a run-level ``limit``
-                # leaking from an incremental-style config into the baseline
-                # path. The NVD baseline iterates 120-day windows across
-                # ``baseline_days`` (default 365, often 730 in production),
-                # accumulating potentially millions of CVEs in ``all_cves``.
-                # The previous line ``all_cves if limit is None else all_cves[:limit]``
-                # would silently truncate the entire accumulation to a
-                # small number if an operator had set (e.g.)
-                # ``EDGEGUARD_BASELINE_COLLECTION_LIMIT=200`` — we've seen
-                # this copy-pasted from incremental configs. In baseline
-                # mode the run-level ``limit`` is the wrong ceiling; the
-                # correct per-baseline cap is a separate concept.
-                #
-                # New behaviour: in baseline we IGNORE ``limit`` and return
-                # the full windowed collection, emitting a WARNING if a
-                # non-None ``limit`` was supplied so the operator can see
-                # that their env value had no effect and remove it.
+                # A run-level ``limit`` (``EDGEGUARD_BASELINE_COLLECTION_LIMIT``, often copied from an
+                # incremental configuration) does not cut the baseline: it would silently keep the first
+                # few CVEs of the whole period.
                 if limit is not None:
                     logger.warning(
                         "NVD baseline: ignoring run-level limit=%d — it would truncate "
@@ -1971,7 +1932,7 @@ class NVDCollector:
                         "dedicated knob.",
                         limit,
                         baseline_days,
-                        len(all_cves),
+                        len(processed),
                     )
                 # 2026-10: KEV CVEs and named CVE ids outside the publication windows (a
                 # known-exploited CVE stays relevant whatever its age); records already collected
@@ -1982,25 +1943,15 @@ class NVDCollector:
                         continue
                     if _sup_id not in seen_cve_ids:
                         seen_cve_ids.add(_sup_id)
-                        all_cves.append(_rec)
-                vulnerabilities = all_cves
-                if not vulnerabilities:
+                        processed.append(self._vulnerability_item(_rec))
+                if not processed:
                     logger.warning(
                         "NVD baseline returned 0 CVEs for %s-day window — verify API key and connectivity",
                         baseline_days,
                     )
-                logger.info(f"  Baseline complete: {len(vulnerabilities)} CVEs collected")
-                update_source_checkpoint(
-                    "nvd",
-                    # PR-G1 Bug Hunter audit (HIGH): was ``len(windows) * 5000``
-                    # — a meaningless product of window count and a stale
-                    # batch_size constant. Use the actual monotonic
-                    # per-API-call batch counter so the final checkpoint
-                    # reports the real number of NVD calls made.
-                    page=total_batches_done,
-                    items_collected=len(vulnerabilities),
-                    completed=True,
-                )
+                logger.info(f"  Baseline complete: {len(processed)} CVEs collected")
+                # Not ``completed`` yet: that is written once the push has succeeded.
+                update_source_checkpoint("nvd", page=total_batches_done, items_collected=len(processed))
             else:
                 # 2026-10: an incremental run reads every CVE NVD modified since the stored cursor,
                 # adds the new ones and edits the MISP copy of the known ones that changed.
@@ -2009,20 +1960,13 @@ class NVDCollector:
             # Record success in circuit breaker
             self.circuit_breaker.record_success()
 
-            # PR-M1 §7-H3: same defensive stance as the accumulation-side
-            # guard above — in baseline mode the run-level ``limit`` is
-            # ignored so the windowed collection reaches the processing
-            # loop in full. (Incremental runs return above; their limit caps
-            # MISP writes per run, see ``_collect_incremental``.)
-            to_process = vulnerabilities if (baseline or limit is None) else vulnerabilities[:limit]
-            processed = [self._vulnerability_item(vuln) for vuln in to_process]
-
             logger.info(f"[OK] NVD: Processed {len(processed)} CVEs")
 
             # Push to MISP if requested
             if push_to_misp:
                 record_collection_success(self.source_name)
                 if not processed:
+                    update_source_checkpoint("nvd", completed=True)
                     st = make_status("nvd", True, count=0, failed=0)
                     st["circuit_breaker_state"] = self.circuit_breaker.state.name
                     return st
@@ -2037,8 +1981,10 @@ class NVDCollector:
                 st = status_after_misp_push("nvd", len(processed), success, failed)
                 st["circuit_breaker_state"] = self.circuit_breaker.state.name
                 if failed == 0:
-                    # The first incremental run after this baseline reads from where it began.
+                    # The first incremental run after this baseline reads from where it began. The cursor
+                    # first: a baseline stopped between the two still knows its start.
                     self._seed_incremental_cursor(cursor_floor)
+                    update_source_checkpoint("nvd", completed=True)
                 return st
             else:
                 record_collection_success(self.source_name)
