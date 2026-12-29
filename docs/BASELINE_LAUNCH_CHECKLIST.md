@@ -292,6 +292,8 @@ OOM. Either:
 
 ### [6] Fresh baseline: deploy, MISP import rule, flags, re-feed
 
+**On an installation that is already running**, follow [UPDATE_WITH_FRESH_BASELINE.md](UPDATE_WITH_FRESH_BASELINE.md): it has every step in its order, and the order matters. The scheduled DAGs are paused and the backups taken *before* the pull. The items below explain the parts.
+
 **What:** the graph is built by whatever code is deployed, and part of its
 contract (evidence labels, report-scoped linking, CVE properties, TLP,
 ownership marker, sector targeting, `SUBTECHNIQUE_OF`, `USES_MALWARE` /
@@ -377,7 +379,7 @@ clearing:
    changing `.env` run `docker compose up -d airflow`. `EDGEGUARD_DEFAULT_TLP` (`white`),
    `EDGEGUARD_ENABLE_ACTOR_ALIAS_MERGE` (`true`) and `EDGEGUARD_ENABLE_MALWARE_TWIN_MERGE`
    (`true`) keep their defaults.
-3. **Snapshot first.** Take a `neo4j-admin database dump` and a MISP export of the
+3. **Snapshot first**, before the pull of step 0. Take a `neo4j-admin database dump` and a MISP export of the
    existing instance before `edgeguard clear` — it is the "before" record for the
    quality numbers and the graph of the v0.10 model benchmark.
    Record the backup time in `EDGEGUARD_LAST_BACKUP_AT` — `fresh-baseline` and the
@@ -814,6 +816,7 @@ _Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — Item [6] points to UPDATE_WITH_FRESH_BASELINE.md for an installation that is already running, and says that the snapshot comes before the pull.
 - 2026-12-29 — `feed_fact_shapes` reads the types with Cypher's `valueType`; with `apoc.meta.cypher.type` a query running beside the check could make it report correct lists as defects.
 - 2026-12-27 — 18g also fails on a node of another system whose `edgeguard_enriched` does not say whether one of its records is open, and 18d on a campaign that names what such a node without one holds.
 - 2026-12-27 — The two acceptance scripts take `--query-timeout` for a graph whose reads take longer than 180 seconds.

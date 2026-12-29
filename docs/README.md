@@ -33,6 +33,7 @@ Every document of the repository, by topic. The [README](../README.md) at the re
 | [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) | The DAGs, their tasks and run configuration, troubleshooting |
 | [BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md) | Preflight checks, launch, monitoring and acceptance of a 730-day baseline |
 | [RUNBOOK.md](RUNBOOK.md) | On-call runbook: alerts, failure modes, kill switches, baseline-day protocol |
+| [UPDATE_WITH_FRESH_BASELINE.md](UPDATE_WITH_FRESH_BASELINE.md) | Updating a running installation with a wipe and a new 730-day baseline: every step in its order, and the way back |
 | [BACKUP.md](BACKUP.md) | Backup and restore of Neo4j and MISP; the backup gate |
 | [PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md) | Prometheus, Grafana and Alertmanager; metrics and alert rules |
 | [HEARTBEAT.md](HEARTBEAT.md) | Airflow heartbeats, failed-but-finished tasks, memory kills |
@@ -110,10 +111,11 @@ These record a past state and are not maintained; each opens with a pointer to t
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — UPDATE_WITH_FRESH_BASELINE is listed.
 - 2026-12-24 — TLP_LEVELS.md, the guide to the levels of records, is listed.
 - 2026-11-08 — The MISP_SOURCES description names the report records (Event Reports); the DATA_SOURCES description names the MITRE CWE reference list and the terms of use.
 - 2026-11-02 — The historical record of the per-source timestamp change in `migrations/` is listed; only the Graph Explorer needs a web server, while `demo.html` and `architecture_presentation.html` open from disk (the map said all three are served); the ROADMAP row names its known defects and open issues with implemented work. `demo.html` and `architecture_presentation.html` are listed as historical records, the presentation pages of Sprint 1 (March 2026), with pointers to the current documents (they were listed under Tools and demos as current pages, while they show the schema of that time: the architecture presentation the generic `USES` relationship, `Malware.family` and a malware-family to Finance mapping, the overview page `sources` arrays and `is_family` in its property table).

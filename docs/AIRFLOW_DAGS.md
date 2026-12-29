@@ -42,11 +42,13 @@ The first start takes longer than usual. `docker compose exec airflow airflow db
 **Going back** to the release before the upgrade: check out its commit, then restore the dump into an empty database. What ran after the dump is not in the history any more.
 
 ```bash
-docker compose stop airflow metrics
+docker compose stop airflow metrics api graphql
 docker compose exec -T airflow_postgres sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 docker compose exec -T airflow_postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < backups/airflow-<date>.sql
-docker compose build airflow && docker compose up -d
+docker compose build && docker compose up -d --force-recreate
 ```
+
+All images are built, because `api` and `graphql` contain the code too. An update together with a wipe and a new baseline: [UPDATE_WITH_FRESH_BASELINE.md](UPDATE_WITH_FRESH_BASELINE.md).
 
 **Own SQL on this database:** since Airflow 3.4 every attempt of a task is a row of `task_instance` (the table `task_instance_history` is gone), and the results are in `xcom_v2`, those from before the upgrade in `xcom_v1`.
 

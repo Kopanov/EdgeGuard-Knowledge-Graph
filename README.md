@@ -331,7 +331,9 @@ The Graph Explorer is served by hand ([Graph Explorer](#graph-explorer)), and th
 ./install.sh --update
 ```
 
-It pulls the branch (fast-forward only), records the commit in `.env` as `EDGEGUARD_GIT_SHA` with `scripts/record_deployed_commit.sh`, rebuilds the images and starts the stack; both `/health` responses report the commit as `git_sha`. Run it only while no baseline runs, because recreating the `airflow` container stops its tasks. The manual equivalent, which rebuilds every image and recreates every container of `docker-compose.yml`:
+**When the new version needs a wipe and a new baseline**, follow [docs/UPDATE_WITH_FRESH_BASELINE.md](docs/UPDATE_WITH_FRESH_BASELINE.md) instead: the scheduled DAGs have to be paused and the backups taken before the pull.
+
+The command pulls the branch (fast-forward only), records the commit in `.env` as `EDGEGUARD_GIT_SHA` with `scripts/record_deployed_commit.sh`, rebuilds the images and starts the stack; both `/health` responses report the commit as `git_sha`. Run it only while no baseline runs, because recreating the `airflow` container stops its tasks. The manual equivalent, which rebuilds every image and recreates every container of `docker-compose.yml`:
 
 ```bash
 git pull --ff-only
@@ -395,11 +397,10 @@ NEO4J_CONTAINER_MEMORY_LIMIT=32g
 
 Run `docker compose up -d` to recreate the services with these values, apply the MISP server settings for large events ([docs/MISP_TUNING.md](docs/MISP_TUNING.md)), and start the monitoring stack with `make monitoring` ([Monitoring](#monitoring)), so Prometheus watches the run. The reasoning behind each value: [docs/MEMORY_TUNING.md § 730-day baseline profile](docs/MEMORY_TUNING.md#730-day-baseline-profile).
 
-**2. Preflight.** From a host shell in the repository directory, with the settings exported:
+**2. Preflight.** From a host shell in the repository directory, with the settings given to this one command (Compose prefers an exported value to a later change of `.env`):
 
 ```bash
-set -a; . ./.env; set +a
-./scripts/preflight_baseline.sh --launch-path=dag
+( set -a; . ./.env; set +a; ./scripts/preflight_baseline.sh --launch-path=dag )
 ```
 
 It runs checks `[1]` to `[13]`: settings, Neo4j and APOC, MISP, the pause state and running runs of the scheduled DAGs, worker memory, the alert rules and the Alertmanager wiring, a leftover lock, the operations-only switches, the test collection, the baseline invariants in the code, whether each provider accepts its source key, and whether Airflow's scheduler, triggerer and DAG processor are healthy and its metadata database is not SQLite. Exit 0 means ready; on exit 1, fix the items marked ✗. Check by check: [docs/BASELINE_LAUNCH_CHECKLIST.md](docs/BASELINE_LAUNCH_CHECKLIST.md).
@@ -447,8 +448,7 @@ The log tokens of silent failures (`[MERGE-REJECT]`, `[BATCH-PERMANENT-FAILURE]`
 **5. Validate.** Run the post-run Cypher queries of [docs/RUNBOOK.md § After the run](docs/RUNBOOK.md#after-the-run), then the acceptance script against Neo4j's HTTP API. It reads the Compose Neo4j at `http://127.0.0.1:7474`; for another instance set `NEO4J_HTTP_URL` ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#neo4j-connection-and-memory)):
 
 ```bash
-set -a; . ./.env; set +a
-python3 scripts/verify_fresh_baseline.py
+( set -a; . ./.env; set +a; python3 scripts/verify_fresh_baseline.py )
 ```
 
 Exit 0 means every mandatory check passed. Run it while no sync, `build_relationships` or enrichment run is in progress: until the runs after a sync are done, the checks of the links `build_relationships` and the campaign builder write fail by design ([docs/BASELINE_LAUNCH_CHECKLIST.md § Fresh-baseline acceptance](docs/BASELINE_LAUNCH_CHECKLIST.md#fresh-baseline-acceptance)). Add `--require-cisa-ics` so that the script fails when CISA ICS (on by default) left no data, and, with an opt-in source enabled, its flag: `--require-ics` (ATT&CK for ICS), `--require-malwarebazaar` (MalwareBazaar); after a baseline that collected OTX, add `--require-otx-industries`.
@@ -626,4 +626,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-29_

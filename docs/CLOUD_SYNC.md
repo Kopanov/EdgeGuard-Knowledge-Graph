@@ -570,10 +570,9 @@ tag).
 
 ```bash
 # 1. Snapshot current graph for comparison: stop Neo4j and dump offline
-#    as in BACKUP.md (Community Edition refuses to dump a database in use;
-#    needs the ./backups/neo4j:/backups mount described there)
+#    as in BACKUP.md (Community Edition refuses to dump a database in use)
 docker compose stop neo4j
-docker compose run --rm neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
+docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
 docker compose start neo4j
 mv backups/neo4j/neo4j.dump backups/neo4j/before-rebuild.dump
 
@@ -847,10 +846,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — The dump command of recipe 3 mounts the backup folder itself.
 - 2026-12-26 — The uuid of an `Indicator` hashes its value as the node stores it (it hashed the lower-cased, escaped value): a URL with upper case in its path has another uuid and STIX id than before, so a cloud copy is rebuilt with the graph. An indicator an alert creates gets its uuid too.
 - 2026-12-25 — The re-stamp hint names `merge_indicators_batch` only; the unused `merge_indicator` is removed.
 - 2026-12-24 — Mechanism B: the sync's own batch templates are gone, the link compiler writes the links.
