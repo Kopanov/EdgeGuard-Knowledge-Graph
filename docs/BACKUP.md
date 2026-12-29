@@ -30,10 +30,12 @@ threat-intel collection. This document is the recovery story.
 
 ```bash
 # 1. Take a backup BEFORE running fresh-baseline.
-#    Neo4j: offline dump (Community Edition); needs the ./backups/neo4j mount
-#    described in "Self-hosted Neo4j" below.
-docker compose stop airflow api graphql neo4j
-docker compose run --rm neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
+#    Together with an update, follow UPDATE_WITH_FRESH_BASELINE.md instead: the
+#    backup comes before the pull, and Airflow stays stopped until the update.
+#    Neo4j: offline dump (Community Edition).
+mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j
+docker compose stop -t 300 airflow api graphql neo4j
+docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
 docker compose start neo4j airflow api graphql
 #    MISP: dump its MySQL database where MISP runs, outside EdgeGuard's
 #    compose project (container name of the reference compose in
@@ -151,16 +153,9 @@ Community Edition (the `neo4j:2026.03.1-community` image of
 `docker-compose.yml`) it refuses a database that is in use, and Community
 has no `STOP DATABASE`, so the dump runs while the Neo4j server is stopped.
 
-**Required once — a backup mount.** `docker-compose.yml` mounts only
-`/data`, `/logs` and `/plugins` on the `neo4j` service. Add a host
-directory as `/backups` to its volumes, so that the dump outlives the
-container that writes it and the restore below can read it:
-
-```yaml
-# docker-compose.yml — add to the neo4j service's volumes
-volumes:
-  - ./backups/neo4j:/backups
-```
+**The backup folder** is mounted for this one command (`-v`), so that the dump outlives the
+container that writes it. `docker-compose.yml` stays as it is: a change of this tracked file
+would stop the next `git pull`.
 
 The host directory must be writable by the container's `neo4j` user
 (uid 7474), e.g. `mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j`.
@@ -170,8 +165,8 @@ the image builds leave it out.
 
 ```bash
 # Stop the writers and Neo4j, dump offline, start again
-docker compose stop airflow api graphql neo4j
-docker compose run --rm neo4j neo4j-admin database dump neo4j \
+docker compose stop -t 300 airflow api graphql neo4j
+docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j \
     --to-path=/backups \
     --overwrite-destination=true
 docker compose start neo4j airflow api graphql
@@ -252,8 +247,8 @@ docker compose stop airflow api graphql
 # Stop neo4j to release the DB lock
 docker compose stop neo4j
 
-# Restore (overwrites current data; reads ./backups/neo4j/neo4j.dump through the mount above)
-docker compose run --rm neo4j neo4j-admin database load neo4j \
+# Restore (overwrites current data; reads ./backups/neo4j/neo4j.dump)
+docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database load neo4j \
     --from-path=/backups \
     --overwrite-destination=true
 
@@ -342,10 +337,11 @@ update into a wrapper.
 
 ---
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — The backup folder is mounted by the dump and restore commands themselves; `docker-compose.yml` stays unchanged. A backup together with an update follows the new page UPDATE_WITH_FRESH_BASELINE.md.
 - 2026-12-24 — Git and the image builds ignore the folder `backups/`; before, a dump there could be committed and was sent to every image build.
 - 2026-12-19 — The note on the DAG-side gate states the clean-install rule of the default scope (no EdgeGuard node and no EdgeGuard event; partner nodes may remain), as the section on the auto-skip does.
 - 2026-12-03 — Under `--wipe-all` (`wipe_scope` `all`) the clean-install auto-skip needs the whole Neo4j database to be empty (a readable total node count of 0), not only no EdgeGuard node: a database holding only partner nodes was wiped without a backup. An unreadable total (a count query without a row included) enforces the gate, a failed EdgeGuard count without a row no longer reads as 0, and the DAG accepts the CLI's attestation for `wipe_scope` `all` only with `backup_check_wipe_scope` `all`.

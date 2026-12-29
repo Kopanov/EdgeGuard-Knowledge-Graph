@@ -39,6 +39,19 @@ docker compose build airflow && docker compose up -d
 
 The first start takes longer than usual. `docker compose exec airflow airflow db check-migrations` then reports the database as migrated, and `airflow version` prints the new release. The database holds the run history, the pools and the Airflow Variables; no threat data and no credential of EdgeGuard is in it.
 
+**Going back** to the release before the upgrade: check out its commit, then restore the dump into an empty database. What ran after the dump is not in the history any more.
+
+```bash
+docker compose stop airflow metrics api graphql
+docker compose exec -T airflow_postgres sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker compose exec -T airflow_postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < backups/airflow-<date>.sql
+docker compose build && docker compose up -d --force-recreate
+```
+
+All images are built, because `api` and `graphql` contain the code too. An update together with a wipe and a new baseline: [UPDATE_WITH_FRESH_BASELINE.md](UPDATE_WITH_FRESH_BASELINE.md).
+
+**Own SQL on this database:** since Airflow 3.4 every attempt of a task is a row of `task_instance` (the table `task_instance_history` is gone), and the results are in `xcom_v2`, those from before the upgrade in `xcom_v1`.
+
 **Database driver.** The Compose file names the driver in its address (`postgresql+psycopg2://`). Airflow 3.4 reads an address without one (`postgresql://`) as `postgresql+psycopg://`, the psycopg 3 driver; the `[postgres]` extra installs both. The API server holds a second connection pool, so it opens up to twice as many connections as `[database] sql_alchemy_pool_size` plus `sql_alchemy_max_overflow` say.
 
 **pandas:** pandas 3 changes how DataFrame XComs are stored (Airflow 3.3.1 release note). The image pins `pandas~=2.2` and no EdgeGuard task stores a DataFrame XCom, so this matters only for a new task that returns a DataFrame.
@@ -761,6 +774,7 @@ _Last updated: 2026-12-29_
 
 ## History
 
+- 2026-12-29 — Upgrading Airflow: the way back with the dump, and the tables that 3.4 changed. Both directions were run on a PostgreSQL 16 database with history of Airflow 3.3.2.
 - 2026-12-29 — The NVD baseline's checkpoint says `completed` after the push, not before it; the note on its retry says that every attempt reads all windows.
 - 2026-12-27 — ThreatFox: at most 30,000 IOCs per run (was 10,000).
 - 2026-12-27 — The URLhaus export listed 280,166 URLs of the past 30 days, more than the cap of 100,000.
