@@ -34,7 +34,7 @@ threat-intel collection. This document is the recovery story.
 #    backup comes before the pull, and Airflow stays stopped until the update.
 #    Neo4j: offline dump (Community Edition).
 mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j
-docker compose stop airflow api graphql neo4j
+docker compose stop -t 300 airflow api graphql neo4j
 docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
 docker compose start neo4j airflow api graphql
 #    MISP: dump its MySQL database where MISP runs, outside EdgeGuard's
@@ -165,7 +165,7 @@ the image builds leave it out.
 
 ```bash
 # Stop the writers and Neo4j, dump offline, start again
-docker compose stop airflow api graphql neo4j
+docker compose stop -t 300 airflow api graphql neo4j
 docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j \
     --to-path=/backups \
     --overwrite-destination=true

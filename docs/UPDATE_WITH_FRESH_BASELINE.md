@@ -1,6 +1,6 @@
 # Updating a running installation with a fresh baseline
 
-For a Docker Compose installation that already holds data, when the new version needs a wipe and a new 730-day baseline. The steps are in the order in which they have to run. Every command runs on the server, in the folder of the checkout.
+For a Docker Compose installation that already holds data, when the new version needs a wipe and a new 730-day baseline. The steps are in the order in which they have to run. Every command runs on the server, in the folder of the checkout. Read the page on GitHub: your checkout has it only after step 5.
 
 An update that keeps the data is `./install.sh --update` alone ([SETUP_GUIDE.md § 7](SETUP_GUIDE.md)). A graph written by a version before the link compiler cannot be kept: the compiler refuses to rewrite its old links, and no later run repairs it.
 
@@ -15,7 +15,8 @@ df -h "$(docker info -f '{{.DockerRootDir}}')"; free -g
 ```
 
 - The branch is `main`, and no tracked file that the update changes is edited. An edited `docker-compose.yml` stops the pull: move the change into `.env` or `docker-compose.override.yml`.
-- At least 50 GB are free.
+- At least 50 GB of disk are free, and the server has about 48 GB of memory for the recommended values of step 3.
+- `python3 --version` prints 3.12 or later; step 8 needs it.
 - **No other program writes to this Neo4j or MISP.** A second Airflow, on a laptop for example, does not see the lock of the baseline and would write into it with old code. Stop it, and keep it off until it runs the same version.
 - The user of the MISP key may delete events.
 
@@ -33,7 +34,7 @@ Leave `edgeguard_baseline` as it is: a run of a paused DAG stays queued. Then no
 echo "select dag_id, run_id, state from dag_run where state in ('running','queued')" | docker compose exec -T airflow_postgres sh -c 'psql -At -U "$POSTGRES_USER" "$POSTGRES_DB"'
 ```
 
-For a run it prints: wait for its end, or end it with `docker compose exec airflow python /opt/airflow/src/edgeguard.py dag kill --dag-id <dag>`, and look again.
+For a run of one of the five, waiting does not help: a paused DAG starts no further task, so its run never ends. End it with `docker compose exec airflow python /opt/airflow/src/edgeguard.py dag kill --dag-id <dag>` (answer `y`), and look again. Let a run of `edgeguard_baseline` finish, or end it the same way.
 
 With Alertmanager running, silence the alerts that only say that nothing runs. The command prints the id of the silence:
 
@@ -43,13 +44,14 @@ docker exec edgeguard_alertmanager amtool silence add 'alertname=~"EdgeGuardColl
 
 ## 3. Settings in `.env`
 
-Edit the file and do not export the values in the shell: Compose prefers a value of the shell to the one in `.env`.
+First keep the file as it is: `mkdir -p backups && cp -p .env backups/env.before`. Then edit it, and do not export the values in the shell: Compose prefers a value of the shell to the one in `.env`.
 
 | Setting | What to look at |
 |---|---|
 | `NEO4J_HEAP_INITIAL`, `NEO4J_HEAP_MAX`, `NEO4J_PAGECACHE`, `NEO4J_TX_MEMORY_MAX`, `NEO4J_CONTAINER_MEMORY_LIMIT` | The defaults are too small for 730 days. Recommended: `12g`, `12g`, `8g`, `8g`, `32g`. The smallest set with which a 730-day baseline was measured: `6g`, `6g`, `2g`, `5g`, `11g`. Set them together: a heap above the container's limit gets Neo4j killed |
 | `AIRFLOW_MEMORY_LIMIT` | not set, or `12g` |
 | `EDGEGUARD_BASELINE_DAYS`, `EDGEGUARD_BASELINE_COLLECTION_LIMIT` | remove values of an earlier test |
+| `EDGEGUARD_ENABLE_CISA_ICS` | not set, or `true`. With `false` this source is not collected; leave out `--require-cisa-ics` in step 8 |
 | `EDGEGUARD_THREATFOX_MAX_PER_RUN` | remove a value below the default (30000): it cuts ThreatFox's 7-day window |
 | `EDGEGUARD_DEFAULT_TLP` | not set, `white`, `clear` or `green`. With a stricter value the APIs serve none of the records whose source states no level |
 | `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` | recommended where other organisations write to the same MISP: the uuid of the organisation the MISP key belongs to, and of the one that imports curated packages. The sync reads only events these organisations created. With a wrong uuid the sync of the baseline finds no event and fails |
@@ -59,13 +61,20 @@ Edit the file and do not export the values in the shell: Compose prefers a value
 
 ```bash
 mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j
-docker compose stop airflow metrics api graphql neo4j
+docker compose stop airflow metrics api graphql
+docker compose stop -t 300 neo4j
+docker compose ps -a neo4j
+```
+
+Neo4j must say `Exited (0)`: after `Exited (137)` it was killed, and the dump can refuse. In that case run `docker compose start neo4j`, wait until it is healthy, and stop it again.
+
+```bash
 docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
 docker compose exec -T airflow_postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backups/airflow-$(date +%F).sql
 sudo cp -a checkpoints state .env backups/ && git rev-parse HEAD > backups/commit.txt
 ```
 
-MISP is backed up where it runs ([BACKUP.md § MISP backup](BACKUP.md#misp-backup)). Look at the sizes (`sudo ls -lhR backups | head -40`), copy the folder to another machine, and record the time. The wipe refuses to run without it:
+Go on only when `backups/neo4j/neo4j.dump` and the file of the Airflow database are there, with today's time. MISP is backed up where it runs ([BACKUP.md § MISP backup](BACKUP.md#misp-backup)). Look at the sizes (`sudo ls -lhR backups | head -40`), copy the folder to another machine, and record the time. The wipe refuses to run without it:
 
 ```bash
 echo "EDGEGUARD_LAST_BACKUP_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> .env
@@ -110,8 +119,8 @@ docker compose exec -T airflow printenv EDGEGUARD_LAST_BACKUP_AT
 
 - The first command ends with `ok`. Otherwise MISP would keep the reports and drop their tags; each line names what to change in MISP ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)).
 - The preflight ends with `READY`. "Incomplete baselines" is no reason to stop, since the wipe deletes the checkpoints it speaks of. A source whose key the provider refuses is not collected.
-- The preflight does not look at the memory limits; the third command prints them in bytes.
-- `scripts/preflight_baseline.sh --launch-path=dag` checks more from the host ([BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)). It needs the values of `.env` in its environment; give them to this one command only: `( set -a; . ./.env; set +a; ./scripts/preflight_baseline.sh --launch-path=dag )`. Its check `[7b]` fails while Alertmanager runs with the placeholder of the shipped `prometheus/alertmanager.yml`: no alert would reach anybody.
+- The preflight does not look at the memory limits; the third command prints them in bytes. The fourth prints the time of step 4. After any change of `.env`, run `docker compose up -d` and repeat the checks.
+- `scripts/preflight_baseline.sh --launch-path=dag` checks more from the host ([BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)). It needs the values of `.env` in its environment; give them to this one command only: `( set -a; . ./.env; set +a; ./scripts/preflight_baseline.sh --launch-path=dag )`. Its check `[3]` calls MISP from the host, so it fails when `MISP_URL` is a name that only Docker knows, such as `https://misp_misp_1:443`. Its check `[7b]` fails while Alertmanager runs with the placeholder of the shipped `prometheus/alertmanager.yml`: no alert would reach anybody.
 
 **Up to here the way back is short** (see the end of this page). After the next command it needs all backups.
 
@@ -133,29 +142,37 @@ When a task fails after its retry, fix the cause and clear that task in the same
 
 ## 8. After the baseline
 
-1. Unpause the four collection DAGs. `edgeguard_pipeline` has to run within 3 days of the OTX collection of the baseline, because its first run reads back only 3 days.
+1. Keep the collectors' lists as the baseline left them; the acceptance reads them: `cp checkpoints/baseline_checkpoint.json baseline_checkpoint.acceptance.json`
+2. Unpause the four collection DAGs. `edgeguard_pipeline` has to run within 3 days of the OTX collection of the baseline, because its first run reads back only 3 days.
 
    ```bash
    for d in edgeguard_daily edgeguard_medium_freq edgeguard_pipeline edgeguard_low_freq; do docker compose exec -T airflow airflow dags unpause "$d"; done
    ```
 
-2. Run the acceptance while `edgeguard_neo4j_sync` is still paused. It needs Python 3.12 or later on the server and no package. Add `--require-ics` and `--require-malwarebazaar` where these sources are switched on.
+3. Run the acceptance while `edgeguard_neo4j_sync` is still paused. It needs Python 3.12 or later on the server and no package. Add `--require-ics` and `--require-malwarebazaar` where these sources are switched on.
 
    ```bash
-   ( set -a; . ./.env; set +a; python3 scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --require-otx-reports --require-otx-industries --report-state checkpoints/baseline_checkpoint.json --sync-state state/edgeguard_last_neo4j_sync.json --query-timeout 3600 --json > baseline_acceptance.json; echo "exit $?" )
+   ( set -a; . ./.env; set +a; python3 scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --require-otx-reports --require-otx-industries --report-state baseline_checkpoint.acceptance.json --sync-state state/edgeguard_last_neo4j_sync.json --query-timeout 3600 --json > baseline_acceptance.json; echo "exit $?" )
    ```
 
    Exit 0: passed. 1: a check failed. 2: no result, for example because Neo4j did not answer in time.
 
-3. Unpause the sync, within 33 hours of the start of the baseline's sync:
+4. Unpause the sync, within 33 hours of the start of the baseline's sync:
 
    ```bash
    docker compose exec -T airflow airflow dags unpause edgeguard_neo4j_sync
    ```
 
-4. Import curated packages again; the wipe deleted their events ([RUNBOOK.md](RUNBOOK.md), `scripts/import_curated_package.py`). The next daily sync adds their links.
-5. End the silence: `docker exec edgeguard_alertmanager amtool silence expire <id> --alertmanager.url=http://localhost:9093`.
-6. Keep the backups until a daily sync has succeeded.
+5. Import curated packages again; the wipe deleted their events ([RUNBOOK.md § Importing a curated package](RUNBOOK.md#importing-a-curated-package)). The Airflow container has what the script needs and the pipeline's own MISP key. Without `--push` the last command only checks the package. The next daily sync adds the links.
+
+   ```bash
+   docker compose exec -T airflow sh -c 'cat > /tmp/import_package.py' < scripts/import_curated_package.py
+   docker compose exec -T airflow sh -c 'cat > /tmp/package.json' < PACKAGE.json
+   docker compose exec -T airflow python /tmp/import_package.py /tmp/package.json --push
+   ```
+
+6. End the silence: `docker exec edgeguard_alertmanager amtool silence expire <id> --alertmanager.url=http://localhost:9093`.
+7. Keep the backups until a daily sync has succeeded.
 
 ## The way back
 
@@ -169,9 +186,18 @@ docker compose exec -T airflow_postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$P
 scripts/record_deployed_commit.sh && docker compose build && docker compose up -d --force-recreate
 ```
 
-The build is needed for all images: `api` and `graphql` contain the code.
+The build is needed for all images: `api` and `graphql` contain the code. Then unpause the five DAGs, which were paused when the backup was taken, run `docker restart edgeguard_prometheus`, and end the silence. Before the next update, `git checkout main`: a pull does not work on a single commit.
 
-**After step 7** also restore Neo4j, MISP, `checkpoints/` and `state/` from the same backup ([BACKUP.md § Restore procedure](BACKUP.md#restore-procedure)), all of them or none: the sync reads in `state/` what the graph already holds.
+**After step 7** the data has to come back too: all of it or none, because the sync reads in `state/` what the graph already holds. Run this before the last line of the block above. The state of the failed run is moved aside, since its lock would keep the scheduled DAGs from working:
+
+```bash
+docker compose stop -t 300 neo4j
+docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database load neo4j --from-path=/backups --overwrite-destination=true
+mkdir -p backups/failed-run && sudo mv checkpoints state backups/failed-run/
+sudo cp -a backups/checkpoints backups/state .
+```
+
+Restore MISP where it runs ([BACKUP.md § Restore procedure](BACKUP.md#restore-procedure), step 3).
 
 ---
 

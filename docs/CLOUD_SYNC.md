@@ -571,7 +571,8 @@ tag).
 ```bash
 # 1. Snapshot current graph for comparison: stop Neo4j and dump offline
 #    as in BACKUP.md (Community Edition refuses to dump a database in use)
-docker compose stop neo4j
+mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j
+docker compose stop -t 300 neo4j
 docker compose run --rm --no-deps -v "$PWD/backups/neo4j:/backups" neo4j neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true
 docker compose start neo4j
 mv backups/neo4j/neo4j.dump backups/neo4j/before-rebuild.dump
