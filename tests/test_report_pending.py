@@ -281,6 +281,26 @@ class TestClearingTheState:
         assert not baseline_checkpoint.CHECKPOINT_FILE.exists()
         assert _incremental("otx") == {} and _incremental("mitre") == {}
 
+    def test_incremental_state_alone_is_no_baseline(self):
+        """2026-12-29: storing a cursor for a source without an entry made a baseline entry with ``completed`` false, so
+        after a good fresh baseline ``preflight`` warned ``Incomplete baselines: mitre, otx, cisa_ics`` for good."""
+        rr.update_report_pending("alienvault_otx", failed=[(OTX_A, "x")], now=NOW)
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+        assert baseline_checkpoint.get_baseline_status() == {}
+        assert _incremental("mitre") == {"mitre_bundle_etag": '"v1"'}
+
+        # A source with page checkpoints is listed from its first page on, whichever state was stored first.
+        baseline_checkpoint.update_source_incremental("nvd", nvd_last_modified="c")
+        baseline_checkpoint.update_source_checkpoint("nvd", page=1, items_collected=10)
+        status = baseline_checkpoint.get_baseline_status()
+        assert set(status) == {"nvd"} and status["nvd"]["completed"] is False
+        started_at = baseline_checkpoint.get_source_checkpoint("nvd")["started_at"]
+        baseline_checkpoint.update_source_checkpoint("nvd", page=2, items_collected=20)
+        assert baseline_checkpoint.get_source_checkpoint("nvd")["started_at"] == started_at, "the first page's time"
+        baseline_checkpoint.update_source_checkpoint("nvd", completed=True)
+        assert baseline_checkpoint.get_baseline_status()["nvd"]["completed"] is True
+        assert _incremental("nvd") == {"nvd_last_modified": "c"}
+
     def test_include_incremental_with_a_source_clears_only_that_source(self):
         rr.update_report_pending("alienvault_otx", failed=[(OTX_A, "x")], now=NOW)
         baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')

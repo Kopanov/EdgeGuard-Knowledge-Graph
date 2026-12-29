@@ -68,7 +68,9 @@ WORKDIR /app
 COPY src/ ./src/
 # COPY runs as root; default file modes from the build context can be root-owned 600.
 # Uvicorn workers run as `edgeguard` and must read every module under /app/src.
-RUN chown -R edgeguard:edgeguard /app/src
+# The version the APIs report (src/package_meta.py reads it beside src/; the package itself is not installed here).
+COPY pyproject.toml ./
+RUN chown -R edgeguard:edgeguard /app/src /app/pyproject.toml
 
 # Ensure the src directory is on the Python path.
 ENV PYTHONPATH=/app/src \

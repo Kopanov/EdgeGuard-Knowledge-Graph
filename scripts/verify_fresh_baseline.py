@@ -1584,14 +1584,16 @@ _PRE_313_HINT = (
 _EMPTY_RULE_LISTS_HINT = (
     f"an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; {rgc.KEPT_GRAPH_REMEDY}"
 )
-# The Cypher type ``apoc.meta.cypher.type`` gives each kind (17x).
+# What Cypher's ``valueType`` gives each kind (17x). Not ``apoc.meta.cypher.type``: APOC keeps the element type of a
+# list in a field all queries share, so a query running beside the check can make it name a list of integers
+# ``LIST OF STRING``. Its answer for a scalar, and that a value is a ``LIST``, are not affected.
 _KIND_CYPHER_TYPE = {
-    feed_facts.KIND_STR: "STRING",
-    feed_facts.KIND_URL: "STRING",
-    feed_facts.KIND_INT: "INTEGER",
-    feed_facts.KIND_STR_LIST: "LIST OF STRING",
-    feed_facts.KIND_INT_LIST: "LIST OF INTEGER",
-    feed_facts.KIND_DATETIME: "DATE_TIME",
+    feed_facts.KIND_STR: "STRING NOT NULL",
+    feed_facts.KIND_URL: "STRING NOT NULL",
+    feed_facts.KIND_INT: "INTEGER NOT NULL",
+    feed_facts.KIND_STR_LIST: "LIST<STRING NOT NULL> NOT NULL",
+    feed_facts.KIND_INT_LIST: "LIST<INTEGER NOT NULL> NOT NULL",
+    feed_facts.KIND_DATETIME: "ZONED DATETIME NOT NULL",
 }
 
 
@@ -1600,7 +1602,7 @@ def _fact_defect_expr(ref: str, fact: "feed_facts.FeedFact") -> str:
     empty string or list, another Cypher type, a value outside the range, a string that misses the pattern or
     is longer than the cap, a URL without http(s). Nested CASE: Cypher's AND / OR do not short-circuit."""
     expected = _KIND_CYPHER_TYPE[fact.kind]
-    whens = [f"WHEN {ref} IS NULL THEN 0", f"WHEN apoc.meta.cypher.type({ref}) <> '{expected}' THEN 1"]
+    whens = [f"WHEN {ref} IS NULL THEN 0", f"WHEN valueType({ref}) <> '{expected}' THEN 1"]
     if fact.kind in feed_facts.LIST_KINDS:
         # No item cap: the union of several copies may hold more than one copy's cap.
         whens.append(f"WHEN size({ref}) = 0 THEN 1")
