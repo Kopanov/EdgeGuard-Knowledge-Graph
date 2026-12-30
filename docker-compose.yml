@@ -246,6 +246,12 @@ services:
     image: neo4j:2026.03.1-community
     container_name: edgeguard_neo4j
     restart: unless-stopped
+    # A stop, an update (`up -d` recreates the container) and `down` wait this long before Docker kills
+    # the server; it is an upper limit, the stop ends as soon as Neo4j has written its last checkpoint.
+    # Docker's own limit of a few seconds is too short for a graph of this size: a killed server
+    # recovers from its transaction logs at the next start, but until then `neo4j-admin database dump`
+    # can refuse the store.
+    stop_grace_period: 5m
     ports:
       - "127.0.0.1:7474:7474"   # Neo4j Browser (HTTP) — loopback only
       - "127.0.0.1:7687:7687"   # Bolt protocol — loopback only
@@ -310,6 +316,8 @@ services:
     image: postgres:16-alpine
     container_name: edgeguard_airflow_postgres
     restart: unless-stopped
+    # Time for the shutdown checkpoint of the metadata database, as for neo4j above.
+    stop_grace_period: 1m
     environment:
       POSTGRES_USER: ${AIRFLOW_POSTGRES_USER:-airflow}
       POSTGRES_PASSWORD: ${AIRFLOW_POSTGRES_PASSWORD:-airflow}

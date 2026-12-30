@@ -264,3 +264,15 @@ class _Ctx:
 
     def run(self, *a, **k):
         return []
+
+
+class TestDatabasesGetTimeToStop:
+    """Docker kills a container that has not stopped after a few seconds; a killed Neo4j has to recover at its next
+    start, and `neo4j-admin database dump` can refuse the store before that."""
+
+    @pytest.mark.parametrize("service, seconds", [("neo4j", 300), ("airflow_postgres", 60)])
+    def test_stop_grace_period(self, service, seconds):
+        value = str(_compose()["services"][service].get("stop_grace_period", ""))
+        m = re.fullmatch(r"(?:(\d+)m)?(?:(\d+)s)?", value)
+        assert m and value, f"{service} needs a stop_grace_period; got {value!r}"
+        assert int(m.group(1) or 0) * 60 + int(m.group(2) or 0) >= seconds

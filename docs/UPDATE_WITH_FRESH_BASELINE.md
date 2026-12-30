@@ -57,6 +57,8 @@ First keep the file as it is: `mkdir -p backups && cp -p .env backups/env.before
 | `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` | recommended where other organisations write to the same MISP: the uuid of the organisation the MISP key belongs to, and of the one that imports curated packages. The sync reads only events these organisations created. With a wrong uuid the sync of the baseline finds no event and fails |
 | `EDGEGUARD_MISP_PUBLIC_URL` | optional: the address under which readers open MISP; each report then links to its MISP page |
 
+**All of it has to fit into the machine at the same time**, or into the memory Docker is given: the limit of Neo4j, the limit of Airflow, about 6 GB for MISP and its database when they run on the same machine, and about 2 GB for the rest. Neo4j keeps the memory it once took, also while the collectors run and it has nothing to do. With too little memory the system kills the largest program, usually Neo4j, without any container having reached its limit. Look at it during the collection of OTX, when MISP needs the most: the column `available` of `free -m` must stay above 1000.
+
 ## 4. Back up, with everything stopped
 
 ```bash
